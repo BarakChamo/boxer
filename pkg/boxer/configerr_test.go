@@ -3,6 +3,7 @@ package boxer
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BarakChamo/boxer/internal/vmtest"
@@ -27,7 +28,7 @@ func TestOpenReportsUntrustedConfigAsAnError(t *testing.T) {
 	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"backend = \"docker\"\n")
 	t.Setenv("BOXER_SMOLVM", filepath.Join(t.TempDir(), "no-smolvm"))
 	_, err := Open(dir, Options{})
-	if be, ok := err.(*Error); !ok || be.Cause != "UNTRUSTED_CONFIG" {
+	if be, ok := err.(*Error); !ok || be.Cause != "UNTRUSTED_CONFIG" || !strings.Contains(be.Fix, "ask the person") {
 		t.Fatalf("want *Error UNTRUSTED_CONFIG, got %T %v", err, err)
 	}
 }

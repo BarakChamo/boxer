@@ -174,7 +174,7 @@ func TestHeldBackBackendThatCannotRunNamesTrust(t *testing.T) {
 	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"backend = \"docker\"\n")
 	_, err := Resolve(dir, "", scope.Identity{})
 	var ce *ConfigError
-	if !errors.As(err, &ce) || !strings.Contains(err.Error(), "fix:       boxer trust") || !strings.Contains(err.Error(), "BOXER_TRUST=1") {
+	if !errors.As(err, &ce) || !strings.Contains(err.Error(), "fix:       ask the person running boxer to run: boxer trust") || strings.Contains(err.Error(), "BOXER_TRUST") {
 		t.Fatalf("want a refusal naming boxer trust, got %v", err)
 	}
 }

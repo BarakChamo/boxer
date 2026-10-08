@@ -313,10 +313,8 @@ func Run(harness string, stdin io.Reader, stdout, stderr io.Writer, resolve Reso
 			if decide.Decide(decide.Input{Command: cmd, Mode: def.Mode, Intercept: []string{"*"}, Passthrough: def.Passthrough, Opaque: d.foreign(in.ToolName)}).Action != decide.Allow {
 				// A configuration held back until `boxer trust` loaded fine; saying it did not
 				// sent the reader to fix a file that has nothing wrong with it.
-				// The agent reads the fix, and approval has to come from a person: boxer refuses
-				// `boxer trust` from an agent's command line.
 				if errors.As(err, &berr) && berr.Cause == "UNTRUSTED_CONFIG" {
-					return deny(d, stdout, err.Error(), "ask the person running boxer to run `boxer trust` in this worktree; an agent cannot approve its own configuration")
+					return deny(d, stdout, err.Error(), "") // its fix already sends the agent to the person
 				}
 				return deny(d, stdout, "boxer.toml could not be loaded, so this command was not run: "+err.Error(),
 					"ask the person running boxer to fix boxer.toml (boxer doctor shows the error); an agent cannot switch boxer off")

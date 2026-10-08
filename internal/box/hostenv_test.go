@@ -52,7 +52,9 @@ func TestHeldBackendFallbackMissingIsUntrusted(t *testing.T) {
 	t.Setenv("BOXER_SMOLVM", filepath.Join(t.TempDir(), "no-smolvm"))
 	_, _, err := LoadTrusted(dir, dir)
 	var berr *Error
-	if !errors.As(err, &berr) || berr.Cause != "UNTRUSTED_CONFIG" || berr.Fix != "boxer trust" {
+	if !errors.As(err, &berr) || berr.Cause != "UNTRUSTED_CONFIG" || !strings.HasPrefix(berr.Fix, "ask the person running boxer to run: boxer trust") ||
+		strings.Contains(berr.Error(), "BOXER_TRUST") {
+		// Whoever reads this may be an agent, and an agent cannot approve: the fix names the person.
 		t.Fatalf("want UNTRUSTED_CONFIG, got %v", err)
 	}
 }

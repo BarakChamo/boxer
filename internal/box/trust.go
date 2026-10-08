@@ -132,15 +132,18 @@ func LoadTrusted(worktree, repo string) (config.Config, string, error) {
 	}
 	// A held-back backend falls back to the operator's, which may not be installed: a docker-only
 	// host whose repository says backend = "docker". Say that approval is the fix, rather than let
-	// the backend's own error send the reader off to install smolvm.
+	// the backend's own error send the reader off to install smolvm. The reader is often an agent
+	// (`boxer run`, MCP, the library), and boxer refuses approval from an agent's command line, so
+	// the fix names the person who can give it.
 	if fb.Backend != cfg.Backend {
 		if b, err := vm.Default(fb.Backend); err == nil && !vm.Installed(b) {
-			return fb, "", &Error{Cause: "UNTRUSTED_CONFIG", Scope: scope.Scope{Root: worktree}, Fix: "boxer trust",
-				Reason: fmt.Sprintf("this worktree's configuration sets backend = %q, which is held back until you approve it, "+
-					"and %s, the backend boxer uses meanwhile, is not installed (in CI, set BOXER_TRUST=1)", cfg.Backend, fb.Backend)}
+			return fb, "", &Error{Cause: "UNTRUSTED_CONFIG", Scope: scope.Scope{Root: worktree},
+				Fix: "ask the person running boxer to run: boxer trust (an agent cannot approve the configuration)",
+				Reason: fmt.Sprintf("this worktree's configuration sets backend = %q, which is held back until the person running boxer "+
+					"approves it, and %s, the backend boxer uses meanwhile, is not installed", cfg.Backend, fb.Backend)}
 		}
 	}
 	return fb, "this worktree's configuration sets keys that reach the host or loosen the sandbox (" + strings.Join(shown, "; ") +
-		"); they are held back until you approve this configuration with `boxer trust`. " +
-		"The sandbox still runs, no weaker than your own settings. Set BOXER_TRUST=1 to approve every configuration (CI).", nil
+		"); they are held back until the person running boxer approves this configuration with `boxer trust`. " +
+		"The sandbox still runs, no weaker than the operator's own settings.", nil
 }

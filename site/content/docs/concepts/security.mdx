@@ -207,15 +207,18 @@ pattern, not anything it would have matched.
 
 Your own settings are never held back: boxer's defaults, your `~/.config/boxer/boxer.toml` and
 `BOXER_*` variables are outside every sandbox, and a held-back key falls back to them. When the
-fallback cannot run (a held-back `backend` whose fallback is not installed), boxer refuses with
-`boxer trust` as the fix rather than starting something else. `BOXER_TRUST=1` approves every
-configuration, for CI.
+fallback cannot run (a held-back `backend` whose fallback is not installed), boxer refuses rather
+than starting something else, and the fix asks whoever reads it, often an agent, to have the person
+running boxer run `boxer trust`. `BOXER_TRUST=1` approves every configuration, for CI.
 
 Approval comes from a person, not the agent. The hook refuses a command line that runs `boxer
-trust` (`boxer trust --show` only prints, and is allowed) or sets `BOXER_TRUST`, or any `BOXER_*`
-variable behind a held-back key (`BOXER_BACKEND`, `BOXER_ISOLATION`, `BOXER_SMOLFILE`,
-`BOXER_URLS`, `BOXER_MODE` and the others), and tells the agent to ask you to run `boxer trust`
-yourself. boxer's own `git` is also run
+trust` (`boxer trust --show` only prints, and is allowed), including one where xargs or parallel
+supplies the subcommand from stdin (`echo trust | xargs boxer` counts, as does any `boxer` they run),
+or sets `BOXER_TRUST`, or any `BOXER_*` variable behind a held-back key (`BOXER_BACKEND`,
+`BOXER_ISOLATION`, `BOXER_SMOLFILE`, `BOXER_URLS`, `BOXER_MODE` and the others), or exports a
+variable whose name is built when the line runs (`export $B=1`), and tells the agent to ask you to
+run `boxer trust` yourself. `boxer trust` reads the files once, so what it prints is what it
+approves. boxer's own `git` is also run
 with `core.fsmonitor`, hooks, the pager and external diff turned off, so a `.git/config` the guest
 writes cannot run a command when boxer reads the worktree's git state.
 
