@@ -311,6 +311,9 @@ type Config struct {
 	// Warnings records what was read but not understood, so an older binary can still run a
 	// repository whose boxer.toml was written for a newer one.
 	Warnings []string `toml:"-"`
+	// LocalEnv names the host variables devcontainer.json read through ${localEnv:...}, other
+	// than those that became Secrets. No file can set it: it is what the trust step approves.
+	LocalEnv []string `toml:"-"`
 }
 
 // Defaults are the values with no file present.
@@ -355,16 +358,36 @@ func Defaults() Config {
 
 // Load resolves configuration for a checkout. worktreeRoot and repoRoot may be equal or empty.
 func Load(worktreeRoot, repoRoot string) (Config, error) {
+	return loadWith(worktreeRoot, repoRoot, os.LookupEnv)
+}
+
+// LoadWithoutHostEnv is Load with every devcontainer ${localEnv:NAME} resolved as if the host had
+// no variable NAME, so it takes the default the file itself gives, or nothing. It is what the
+// trust step uses while those reads are not approved: the file is the guest's to write, and the
+// host's variables are not the guest's to read.
+func LoadWithoutHostEnv(worktreeRoot, repoRoot string) (Config, error) {
+	return loadWith(worktreeRoot, repoRoot, func(string) (string, bool) { return "", false })
+}
+
+func loadWith(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool)) (Config, error) {
 	cfg := Defaults()
 	var paths []string
 	if u := userFile(); u != "" {
 		paths = append(paths, u)
 	}
+	// A repository file is the guest's to write, symlinks included: one pointing outside the
+	// repository was read on the host, and the parse error quoted it back — a planted link to
+	// ~/.aws/credentials printed part of a key. It is refused unread.
+	repoFiles := map[string]string{}
 	if repoRoot != "" {
-		paths = append(paths, filepath.Join(repoRoot, "boxer.toml"))
+		p := filepath.Join(repoRoot, "boxer.toml")
+		paths = append(paths, p)
+		repoFiles[p] = repoRoot
 	}
 	if worktreeRoot != "" && worktreeRoot != repoRoot {
-		paths = append(paths, filepath.Join(worktreeRoot, "boxer.toml"))
+		p := filepath.Join(worktreeRoot, "boxer.toml")
+		paths = append(paths, p)
+		repoFiles[p] = worktreeRoot
 	}
 	// The devcontainer file is read first and overridden by everything: it is where a repository
 	// already wrote its environment down, and boxer.toml is how you disagree with it.
@@ -381,7 +404,10 @@ func Load(worktreeRoot, repoRoot string) (Config, error) {
 			continue
 		}
 		if dc := findDevcontainer(root); dc != "" {
-			if err := cfg.mergeDevcontainer(dc, workspace); err != nil {
+			if err := outsideRoot(dc, root); err != nil {
+				return cfg, err
+			}
+			if err := cfg.mergeDevcontainer(dc, workspace, hostEnv); err != nil {
 				return cfg, cfg.invalid(err)
 			}
 			break
@@ -389,6 +415,11 @@ func Load(worktreeRoot, repoRoot string) (Config, error) {
 	}
 	dcBuild := cfg.Sources["build"]
 	for _, p := range paths {
+		if root, ok := repoFiles[p]; ok {
+			if err := outsideRoot(p, root); err != nil {
+				return cfg, err
+			}
+		}
 		if err := cfg.merge(p); err != nil {
 			return cfg, cfg.invalid(err)
 		}
@@ -407,6 +438,23 @@ func Load(worktreeRoot, repoRoot string) (Config, error) {
 	cfg.dropBadProgramNames()
 	cfg.warnUnused()
 	return cfg, cfg.invalid(cfg.Validate())
+}
+
+// outsideRoot refuses a repository file that resolves to somewhere outside root. A missing file is
+// not refused here; the reader that comes next decides what absence means.
+func outsideRoot(p, root string) error {
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return nil
+	}
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		root = r
+	}
+	if rel, err := filepath.Rel(root, real); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil
+	}
+	return &Error{Reason: p + " is a link to a file outside the repository, so boxer did not read it",
+		Fix: "replace " + p + " with a regular file in the repository, then run `boxer doctor`"}
 }
 
 // LoadFiles is Load with explicit files, for tests and `doctor --config`.

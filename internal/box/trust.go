@@ -2,8 +2,10 @@ package box
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BarakChamo/boxer/internal/config"
@@ -86,6 +88,27 @@ func LoadTrusted(worktree, repo string) (config.Config, string, error) {
 	if len(held) == 0 || os.Getenv(trustAllEnv) == "1" || trusted(worktree, cfg.HostDigest()) {
 		return cfg, "", nil
 	}
+	// A ${localEnv:NAME} was resolved when the file was read, into whatever string used it: env,
+	// setup, an image name. Read the files again as if the host had none of those variables, so
+	// each takes the default the file itself gives, which is the guest's own text.
+	shown := slices.Clone(held)
+	if i := slices.Index(held, "localEnv"); i >= 0 {
+		bare, err := config.LoadWithoutHostEnv(worktree, repo)
+		if err != nil {
+			return bare, "", err
+		}
+		fb, _ = bare.SafeFallback(op)
+		shown[i] = "devcontainer ${localEnv} of " + strings.Join(cfg.LocalEnv, ", ")
+	}
+	// doctor says where each value came from, and a held-back value did not come from the file
+	// that set it.
+	fb.Sources = maps.Clone(fb.Sources)
+	for _, k := range held {
+		top, _, _ := strings.Cut(k, ".")
+		if _, ok := fb.Sources[top]; ok {
+			fb.Sources[top] = "held back; boxer trust"
+		}
+	}
 	// The sandbox must still run. docker and podman refuse "allowlist", so a network held back to
 	// it there is "off" instead, which is narrower still.
 	if fb.Network.Mode == "allowlist" && cfg.Network.Mode != "allowlist" {
@@ -103,7 +126,7 @@ func LoadTrusted(worktree, repo string) (config.Config, string, error) {
 					"and %s, the backend boxer uses meanwhile, is not installed (in CI, set BOXER_TRUST=1)", cfg.Backend, fb.Backend)}
 		}
 	}
-	return fb, "this worktree's configuration sets keys that reach the host or loosen the sandbox (" + strings.Join(held, ", ") +
+	return fb, "this worktree's configuration sets keys that reach the host or loosen the sandbox (" + strings.Join(shown, "; ") +
 		"); they are held back until you approve this configuration with `boxer trust`. " +
 		"The sandbox still runs, no weaker than your own settings. Set BOXER_TRUST=1 to approve every configuration (CI).", nil
 }

@@ -160,12 +160,19 @@ repository's files are not trusted to set the keys that reach the host or loosen
 - `prep`, `mounts`, `build`, `smolfile`, `cache`, `network.ports` and `integration = "inside"`, which
   run host commands, hand the sandbox host paths (inside mode mounts every harness's config
   directory, credentials included) or publish its ports on the host
-- `mode = "off"`, `enforcement = "audit"`, `on_sandbox_unavailable = "passthrough"`, a narrower
+- `mode = "off"`, an `enforcement` weaker than yours (`hook`, which lets PATH shims run an
+  intercepted program on the host, or `audit`; `shim` and `both` are not held),
+  `on_sandbox_unavailable = "passthrough"`, a narrower
   `intercept`, an added `passthrough`, a wider `network` (mode, `allow_hosts`, `allow_presets`),
   `network.dns`, `secrets`, `env_passthrough`, a container `backend`, `isolation = "repo"` and
   `[harness.*]`
-- `telemetry.path`, `telemetry.endpoint` and turning on `[urls]`, which say where boxer writes and
-  sends, and start a proxy on the host
+- `telemetry.path`, `telemetry.endpoint` and `[urls]` while it is on (turning it on, or any change
+  to its name, provider or port names), which say where boxer writes and sends, and start a proxy
+  on the host whose names every repository shares
+- every `${localEnv:NAME}` in `devcontainer.json`, which copies a host variable into the guest:
+  until approved, each resolves as if the host had no such variable, to the file's own default
+- a shorter `idle_timeout` or a smaller `packs_keep_last`, which decide when `boxer gc` deletes the
+  packs every repository on the host shares
 
 Each is held back until a person approves the configuration with
 [`boxer trust`](/docs/reference/cli#boxer-trust). That includes the first configuration in a fresh
@@ -174,6 +181,10 @@ value, so a configuration the guest planted cannot run a host command or widen t
 own, and the sandbox still runs. A change to any of those keys has to be approved again. A file that
 only tightens the sandbox (intercepts more, a narrower network, smolvm over a container) is never
 held back.
+
+A repository's `boxer.toml` or `devcontainer.json` that is a link to a file outside the repository
+is refused without being read, and test reports (`[results] auto`, a task's `junit`) are read only
+from inside the worktree.
 
 Your own settings are never held back: boxer's defaults, your `~/.config/boxer/boxer.toml` and
 `BOXER_*` variables are outside every sandbox, and a held-back key falls back to them. When the

@@ -1,0 +1,184 @@
+package config
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Code in the sandbox can write devcontainer.json, and every ${localEnv:NAME} in it read a host
+// variable into the guest: under another name, inside a longer value, in a setup line, in an image
+// name. Only the one form that became a secret was held back. Every other read is now recorded by
+// name, held back until approved, and resolved as unset while it is.
+func TestDevcontainerHostVariablesAreRecordedAndHeld(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("OTHER_SECRET", "s3cret")
+	t.Setenv("T", "tok")
+	t.Setenv("TOKEN", "tag")
+	t.Setenv("GITHUB_TOKEN", "gh")
+	dir := t.TempDir()
+	writeDC(t, dir, `{
+  "image": "registry.invalid/x:${localEnv:TOKEN}",
+  "postCreateCommand": "echo ${localEnv:T}",
+  "containerEnv": { "GITHUB_TOKEN": "${localEnv:GITHUB_TOKEN}" },
+  "remoteEnv": { "GOT": "${localEnv:OTHER_SECRET}", "PRE": "x-${env:T}", "DEF": "${localEnv:UNSET_HERE:fallback}" }
+}`)
+	cfg, err := Load(dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"OTHER_SECRET", "T", "TOKEN", "UNSET_HERE"}; !slices.Equal(cfg.LocalEnv, want) {
+		t.Fatalf("LocalEnv = %v, want %v (the secret form is a secret, not a read)", cfg.LocalEnv, want)
+	}
+	if cfg.Env["GOT"] != "s3cret" || cfg.Image != "registry.invalid/x:tag" {
+		t.Fatalf("Load resolves as before: %v %q", cfg.Env, cfg.Image)
+	}
+	fb, held := cfg.SafeFallback(Defaults())
+	if !slices.Contains(held, "localEnv") || len(fb.LocalEnv) != 0 {
+		t.Fatalf("host variables must be held back: %v", held)
+	}
+
+	bare, err := LoadWithoutHostEnv(dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range append([]string{bare.Image}, append(bare.Setup, bare.Env["GOT"], bare.Env["PRE"])...) {
+		if strings.Contains(s, "s3cret") || strings.Contains(s, "tok") || strings.Contains(s, "tag") {
+			t.Fatalf("a host value reached the configuration: %q", s)
+		}
+	}
+	if bare.Env["DEF"] != "fallback" || bare.Env["PRE"] != "x-" || !slices.Contains(bare.Secrets, "GITHUB_TOKEN") {
+		t.Fatalf("held back, a variable takes the file's own default: %v %v", bare.Env, bare.Secrets)
+	}
+	if bare.HostDigest() != cfg.HostDigest() {
+		t.Fatal("the digest is of names, not values, so approving one approves the other")
+	}
+
+	// Another name is another approval.
+	writeDC(t, dir, `{"remoteEnv": {"GOT": "${localEnv:AWS_SECRET_ACCESS_KEY}"}}`)
+	other, err := Load(dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.HostDigest() == cfg.HostDigest() {
+		t.Fatal("a different host variable must change the digest")
+	}
+}
+
+// enforcement = "hook" leaves PATH shims to run an intercepted program on the host, and "audit"
+// runs everything there; both are held back. "shim" routes commands as "both" does and is kept.
+func TestWeakerEnforcementIsHeldBack(t *testing.T) {
+	d := Defaults()
+	for _, v := range []string{"hook", "audit"} {
+		c := Defaults()
+		c.Enforcement = v
+		fb, held := c.SafeFallback(d)
+		if !slices.Equal(held, []string{"enforcement"}) || fb.Enforcement != "both" {
+			t.Errorf("%s: held %v, kept %q", v, held, fb.Enforcement)
+		}
+	}
+	c := Defaults()
+	c.Enforcement = "shim"
+	if _, held := c.SafeFallback(d); len(held) != 0 {
+		t.Errorf("shim is not weaker than both: %v", held)
+	}
+	op := Defaults()
+	op.Enforcement = "hook"
+	c.Enforcement = "hook"
+	if _, held := c.SafeFallback(op); len(held) != 0 {
+		t.Errorf("the operator's own hook is not held: %v", held)
+	}
+	c.Enforcement = "audit"
+	if _, held := c.SafeFallback(op); !slices.Equal(held, []string{"enforcement"}) {
+		t.Errorf("audit is weaker than the operator's hook: %v", held)
+	}
+}
+
+// A guest that renames its URLs can take another project's name on the host's proxy; a shorter
+// idle_timeout or a smaller packs_keep_last lets `boxer gc` delete packs other repositories share.
+func TestURLsAndPackRetentionAreHeldBack(t *testing.T) {
+	op := Defaults()
+	op.URLs.Enabled = true
+	c := op
+	c.URLs.Name = "someone-else"
+	if fb, held := c.SafeFallback(op); !slices.Equal(held, []string{"urls"}) || fb.URLs.Name != "" {
+		t.Errorf("a changed urls.name must be held: %v", held)
+	}
+	if c.HostDigest() == op.HostDigest() {
+		t.Error("urls.name must be part of the digest")
+	}
+	c = Defaults()
+	c.URLs.Name = "off-anyway"
+	if _, held := c.SafeFallback(Defaults()); len(held) != 0 {
+		t.Errorf("a name with urls off reaches nothing: %v", held)
+	}
+
+	for _, tc := range []struct {
+		idle string
+		keep int
+		want []string
+	}{
+		{"1s", 5, []string{"idle_timeout"}},
+		{"never", 5, nil},
+		{"24h", 5, nil},
+		{"2h", 1, []string{"packs_keep_last"}},
+		{"2h", 0, nil},
+		{"2h", 9, nil},
+	} {
+		c := Defaults()
+		c.IdleTimeout, c.PacksKeepLast = tc.idle, tc.keep
+		fb, held := c.SafeFallback(Defaults())
+		if !slices.Equal(held, tc.want) {
+			t.Errorf("%s/%d: held %v, want %v", tc.idle, tc.keep, held, tc.want)
+		}
+		if len(held) > 0 && (fb.IdleTimeout != "2h" || fb.PacksKeepLast != 5) {
+			t.Errorf("%s/%d: not brought back: %s %d", tc.idle, tc.keep, fb.IdleTimeout, fb.PacksKeepLast)
+		}
+	}
+}
+
+// A boxer.toml or devcontainer.json in the repository that links outside it was read on the host,
+// and the parse error quoted what it found. It is refused without being read.
+func TestRepositoryFileLinkedOutsideIsRefused(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	secret := filepath.Join(t.TempDir(), "credentials")
+	if err := os.WriteFile(secret, []byte("[default]\naws_secret_access_key = AKIASECRETVALUE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(secret, filepath.Join(dir, "boxer.toml")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(dir, dir)
+	var cerr *Error
+	if !errors.As(err, &cerr) || strings.Contains(err.Error(), "AKIA") || !strings.Contains(err.Error(), "outside the repository") {
+		t.Fatalf("want a refusal that does not read the file, got %v", err)
+	}
+
+	// The same for the devcontainer, through a linked directory.
+	dir = t.TempDir()
+	if err := os.Symlink(filepath.Dir(secret), filepath.Join(dir, ".devcontainer")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(secret, filepath.Join(filepath.Dir(secret), "devcontainer.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir, dir); !errors.As(err, &cerr) || strings.Contains(err.Error(), "AKIA") {
+		t.Fatalf("want a refusal for the devcontainer, got %v", err)
+	}
+
+	// A link that stays inside the repository is an ordinary file.
+	dir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "real.toml"), []byte("cpus = 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real.toml", filepath.Join(dir, "boxer.toml")); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := Load(dir, dir); err != nil || cfg.CPUs != 2 {
+		t.Fatalf("a link inside the repository is read: %v %d", err, cfg.CPUs)
+	}
+}

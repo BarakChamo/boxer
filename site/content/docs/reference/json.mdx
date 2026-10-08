@@ -334,7 +334,8 @@ failed [MCP tool call](/docs/reference/mcp#tools) and a `*boxer.Error` in
 | `NO_SUCH_TASK` | `--task` named a task `boxer.toml` does not declare |
 | `NO_SUCH_PACK` | `pack use` named a pack that was never saved |
 | `NO_IMAGE` | No image could be chosen |
-| `CONFIG_INVALID` | The configuration does not load (a parse error, an unknown key, or an invalid value such as `memory = "4BIG"`), or `build`'s Dockerfile is missing |
+| `CONFIG_INVALID` | The configuration does not load (a parse error, an unknown key, or an invalid value such as `memory = "4BIG"`, or a repository `boxer.toml` or `devcontainer.json` that links outside the repository), or `build`'s Dockerfile is missing |
+| `UNTRUSTED_CONFIG` | A repository file sets a `backend` that is held back until [`boxer trust`](/docs/reference/cli#boxer-trust), and the backend boxer would use meanwhile is not installed |
 | `BACKEND_UNAVAILABLE` | The backend is not answering: a stopped docker daemon, a missing smolvm |
 | `BUILD_FAILED` | `build`'s image could not be built, or its builder is not installed |
 | `AMBIGUOUS_NAME` | A two-word name matches more than one sandbox; use the key |

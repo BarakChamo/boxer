@@ -358,10 +358,11 @@ boxer trust --show
 Approves this worktree's host-affecting configuration. The worktree is mounted read-write, so code
 in the sandbox can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. The
 keys that reach the host or loosen the sandbox — `prep`, `mounts`, `build`, `smolfile`, `cache`,
-`network.ports`, `mode`, `enforcement`, `on_sandbox_unavailable`, `intercept`, `passthrough`,
-`secrets`, `env_passthrough`, `network`, `network.dns`, `backend`, `isolation`, `integration`,
-`telemetry.path`,
-`telemetry.endpoint`, `[urls]` and `[harness.*]` overrides — are held back, when a repository file
+`network.ports`, `mode`, `enforcement` (`hook` or `audit` when yours is stricter),
+`on_sandbox_unavailable`, `intercept`, `passthrough`, `secrets`, `env_passthrough`, `network`,
+`network.dns`, `backend`, `isolation`, `integration`, `telemetry.path`, `telemetry.endpoint`,
+`[urls]` while it is on, a shorter `idle_timeout`, a smaller `packs_keep_last`, every
+`devcontainer.json` `${localEnv:NAME}` (by name) and `[harness.*]` overrides — are held back, when a repository file
 sets them to something your own settings do not, until a person who has seen the configuration
 runs this. That includes the first configuration in a fresh clone. Until then the sandbox still
 runs, with your own values for those keys (boxer's defaults, `~/.config/boxer/boxer.toml`,

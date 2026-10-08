@@ -309,6 +309,11 @@ func Run(harness string, stdin io.Reader, stdout, stderr io.Writer, resolve Reso
 			cmd, _, _ := command(d, in)
 			def := config.Defaults()
 			if decide.Decide(decide.Input{Command: cmd, Mode: def.Mode, Intercept: []string{"*"}, Passthrough: def.Passthrough, Opaque: d.foreign(in.ToolName)}).Action != decide.Allow {
+				// A configuration held back until `boxer trust` loaded fine; saying it did not
+				// sent the reader to fix a file that has nothing wrong with it.
+				if errors.As(err, &berr) && berr.Cause == "UNTRUSTED_CONFIG" {
+					return deny(d, stdout, err.Error(), berr.Fix)
+				}
 				return deny(d, stdout, "boxer.toml could not be loaded, so this command was not run: "+err.Error(),
 					"fix boxer.toml (boxer doctor shows the error), or set BOXER_MODE=off to run it on the host")
 			}

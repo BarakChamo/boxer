@@ -5,16 +5,20 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // The worktree is mounted read-write, so code in the guest can rewrite the repository's boxer.toml
 // or devcontainer.json. A handful of keys reach the host when boxer next reads them: `prep` runs
 // commands on the host; `mounts`, `build`, `smolfile` and `cache` hand it host paths; `ports`
 // publishes guest services on host interfaces; `telemetry.path` and `telemetry.endpoint` say where
-// boxer writes and sends; and `mode`, `enforcement`, `on_sandbox_unavailable`, `passthrough`,
+// boxer writes and sends; a devcontainer ${localEnv:NAME} copies a host variable into the guest;
+// `idle_timeout` and `packs_keep_last` decide when `boxer gc` deletes packs every repository on the
+// host shares; and `mode`, `enforcement`, `on_sandbox_unavailable`, `passthrough`,
 // `intercept`, `secrets`, `env_passthrough`, `network`, `backend`, `isolation`, `integration`,
 // `[urls]` and the [harness] tables decide what a command may reach. A repository file that changes those keys is
 // trusted only once a person approves it with `boxer trust`; until then each key keeps the value
@@ -70,7 +74,13 @@ func (c Config) HostDigest() string {
 	add("isolation", c.Isolation)
 	add("cache", fmt.Sprint(c.Cache.Enabled))
 	addList("cache_managers", c.Cache.Managers)
-	add("urls", fmt.Sprint(c.URLs.Enabled))
+	add("urls", fmt.Sprint(c.URLs.Enabled), c.URLs.Provider, c.URLs.Name)
+	for _, port := range slices.Sorted(maps.Keys(c.URLs.Names)) {
+		add("urls.names."+port, c.URLs.Names[port])
+	}
+	addList("local_env", c.LocalEnv)
+	add("idle_timeout", c.IdleTimeout)
+	add("packs_keep_last", fmt.Sprint(c.PacksKeepLast))
 	for _, name := range c.harnessNamesSorted() {
 		h := c.Harness[name]
 		add("harness."+name, h.Mode, h.Enforcement, h.Isolation)
@@ -110,6 +120,33 @@ func within(a, b []string) bool {
 
 var networkRank = map[string]int{"off": 0, "allowlist": 1, "on": 2}
 
+// enforcementRank orders enforcement by what it leaves to the host. "both" and "shim" put a PATH
+// shim in front of every intercepted program and let the hook route commands; "hook" leaves the
+// shims to run a program on the host, which catches what a hook never sees (a script that calls
+// node); "audit" runs everything on the host.
+var enforcementRank = map[string]int{"audit": 0, "hook": 1, "shim": 2, "both": 2}
+
+// lifetime reads idle_timeout for comparison: "never", or anything that is not a duration, keeps
+// forever.
+func lifetime(s string) time.Duration {
+	if d, err := time.ParseDuration(s); err == nil && d > 0 {
+		return d
+	}
+	return math.MaxInt64
+}
+
+// keepCount reads packs_keep_last for comparison: 0 keeps every pack.
+func keepCount(n int) int {
+	if n <= 0 {
+		return math.MaxInt
+	}
+	return n
+}
+
+func sameURLs(a, b URLsConfig) bool {
+	return a.Enabled == b.Enabled && a.Provider == b.Provider && a.Name == b.Name && maps.Equal(a.Names, b.Names)
+}
+
 // SafeFallback returns this configuration with every key that reaches the host brought back to
 // no weaker than base, the operator's configuration (LoadOperator): what boxer uses while a
 // repository's own configuration is not yet trusted. A key that already tightens the sandbox is
@@ -141,13 +178,22 @@ func (c Config) SafeFallback(base Config) (Config, []string) {
 	hold("network.ports", !within(c.Network.Ports, base.Network.Ports), func() { out.Network.Ports = base.Network.Ports })
 	hold("telemetry.path", c.Telemetry.Path != base.Telemetry.Path, func() { out.Telemetry.Path = base.Telemetry.Path })
 	hold("telemetry.endpoint", c.Telemetry.Endpoint != base.Telemetry.Endpoint, func() { out.Telemetry.Endpoint = base.Telemetry.Endpoint })
-	hold("urls", c.URLs.Enabled && !base.URLs.Enabled, func() { out.URLs = base.URLs })
+	// A proxy on the host serves these names, shared by every repository: a guest that renames
+	// its URLs can take another project's name, so any change is held while they are on.
+	hold("urls", c.URLs.Enabled && !sameURLs(c.URLs, base.URLs), func() { out.URLs = base.URLs })
+	// A ${localEnv:NAME} in devcontainer.json copies a host variable into the guest. Reverting this
+	// list only names what was held; the values are already in the strings that used them, so the
+	// trust step reads the files again without the host's variables (LoadWithoutHostEnv).
+	hold("localEnv", !within(c.LocalEnv, base.LocalEnv), func() { out.LocalEnv = base.LocalEnv })
+	// `boxer gc` ages and trims the pack cache by the configuration where it runs, and packs are
+	// shared by every repository on the host: a shorter life or a smaller cache deletes theirs.
+	hold("idle_timeout", lifetime(c.IdleTimeout) < lifetime(base.IdleTimeout), func() { out.IdleTimeout = base.IdleTimeout })
+	hold("packs_keep_last", keepCount(c.PacksKeepLast) < keepCount(base.PacksKeepLast), func() { out.PacksKeepLast = base.PacksKeepLast })
 
 	// Enforcement keys: hold back only a loosening, keep a tightening.
 	// "off" runs everything on the host; "tool" and "rewrite" sandbox.
 	hold("mode", c.Mode == "off" && base.Mode != "off", func() { out.Mode = base.Mode })
-	// "audit" runs the command on the host and only logs.
-	hold("enforcement", c.Enforcement == "audit" && base.Enforcement != "audit", func() { out.Enforcement = base.Enforcement })
+	hold("enforcement", enforcementRank[c.Enforcement] < enforcementRank[base.Enforcement], func() { out.Enforcement = base.Enforcement })
 	// "passthrough" runs on the host when the sandbox cannot start.
 	hold("on_sandbox_unavailable", c.OnSandboxUnavailable == "passthrough" && base.OnSandboxUnavailable != "passthrough",
 		func() { out.OnSandboxUnavailable = base.OnSandboxUnavailable })

@@ -132,7 +132,10 @@ but only when boxer's shims are on the harness's `PATH` and the command names th
 shims, or for a program named by path (`/opt/homebrew/bin/npm`), the hook denies it with the
 `boxer run` line to use. With `hook`, the hook always denies it. `audit` makes hooks print
 `boxer: audit: would <action>` on stderr and allow everything. Shims follow the same setting: under
-`mode = "off"`, `enforcement = "hook"` or `"audit"`, a shim runs its program on the host.
+`mode = "off"`, `enforcement = "hook"` or `"audit"`, a shim runs its program on the host, so a
+repository file that sets either when your own setting is stricter is held back until
+[`boxer trust`](/docs/reference/cli#boxer-trust). `shim` and `both` route commands the same way and
+are not held.
 
 ```toml
 enforcement = "hook"
@@ -803,7 +806,8 @@ See [test results](/docs/use/results).
 `[]string`, default `[]`.
 
 Worktree-relative JUnit XML paths or globs to summarise after every `boxer run`. A task's `junit`
-and the `--junit` flag take precedence.
+and the `--junit` flag take precedence. Only files inside the worktree are read: a match outside it,
+through an absolute path, `..` or a symlink, is skipped with a warning.
 
 ```toml
 [results]
@@ -888,7 +892,9 @@ reclaim_every = "1h"
 A sandbox or environment pack unused this long is reclaimable. What happens to a sandbox is
 [`idle_action`](#idle_action). `never` turns the idle rule off. A negative duration is refused. `gc` judges each sandbox by its own
 repository's `idle_timeout` and `idle_action`, wherever it runs, so one repository's settings never
-reclaim another's sandboxes. The current directory's value ages packs. A sandbox with a
+reclaim another's sandboxes. The current directory's value ages packs, which every repository on
+the host shares, so a repository file that shortens it is held back until
+[`boxer trust`](/docs/reference/cli#boxer-trust). A sandbox with a
 [fork](/docs/reference/cli#boxer-fork) child in use is not idle.
 
 ```toml
@@ -925,7 +931,8 @@ min_free_gb = 20
 
 Keep at most this many unused packs, whatever their age: environment, image and harness packs
 together, newest first. A pack a sandbox was created from is not counted and not removed. `0` keeps
-every pack the idle rule allows.
+every pack the idle rule allows. Packs are shared by every repository on the host, so a repository
+file that lowers this is held back until [`boxer trust`](/docs/reference/cli#boxer-trust).
 
 ```toml
 packs_keep_last = 2
@@ -1095,7 +1102,10 @@ Variables are resolved on the host in every string: `${localWorkspaceFolder}` an
 An entry that passes a host variable under its own name, `"GITHUB_TOKEN": "${localEnv:GITHUB_TOKEN}"`,
 becomes one of [`secrets`](#secrets) rather than `env`: env is stored in the environment pack and
 passed by value, and a secret is read from the host when each command runs. Any other entry that
-takes a host value is kept in `env`, and `boxer doctor` warns about it by name. A byte-order mark at the start of the
+takes a host value is kept in `env`, and `boxer doctor` warns about it by name. The guest can
+rewrite this file, so every other `${localEnv:NAME}`, wherever it appears, is held back by name
+until you approve the configuration with [`boxer trust`](/docs/reference/cli#boxer-trust); until
+then it resolves as if the host had no such variable, which is the file's own default or nothing. A byte-order mark at the start of the
 file is ignored.
 
 These have no effect. `boxer doctor` lists each one present under its warnings; other commands do

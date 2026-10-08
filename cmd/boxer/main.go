@@ -865,9 +865,11 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	// The configuration visible here sets the pack rules and is the fallback for a sandbox whose
-	// own repository cannot be read. "never" disables the idle rule.
+	// own repository cannot be read. "never" disables the idle rule. Both are the approved
+	// configuration: packs are shared by every repository on the host, and a guest that wrote
+	// packs_keep_last = 1 into its boxer.toml deleted theirs.
 	wt, repo := cwdRoot()
-	cfg, err := config.Load(wt, repo)
+	cfg, err := trustedForGC(wt, repo)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -892,7 +894,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		if !seen {
 			c = cfg
 			if w, r := rootsOf(root); root != "" && w != "" {
-				own, err := config.Load(w, r)
+				own, err := trustedForGC(w, r)
 				if err != nil {
 					// Its own rules cannot be read, and this directory's are not its rules:
 					// no idle rule at all, rather than another repository's.
@@ -1798,11 +1800,11 @@ func withTestResults(e *box.Env, t config.Task, flagValue string, failFlag bool,
 		fmt.Fprintf(stderr, "boxer: %v\n", err)
 		return code
 	}
-	if len(s.Files) == 0 {
-		return code
 	for _, p := range s.Outside {
 		fmt.Fprintf(stderr, "boxer: warning: not reading test report %s: it is outside the worktree\n", p)
 	}
+	if len(s.Files) == 0 {
+		return code
 	}
 	fmt.Fprintf(stderr, "boxer: %s\n", s.Line())
 	for i, name := range s.Failed {
@@ -1821,6 +1823,18 @@ func withTestResults(e *box.Env, t config.Task, flagValue string, failFlag bool,
 		return 1
 	}
 	return code
+}
+
+// trustedForGC is the approved configuration for gc's rules. A held-back backend that is not
+// installed refuses a command, but gc runs no command and only needs the rest, which LoadTrusted
+// returns with that refusal.
+func trustedForGC(wt, repo string) (config.Config, error) {
+	cfg, _, err := box.LoadTrusted(wt, repo)
+	var berr *box.Error
+	if errors.As(err, &berr) && berr.Cause == "UNTRUSTED_CONFIG" {
+		err = nil
+	}
+	return cfg, err
 }
 
 // idleSince reports whether the scope has gone unused for longer than idle; 0 disables the rule.
@@ -1845,7 +1859,8 @@ func trustCmd(args []string, stdout, stderr io.Writer) int {
 	// first meets a held-back key.
 	wt, repo := cwdRoot()
 	if wt == "" {
-		fmt.Fprintln(stderr, "boxer: not inside a git repository\nfix: cd into the worktree whose configuration you want to approve")
+		fmt.Fprintln(stderr, &box.Error{Reason: "not inside a git repository", Cause: "NO_REPOSITORY",
+			Fix: "cd into the worktree whose configuration you want to approve, then run `boxer trust`"})
 		return 1
 	}
 	st, err := box.CheckTrust(wt, repo)
