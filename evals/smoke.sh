@@ -535,10 +535,12 @@ build = \"Dockerfile\""
   printf 'FROM mirror.gcr.io/library/alpine:3.21\nCOPY built.txt /built.txt\n' > "$WORK/bld/Dockerfile"; echo from-dockerfile > "$WORK/bld/built.txt"
   cd "$WORK/bld"
   # `up` names what it booted: the tag, or on smolvm the archive, which is <tag>-<id>.tar.
-  IMG1=$(boxer up 2>/dev/null | sed -n 's/.* image \([^ ]*\) \[built from.*/\1/p')
+  # `|| true`: under set -e a failed up here ended the whole suite with no summary line, and the
+  # check below is what should report it.
+  IMG1=$(boxer up 2>/dev/null | sed -n 's/.* image \([^ ]*\) \[built from.*/\1/p') || true
   check "build boots the built image" '[ -n "$IMG1" ] && [ "$(boxer run -c "cat /built.txt" 2>/dev/null)" = from-dockerfile ]'
   echo changed > built.txt
-  IMG2=$(boxer up --recreate 2>/dev/null | sed -n 's/.* image \([^ ]*\) \[built from.*/\1/p')
+  IMG2=$(boxer up --recreate 2>/dev/null | sed -n 's/.* image \([^ ]*\) \[built from.*/\1/p') || true
   check "a changed build input is rebuilt" '[ "$(boxer run -c "cat /built.txt" 2>/dev/null)" = changed ]'
   boxer down >/dev/null 2>&1 || true
   # What the build left on the host: the tag in the builder's store, and on smolvm the archives.
@@ -569,7 +571,7 @@ if needs allowlist "an address range allows exactly its addresses"; then
 [network]
 allow_hosts = [\"1.1.1.0/30\", \"8.8.8.8-8.8.8.9\", \"9.9.9.9\"]"
   cd "$WORK/rng"
-  RNG=$(boxer run -c 'for h in 1.1.1.1 1.1.1.3 1.1.1.4 8.8.8.8 8.8.8.9 8.8.4.4 9.9.9.9 149.112.112.112; do nc -z -w3 $h 443 && printf "%s:open " $h || printf "%s:shut " $h; done' 2>/dev/null)
+  RNG=$(boxer run -c 'for h in 1.1.1.1 1.1.1.3 1.1.1.4 8.8.8.8 8.8.8.9 8.8.4.4 9.9.9.9 149.112.112.112; do nc -z -w3 $h 443 && printf "%s:open " $h || printf "%s:shut " $h; done' 2>/dev/null) || true
   echo "  ..   $RNG"
   check "an address range allows exactly its addresses" '[ "$RNG" = "1.1.1.1:open 1.1.1.3:open 1.1.1.4:shut 8.8.8.8:open 8.8.8.9:open 8.8.4.4:shut 9.9.9.9:open 149.112.112.112:shut " ]'
   boxer down >/dev/null 2>&1 || true
@@ -595,8 +597,8 @@ start = [\"inotifyd - /workspace/w.txt:c > /tmp/ev 2>&1\", \"last=; while :; do 
 cd "$WORK/fw"; echo 0 > w.txt
 boxer up >/dev/null 2>&1; sleep 2
 echo 1 >> w.txt; sleep 2; echo 22 >> w.txt; sleep 3
-EV=$(boxer run -c 'wc -l < /tmp/ev' 2>/dev/null | tr -d ' ')
-MT=$(boxer run -c 'wc -l < /tmp/mt' 2>/dev/null | tr -d ' ')
+EV=$(boxer run -c 'wc -l < /tmp/ev' 2>/dev/null | tr -d ' ') || true
+MT=$(boxer run -c 'wc -l < /tmp/mt' 2>/dev/null | tr -d ' ') || true
 echo "  ..   inotify events ${EV:-?} · polled changes ${MT:-?} (two host edits)"
 check "a polling watcher sees both host edits" '[ "${MT:-0}" -ge 3 ]'
 if [ "$(uname -s)" = Darwin ] && { [ "$BACKEND" = container ] || [ "$BACKEND" = podman ]; }; then

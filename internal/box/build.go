@@ -185,6 +185,11 @@ func (e *Env) forgetBuildTag(was string) {
 		tags = append(tags, w)
 	}
 	for _, tag := range tags {
+		// A recreate builds before it deletes, under the same tag when the Dockerfile has not
+		// changed: that tag is the image the next create boots, so it stays.
+		if e.built != "" && tag == plainTag(e.built) {
+			continue
+		}
 		verb := []string{"image", "rm", tag}
 		if bin == "container" {
 			verb = []string{"image", "delete", tag}

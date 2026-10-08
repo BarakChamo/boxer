@@ -331,3 +331,18 @@ func TestRebuildDropsTheEnvironmentPackOfABuiltImage(t *testing.T) {
 		t.Fatal("the pack is still there")
 	}
 }
+
+// A recreate builds before it deletes, and the build's tag is the old sandbox's tag when the
+// Dockerfile did not change. Removing it with the old sandbox left the create nothing to boot:
+// `up --recreate` with `build` failed on every container backend.
+func TestARecreateKeepsTheTagItJustBuilt(t *testing.T) {
+	vmtest.Install(t)
+	log := fakeDocker(t, "00")
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"build = \"Dockerfile\"\n")
+	e, _ := Resolve(dir, "", scope.Identity{})
+	e.built = e.scopeTag()
+	e.forgetBuildTag("docker.io/library/" + e.scopeTag() + ":latest")
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), "image rm "+e.scopeTag()) {
+		t.Fatalf("the tag about to be booted was removed:\n%s", b)
+	}
+}
