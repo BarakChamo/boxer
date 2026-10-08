@@ -270,7 +270,7 @@ func TestUninstallLeavesWhatItCannotRead(t *testing.T) {
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, ".claude"), 0o755)
 	os.WriteFile(filepath.Join(root, ".claude", "settings.json"), []byte("{not json"), 0o644)
-	if _, err := Uninstall("claude-code", root); err == nil || !strings.Contains(err.Error(), "not plain JSON") {
+	if _, err := Uninstall("claude-code", root); err == nil || !strings.Contains(err.Error(), "not valid JSON") {
 		t.Fatalf("got %v", err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(root, ".claude", "settings.json")); string(b) != "{not json" {

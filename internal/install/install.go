@@ -162,10 +162,24 @@ func (r *Result) removeOne(path string) bool {
 // changed keeps a failed change as the error, with the fix: a bare "permission denied" left the
 // reader with half an install and no next command.
 func (r *Result) changed(path string, err error) bool {
-	if err != nil {
+	if err == nil {
+		return true
+	}
+	if derr := dirInTheWay(path, r.retry()); derr != nil {
+		r.keep(derr)
+	} else {
 		r.keep(fmt.Errorf("cannot change %s (%v); every file was put back as it was\nfix: make %s and its directory writable, then run `%s` again", path, err, path, r.retry()))
 	}
-	return err == nil
+	return false
+}
+
+// dirInTheWay is the refusal for a directory where boxer reads or writes a file, or nil: "make it
+// writable", the fix for every other failure, does nothing for a directory.
+func dirInTheWay(path, again string) error {
+	if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
+		return nil
+	}
+	return fmt.Errorf("%s is a directory where boxer expects a file; every file was put back as it was\nfix: remove or rename the directory at %s, then run `%s` again", path, path, again)
 }
 
 func (r *Result) retry() string {

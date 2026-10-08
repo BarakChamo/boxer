@@ -3,6 +3,7 @@ package install
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,6 +45,9 @@ func readJSONFile(path, again string) (*jsonFile, map[string]any, error) {
 	f := &jsonFile{nl: "\n", indent: "  ", tail: []byte("\n")}
 	b, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
+		if derr := dirInTheWay(path, again); derr != nil {
+			return nil, nil, derr
+		}
 		return nil, nil, err
 	}
 	if b2, ok := bytes.CutPrefix(b, []byte(bom)); ok {
@@ -53,8 +57,8 @@ func readJSONFile(path, again string) (*jsonFile, map[string]any, error) {
 	if len(bytes.TrimSpace(b)) == 0 {
 		return f, m, nil
 	}
-	if !json.Valid(b) {
-		return nil, nil, fmt.Errorf("%s is not plain JSON; boxer edits only strict JSON, so comments or trailing commas (JSONC) would be lost\nfix: remove the comments and trailing commas from %s, then run `%s` again", path, path, again)
+	if err := json.Unmarshal(b, new(any)); err != nil {
+		return nil, nil, notJSON(path, b, err, again)
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
@@ -73,6 +77,23 @@ func readJSONFile(path, again string) (*jsonFile, map[string]any, error) {
 	f.root = s.value()
 	f.tail = b[s.i:]
 	return f, m, nil
+}
+
+// notJSON is the refusal for a file that does not parse. A comment or a trailing comma is JSONC,
+// which many tools accept and boxer would lose; anything else is a plain syntax error, and calling
+// that JSONC sent the reader looking for comments in a file that had none.
+func notJSON(path string, b []byte, err error, again string) error {
+	off := len(b)
+	var se *json.SyntaxError
+	if errors.As(err, &se) && int(se.Offset) <= len(b) {
+		off = int(se.Offset)
+	}
+	before := bytes.TrimRight(b[:max(off-1, 0)], " \t\r\n")
+	if off > 0 && (b[off-1] == '/' || (strings.IndexByte("}]", b[off-1]) >= 0 && bytes.HasSuffix(before, []byte(",")))) {
+		return fmt.Errorf("%s is not plain JSON; boxer edits only strict JSON, so comments or trailing commas (JSONC) would be lost\nfix: remove the comments and trailing commas from %s, then run `%s` again", path, path, again)
+	}
+	line := bytes.Count(b[:off], []byte("\n")) + 1
+	return fmt.Errorf("%s is not valid JSON (%v, on line %d); not touching it\nfix: correct line %d of %s, then run `%s` again", path, err, line, line, path, again)
 }
 
 // detectIndent is the indent of the first indented line, or two spaces.

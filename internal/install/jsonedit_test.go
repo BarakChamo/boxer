@@ -115,7 +115,7 @@ func TestUserInstallKeepsJSONFilesAsWritten(t *testing.T) {
 
 // JSONC and other non-objects are refused with the reason and a fix line, and nothing is written.
 func TestJSONRefusalsSayWhyAndHowToFix(t *testing.T) {
-	for _, body := range []string{"{\n  // a comment\n  \"a\": 1,\n}\n", "[1,2]"} {
+	for _, body := range []string{"{\n  // a comment\n  \"a\": 1,\n}\n", "[1,2]", "{x", "{\"a\": 1,}"} {
 		root := t.TempDir()
 		p := filepath.Join(root, ".gemini", "settings.json")
 		os.MkdirAll(filepath.Dir(p), 0o755)
@@ -127,11 +127,42 @@ func TestJSONRefusalsSayWhyAndHowToFix(t *testing.T) {
 		if strings.Contains(body, "//") && !strings.Contains(err.Error(), "JSONC") {
 			t.Errorf("a JSONC file must be named as such: %v", err)
 		}
+		// Malformed JSON is not JSONC: the fix sent the reader looking for comments it did not have.
+		if body == "{x" && (strings.Contains(err.Error(), "JSONC") || !strings.Contains(err.Error(), "not valid JSON") || !strings.Contains(err.Error(), "line 1")) {
+			t.Errorf("malformed JSON must be called that, with its line: %v", err)
+		}
+		if body == "{\"a\": 1,}" && !strings.Contains(err.Error(), "JSONC") {
+			t.Errorf("a trailing comma is JSONC: %v", err)
+		}
 		if b, _ := os.ReadFile(p); string(b) != body {
 			t.Error("a refused file was changed")
 		}
 		if _, err := os.Stat(filepath.Join(root, "GEMINI.md")); !os.IsNotExist(err) {
 			t.Error("a refused install wrote GEMINI.md")
 		}
+	}
+}
+
+// A directory where boxer reads or writes a file is named as one, with a fix that removes it:
+// "make it writable" did nothing for it. So is every Conductor refusal given a fix line.
+func TestRefusalsForDirectoriesAndConductorHaveFitFixes(t *testing.T) {
+	for _, rel := range []string{".claude/settings.json", ".claude/agents/boxed.md"} {
+		root := t.TempDir()
+		os.MkdirAll(filepath.Join(root, rel, "x"), 0o755)
+		_, err := Install("claude-code", config.Defaults(), "t", root)
+		if err == nil || !strings.Contains(err.Error(), "is a directory") || !strings.Contains(err.Error(), "\nfix: remove or rename the directory at "+filepath.Join(root, rel)) {
+			t.Errorf("%s: %v", rel, err)
+		}
+	}
+	for _, body := range []string{"[scripts]\nx = 1\n", "a = 1\na = 2\n"} {
+		root := t.TempDir()
+		os.MkdirAll(filepath.Join(root, ".conductor"), 0o755)
+		os.WriteFile(filepath.Join(root, ".conductor", "settings.toml"), []byte(body), 0o644)
+		if _, err := Conductor(root, "/shims"); err == nil || !strings.Contains(err.Error(), "\nfix: ") {
+			t.Errorf("%q: want a refusal with a fix line, got %v", body, err)
+		}
+	}
+	if _, err := Conductor(t.TempDir(), ""); err == nil || !strings.Contains(err.Error(), "\nfix: ") {
+		t.Errorf("no shim directory: want a fix line, got %v", err)
 	}
 }

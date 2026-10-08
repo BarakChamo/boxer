@@ -20,7 +20,7 @@ import (
 // `conductor.json` is the legacy name and is not written.
 func Conductor(root, shimDir string) (Result, error) {
 	if shimDir == "" {
-		return Result{}, fmt.Errorf("conductor: no shim directory; run `boxer shim install --harness claude,codex,opencode <dir>` first")
+		return Result{}, fmt.Errorf("conductor: no shim directory\nfix: boxer shim install --harness claude,codex,opencode, then run `boxer install conductor` again")
 	}
 	path := filepath.Join(root, ".conductor", "settings.toml")
 	q := func(bin string) string { return fmt.Sprintf("%q", filepath.Join(shimDir, bin)) }
@@ -63,7 +63,7 @@ func Conductor(root, shimDir string) (Result, error) {
 	}
 	for _, t := range []string{"environment_variables", "scripts"} {
 		if regexp.MustCompile(`(?m)^\s*\[` + t + `\]`).MatchString(user) {
-			return Result{}, fmt.Errorf("%s already has a [%s] table; add boxer's lines to it yourself:\n%s", path, t, tables)
+			return Result{}, fmt.Errorf("%s already has a [%s] table, and boxer's would be a second one; not touching it\nfix: add these to %s by hand, merging boxer's [%s] lines into yours:\n%s%s", path, t, path, t, top, tables)
 		}
 	}
 	out := top + user
@@ -76,7 +76,7 @@ func Conductor(root, shimDir string) (Result, error) {
 	out += tables
 	var probe map[string]any
 	if _, err := toml.Decode(out, &probe); err != nil {
-		return Result{}, fmt.Errorf("%s: adding boxer's settings would not be valid TOML (%v); add them yourself:\n%s%s", path, err, top, tables)
+		return Result{}, fmt.Errorf("%s: adding boxer's settings would not be valid TOML (%v); not touching it\nfix: add these to %s by hand:\n%s%s", path, err, path, top, tables)
 	}
 	r := &Result{again: "boxer install conductor"}
 	r.plan(path, []byte(out), 0o644)
