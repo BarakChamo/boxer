@@ -830,7 +830,7 @@ type gcJSON struct {
 	machineJSON
 	Pack    string `json:"pack,omitempty"`    // set for pack rows; machine fields are then empty
 	Volumes string `json:"volumes,omitempty"` // set for volume rows: the scope whose volumes these are
-	Stopped bool   `json:"stopped,omitempty"` // idle_action = "stop" stopped it rather than deleting it
+	Stopped bool   `json:"stopped"`           // idle_action = "stop" stopped it rather than deleting it; false under --dry-run, as the reference says
 	stop    bool   // a stop row, dry or not; not counted as reclaimed
 	Bytes   int64  `json:"bytes,omitempty"`
 	Reason  string `json:"reason"`

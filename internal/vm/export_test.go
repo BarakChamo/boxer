@@ -17,3 +17,10 @@ var WithSELinuxLabelForTest = withSELinuxLabel
 // LoopbackPortForTest exposes how a publish spec is bound on the container backends.
 var LoopbackPortForTest = loopbackPort
 var SmolvmFailureForTest = smolvmFailure
+
+// DockerStateForTest is the state boxer reads from a container docker reports in status s.
+func DockerStateForTest(s string) string {
+	var in dockerInspect
+	in.State.Status = s
+	return in.machine().State
+}

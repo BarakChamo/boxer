@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BarakChamo/boxer/internal/box"
 	"github.com/BarakChamo/boxer/internal/vmtest"
@@ -28,6 +29,13 @@ func TestNamedPackSurvivesGCAndRecreatesTheSandbox(t *testing.T) {
 	var rows []box.NamedPack
 	if code, _ := call(t, &rows, "pack", "ls", "--json"); code != 0 || len(rows) != 1 || rows[0].Name != "base" {
 		t.Fatalf("ls: %d %v", code, rows)
+	}
+	// In UTC, as every other time boxer prints, whatever the host's zone.
+	local := time.Local
+	time.Local = time.FixedZone("UTC+1", 3600)
+	defer func() { time.Local = local }()
+	if _, out := call(t, nil, "pack", "ls", "--json"); !strings.Contains(out, `Z"`) {
+		t.Fatalf("saved_at is not UTC: %s", out)
 	}
 	if code, out := call(t, nil, "gc", "--all"); code != 0 {
 		t.Fatalf("gc: %d %s", code, out)

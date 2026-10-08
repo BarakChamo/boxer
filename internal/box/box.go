@@ -2157,7 +2157,14 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 		outcome = obs.Failed
 		// A command that failed under an allowlist usually failed because of the allowlist, and
 		// the guest cannot say so: it saw a DNS or connect error with no policy in it.
-		if denied := DeniedHosts(e.VM, e.Scope.Key, e.Cfg, start); len(denied) > 0 {
+		// smolvm stamps denials in whole seconds, so one from the previous command, ended in the
+		// second this one started, looked like this one's. That second is left out then: a hint
+		// missed is cheaper than an agent sent to allow a host this command never asked for.
+		since := start
+		if prev, ok := ReadRunRecord(e.Scope.Key); ok && !prev.Time.Before(start.Truncate(time.Second)) {
+			since = start.Truncate(time.Second).Add(time.Second)
+		}
+		if denied := DeniedHosts(e.VM, e.Scope.Key, e.Cfg, since); len(denied) > 0 {
 			fmt.Fprintf(o.Stderr, "boxer: the egress allowlist refused %s during this command\n", strings.Join(denied, ", "))
 			fmt.Fprintf(o.Stderr, "boxer: fix: add it to network.allow_hosts in boxer.toml, or set network.mode = \"on\"\n")
 		}

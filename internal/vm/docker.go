@@ -99,7 +99,7 @@ func (in dockerInspect) machine() Machine {
 		m.CPUs = int(in.HostConfig.NanoCpus / 1e9)
 	}
 	// `exited` and `created` both mean "not running"; boxer only ever asks which.
-	if m.State == "exited" {
+	if m.State == "exited" || m.State == "created" {
 		m.State = "stopped"
 	}
 	if t, err := time.Parse(time.RFC3339Nano, in.Created); err == nil {

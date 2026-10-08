@@ -671,6 +671,10 @@ func TestIdleReclaimStopsAndVolumesSurvive(t *testing.T) {
 	}
 	ageStamp(t, key)
 	var rows []map[string]any
+	// The documented shape under --dry-run: stopped is there, and false.
+	if code, out := call(t, &rows, "gc", "--dry-run", "--json"); code != 0 || len(rows) != 1 || rows[0]["stopped"] != false {
+		t.Fatalf("dry run: %d %v %s", code, rows, out)
+	}
 	if code, out := call(t, &rows, "gc", "--json"); code != 0 || len(rows) != 1 || rows[0]["stopped"] != true {
 		t.Fatalf("an idle sandbox with a worktree must be stopped: %d %v %s", code, rows, out)
 	}

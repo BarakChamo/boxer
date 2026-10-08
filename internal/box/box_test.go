@@ -1204,6 +1204,21 @@ func TestFailedRunNamesTheDeniedHost(t *testing.T) {
 	if strings.Contains(errOut.String(), "ancient.example.com") {
 		t.Fatalf("an older denial must not be blamed on this command:\n%s", errOut.String())
 	}
+	// A denial in the second the previous command ended belongs to it, not to this one: smolvm's
+	// whole-second stamps blamed it on whichever command failed next.
+	errOut.Reset()
+	if code, _ := e.Run([]string{"true"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 0 {
+		t.Fatal("expected success")
+	}
+	rec, _ := ReadRunRecord(e.Scope.Key)
+	vmtest.SetEgress(t, stamp(rec.Time, "previous.example.com"))
+	if code, _ := e.Run([]string{"false"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 1 {
+		t.Fatal("expected failure")
+	}
+	if strings.Contains(errOut.String(), "previous.example.com") {
+		t.Fatalf("the previous command's denial was blamed on this one:\n%s", errOut.String())
+	}
+	vmtest.SetEgress(t, stamp(time.Now().Add(-time.Hour), "ancient.example.com"))
 	// doctor asks what is wrong here, not what went wrong in one command, so it takes the lot.
 	if hosts := DeniedHosts(e.VM, e.Scope.Key, e.Cfg, time.Time{}); len(hosts) != 1 || hosts[0] != "ancient.example.com" {
 		t.Fatalf("the whole history: %v", hosts)
