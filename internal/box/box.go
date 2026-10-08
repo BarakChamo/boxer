@@ -583,17 +583,33 @@ const settingLabel = vm.LabelPrefix + "set."
 
 // createdSettings are the settings a backend takes once, at create, and never again: a running
 // sandbox keeps the network, mounts and size it was made with whatever boxer.toml says now.
+//
+// What is hashed is what the person wrote, in a form that only changes when they do: the hosts and
+// presets they listed rather than the expanded list, whose preset hosts are boxer's and move with
+// an upgrade; every list sorted, so a reordering is not a change; and memory in MiB as the
+// configuration check reads it, so "1G", "1g", "1GiB", "1024M" and "1024" are one size. The host
+// list counts only where it is enforced, mode "allowlist" on a backend with an allowlist: anywhere
+// else editing it changes nothing in the sandbox. An image is compared as the reference it names,
+// so "alpine", "alpine:latest" and "docker.io/library/alpine" are one image.
 func (e *Env) createdSettings() map[string]string {
 	n := e.Cfg.Network
+	memory := any(e.Cfg.Memory)
+	if mib, err := config.MemoryMiB(e.Cfg.Memory); err == nil {
+		memory = mib
+	}
+	network := []any{n.Mode, n.DNS}
+	if n.Mode == "allowlist" && vm.CapsOf(e.VM).Allowlist {
+		network = append(network, sortedCopy(n.AllowHosts), sortedCopy(n.AllowPresets))
+	}
 	vals := map[string]any{
-		"image":    []string{e.Cfg.Image, e.Cfg.Build, e.Cfg.Smolfile},
-		"network":  []any{n.Mode, n.AllowedHosts(), n.DNS},
-		"ports":    n.Ports,
-		"mounts":   e.Cfg.Mounts,
-		"volumes":  e.Cfg.Volumes,
+		"image":    []string{imageRef(e.Cfg.Image), e.Cfg.Build, e.Cfg.Smolfile},
+		"network":  network,
+		"ports":    sortedCopy(n.Ports),
+		"mounts":   sortedCopy(e.Cfg.Mounts),
+		"volumes":  sortedCopy(e.Cfg.Volumes),
 		"mount_at": e.Cfg.MountAt,
 		"cpus":     e.Cfg.CPUs,
-		"memory":   e.Cfg.Memory,
+		"memory":   memory,
 	}
 	out := make(map[string]string, len(vals))
 	for k, v := range vals {
@@ -601,6 +617,22 @@ func (e *Env) createdSettings() map[string]string {
 		out[k] = hex.EncodeToString(sum[:4])
 	}
 	return out
+}
+
+// imageRef spells a Docker Hub reference one way: no docker.io/ or library/ prefix, and an
+// explicit tag. A local archive or rootfs, a digest and any other registry are left as written.
+func imageRef(image string) string {
+	if image == "" || IsLocalImage(image) {
+		return image
+	}
+	for _, p := range []string{"docker.io/", "index.docker.io/"} {
+		image = strings.TrimPrefix(image, p)
+	}
+	image = strings.TrimPrefix(image, "library/")
+	if !strings.Contains(image, "@") && !strings.Contains(image[strings.LastIndex(image, "/")+1:], ":") {
+		image += ":latest"
+	}
+	return image
 }
 
 // Drift names the create-time settings boxer.toml has changed since m was created. A sandbox

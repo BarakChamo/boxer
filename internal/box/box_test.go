@@ -1783,3 +1783,75 @@ func TestARefusedRecreateKeepsTheSandbox(t *testing.T) {
 		t.Fatalf("the sandbox was deleted before the refusal: %v %v", ok, err)
 	}
 }
+
+// createdWith is the machine a sandbox created from e would be, as far as Drift reads it.
+func createdWith(e *Env) vm.Machine {
+	labels := map[string]string{}
+	for k, v := range e.createdSettings() {
+		labels[settingLabel+k] = v
+	}
+	return vm.Machine{Labels: labels}
+}
+
+// Drift is about what boxer.toml says, not how: "1G" and "1024M" are one memory size, a list in
+// another order is the same list, "alpine" and "docker.io/library/alpine:latest" are one image,
+// and a preset whose hosts a newer boxer changed is still the preset the person chose. Each of
+// these warned on every sandbox once, on a real smolvm or docker.
+func TestDriftIgnoresSpellingAndBuiltIns(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Image = "alpine"
+	cfg.Memory = "1G"
+	cfg.Network.AllowHosts = []string{"a.example", "b.example"}
+	cfg.Network.AllowPresets = []string{"npm", "pypi"}
+	cfg.Network.Ports = []string{"3000", "8080"}
+	cfg.Mounts = []string{"/a:/a", "/b:/b"}
+	smolvm := vm.Client{}
+	m := createdWith(&Env{Cfg: cfg, VM: smolvm})
+
+	now := &Env{Cfg: cfg, VM: smolvm}
+	now.Cfg.Network.AllowHosts = []string{"b.example", "a.example"}
+	now.Cfg.Network.AllowPresets = []string{"pypi", "npm"}
+	now.Cfg.Network.Ports = []string{"8080", "3000"}
+	now.Cfg.Mounts = []string{"/b:/b", "/a:/a"}
+	defer func(was []string) { config.Presets["npm"] = was }(config.Presets["npm"])
+	config.Presets["npm"] = append(slices.Clone(config.Presets["npm"]), "mirror.example")
+	for _, mem := range []string{"1G", "1g", "1GiB", "1024M", "1024"} {
+		for _, image := range []string{"alpine", "alpine:latest", "docker.io/library/alpine", "library/alpine:latest"} {
+			now.Cfg.Memory, now.Cfg.Image = mem, image
+			if d := now.Drift(m); len(d) != 0 {
+				t.Fatalf("memory %q, image %q: reported drift for the same settings: %v", mem, image, d)
+			}
+		}
+	}
+
+	now.Cfg.Memory = "8G"
+	now.Cfg.Image = "alpine:3.20"
+	now.Cfg.Network.AllowPresets = []string{"npm"}
+	if d := now.Drift(m); strings.Join(d, ",") != "image,memory,network" {
+		t.Fatalf("drift %v, want image, memory and network", d)
+	}
+
+	// The host list is not enforced on a backend without an allowlist, nor under mode "on", so
+	// editing it there changes nothing in the sandbox and is not drift.
+	docker := vm.NewDocker("docker")
+	m = createdWith(&Env{Cfg: cfg, VM: docker})
+	now = &Env{Cfg: cfg, VM: docker}
+	now.Cfg.Network.AllowHosts, now.Cfg.Network.AllowPresets = []string{"c.example"}, nil
+	if d := now.Drift(m); len(d) != 0 {
+		t.Fatalf("docker: reported drift for an allowlist it does not enforce: %v", d)
+	}
+	on := cfg
+	on.Network.Mode = "on"
+	m = createdWith(&Env{Cfg: on, VM: smolvm})
+	now = &Env{Cfg: on, VM: smolvm}
+	now.Cfg.Network.AllowHosts = []string{"c.example"}
+	if d := now.Drift(m); len(d) != 0 {
+		t.Fatalf("mode on: reported drift for an allowlist that is not in force: %v", d)
+	}
+
+	// A sandbox created before boxer recorded settings (1.4.2 and earlier) has no labels, and
+	// nothing to compare against.
+	if d := now.Drift(vm.Machine{Labels: map[string]string{vm.LabelPrefix + "scope": "x"}}); len(d) != 0 {
+		t.Fatalf("an unlabelled sandbox reported drift: %v", d)
+	}
+}
