@@ -167,7 +167,10 @@ row can have both `removed: true` and `error` when the sandbox went but its volu
 An array of decisions. A sandbox row is the `ls` row without `backend`, `ports` and `git`, plus
 `reason`, `deleted` and, on failure, `error`. A pack row has `pack` (its path), `bytes`, `reason`,
 `deleted` and `error`, with the sandbox fields empty. A volume row has `volumes` (the scope whose
-volumes they are), `reason`, `deleted` and `error`, with the sandbox fields empty. A sandbox that
+volumes they are), `reason`, `deleted` and `error`, with the sandbox fields empty. A leftover row has
+`leftover`, `reason` and `deleted`, with the sandbox fields empty: a smolvm pack machine whose
+`pack create` was killed (`pack-<pid>-<time>`), or a smolvm boot process still running for a
+machine that was deleted (`smolvm boot process <pid>`). Neither appears in `ls`. A sandbox that
 [`idle_action = "stop"`](/docs/reference/configuration#idle_action) stopped has `stopped: true` and
 `deleted: false`. Under `--dry-run`, `deleted` and `stopped` are `false`.
 

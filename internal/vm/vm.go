@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -359,18 +358,25 @@ func (c Client) retryWhileLocked(f func() (string, error)) (string, error) {
 // outlives the CLI and that `machine ls` does not list. A CLI ended by a signal left it running
 // for good, with its disks. So an interrupt here is caught: the signal goes to the CLI, the
 // machine it booted is stopped and its directory removed, and the caller gets *Interrupted to
-// stop on. Ones left by a pack create that died some other way are reclaimed first.
+// stop on. Ones left by a pack create that died some other way are reclaimed first, with the
+// interrupt already caught: the caller holds the pack lock by then, and a Ctrl-C that killed
+// boxer during the sweep left that lock and the scope's state behind.
 func (c Client) Pack(image, stub string) (string, error) {
-	c.ReclaimPackMachines()
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	c.ReclaimPackMachines(false)
+	select {
+	case s := <-sigs:
+		return "", &Interrupted{Signal: s.(syscall.Signal)}
+	default:
+	}
 	return packAside(stub, func(tmp string) error {
 		args := []string{"pack", "create", "-I", image, "-o", tmp, "--no-sign"}
 		c.log(args)
 		cmd := c.command(args...)
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
-		sigs := make(chan os.Signal, 1)
-		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-		defer signal.Stop(sigs)
 		if err := cmd.Start(); err != nil {
 			return c.wrap(err)
 		}
@@ -382,7 +388,7 @@ func (c Client) Pack(image, stub string) (string, error) {
 		case s := <-sigs:
 			_ = cmd.Process.Signal(s)
 			<-done
-			c.reclaimPackMachines(func(pid int) bool { return pid == cmd.Process.Pid })
+			c.reclaimPackMachines(false, func(pid int) bool { return pid == cmd.Process.Pid })
 			return &Interrupted{Signal: s.(syscall.Signal)}
 		}
 	})
@@ -395,10 +401,11 @@ func (i *Interrupted) Error() string { return "boxer: interrupted (" + i.Signal.
 
 // ReclaimPackMachines stops and removes the throwaway machines of `pack create`s that are no
 // longer running, and returns their names. A pid that is alive may be another process by now,
-// and its machine is left alone: a leak is recoverable, and stopping a live pack is not.
-func (c Client) ReclaimPackMachines() []string {
-	out := c.reclaimPackMachines(func(pid int) bool { return syscall.Kill(pid, 0) == syscall.ESRCH })
-	return append(out, reclaimHeadlessBootVMs(smolvmMachinesDir())...)
+// and its machine is left alone: a leak is recoverable, and stopping a live pack is not. With dry
+// set it only names them, for `gc --dry-run`.
+func (c Client) ReclaimPackMachines(dry bool) []string {
+	out := c.reclaimPackMachines(dry, func(pid int) bool { return syscall.Kill(pid, 0) == syscall.ESRCH })
+	return append(out, reclaimHeadlessBootVMs(smolvmMachinesDir(), dry)...)
 }
 
 // listProcesses and endProcess are the process table and kill, swapped out by tests.
@@ -410,9 +417,14 @@ var (
 // reclaimHeadlessBootVMs ends smolvm `_boot-vm` processes whose machine directory is gone. smolvm
 // now and then leaves one running after the machine it boots was deleted, reparented to init and
 // listed nowhere, holding its guest's memory; a host was found with ten, up to twelve days old.
-// Only an orphan (parent 1) whose boot-config lies under base and whose directory no longer
-// exists is touched: nothing can start, stop or reach that machine any more.
-func reclaimHeadlessBootVMs(base string) []string {
+// What singles one out is that its boot-config lies under base, our own smolvm cache, and that
+// machine directory no longer exists: nothing can start, stop or reach that machine any more. The
+// parent being init narrows nothing on macOS, where every healthy boot process is reparented to
+// it too; it only spares one whose launching CLI is still alive and may yet clean up after it.
+//
+// The boot-config path is the command's last argument and may contain spaces (a home directory
+// with one), so it is everything after "_boot-vm ", not the last whitespace-separated field.
+func reclaimHeadlessBootVMs(base string, dry bool) []string {
 	if base == "" {
 		return nil
 	}
@@ -423,10 +435,11 @@ func reclaimHeadlessBootVMs(base string) []string {
 	var out []string
 	for _, line := range strings.Split(string(ps), "\n") {
 		f := strings.Fields(line)
-		if len(f) < 4 || f[1] != "1" || !slices.Contains(f[2:], "_boot-vm") {
+		_, cfg, ok := strings.Cut(line, " _boot-vm ")
+		if len(f) < 4 || f[1] != "1" || !ok {
 			continue
 		}
-		cfg := f[len(f)-1]
+		cfg = strings.TrimSpace(cfg)
 		dir := filepath.Dir(cfg)
 		if filepath.Base(cfg) != "boot-config.json" || filepath.Dir(dir) != filepath.Clean(base) {
 			continue
@@ -438,14 +451,14 @@ func reclaimHeadlessBootVMs(base string) []string {
 		if err != nil || pid <= 1 {
 			continue
 		}
-		if endProcess(pid) == nil {
+		if dry || endProcess(pid) == nil {
 			out = append(out, "smolvm boot process "+f[0])
 		}
 	}
 	return out
 }
 
-func (c Client) reclaimPackMachines(gone func(pid int) bool) []string {
+func (c Client) reclaimPackMachines(dry bool, gone func(pid int) bool) []string {
 	base := smolvmMachinesDir()
 	dirs, _ := filepath.Glob(filepath.Join(base, "*", "name"))
 	var out []string
@@ -459,6 +472,10 @@ func (c Client) reclaimPackMachines(gone func(pid int) bool) []string {
 		pidText, _, _ := strings.Cut(rest, "-")
 		pid, err := strconv.Atoi(pidText)
 		if err != nil || pid <= 0 || !gone(pid) {
+			continue
+		}
+		if dry {
+			out = append(out, name)
 			continue
 		}
 		// smolvm stops a pack machine by name but has no record to delete it from, so its

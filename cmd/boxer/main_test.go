@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -383,6 +384,47 @@ func TestVersionFallsBackToTheModuleVersion(t *testing.T) {
 	// "dev" rather than leaking a placeholder into a bug report.
 	if got := versionOrBuildInfo("dev"); got != "dev" {
 		t.Fatalf("an unstamped build from a working tree: %q", got)
+	}
+}
+
+// A smolvm pack machine left behind by a killed `pack create` is in gc's output: listed under
+// --dry-run and left alone, and reported as a row when it goes. It was reclaimed silently, so a
+// script reading --json could not see it, and --dry-run did not mention it.
+func TestGCReportsLeftoverPackMachines(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cache, "smolvm", "vms", "p1")
+	name := "pack-" + strconv.Itoa(dead.Process.Pid) + "-1"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "name"), []byte(name), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if code, out := call(t, &rows, "gc", "--dry-run", "--json"); code != 0 || len(rows) != 1 || rows[0]["leftover"] != name || rows[0]["deleted"] != false {
+		t.Fatalf("dry run: %d %v %s", code, rows, out)
+	}
+	if code, out := call(t, nil, "gc", "--dry-run"); code != 0 || !strings.Contains(out, "would delete "+name) {
+		t.Fatalf("dry run text: %d %s", code, out)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal("a dry run must delete nothing")
+	}
+	rows = nil
+	if code, out := call(t, &rows, "gc", "--json"); code != 0 || len(rows) != 1 || rows[0]["leftover"] != name || rows[0]["deleted"] != true {
+		t.Fatalf("gc: %d %v %s", code, rows, out)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the pack machine survived gc: %v", err)
 	}
 }
 
@@ -1152,9 +1194,9 @@ func TestShellUnknownHarnessIsUsageError(t *testing.T) {
 	if code, _ := call(t, nil, "shell", "nope"); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
-}
 	// Nor does it leave the process resolving every later command as inside: the fork tests
 	// that ran after this one did, and one hung on services it should not have started.
 	if v, ok := os.LookupEnv("BOXER_INTEGRATION"); ok {
 		t.Fatalf("BOXER_INTEGRATION=%q was left set", v)
 	}
+}

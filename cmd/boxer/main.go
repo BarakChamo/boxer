@@ -844,6 +844,9 @@ type gcJSON struct {
 	Reason  string `json:"reason"`
 	Deleted bool   `json:"deleted"`
 	Error   string `json:"error,omitempty"`
+
+	// Leftover is set for a smolvm pack machine or boot process that outlived its machine.
+	Leftover string `json:"leftover,omitempty"`
 }
 
 func gcCmd(args []string, stdout, stderr io.Writer) int {
@@ -1021,13 +1024,16 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		box.PruneURLs(live, box.PruneURLsAfter)
 		box.SweepState(live, time.Now())
-		// The throwaway machine of a `pack create` that was killed, and a boot process smolvm left
-		// running for a deleted machine: neither shows in any listing.
-		if c, ok := client.(vm.Client); ok {
-			for _, name := range c.ReclaimPackMachines() {
-				if !*asJSON {
-					fmt.Fprintf(stdout, "deleted %s (left running with no machine smolvm lists)\n", name)
-				}
+	}
+	// The throwaway machine of a `pack create` that was killed, and a boot process smolvm left
+	// running for a deleted machine: neither shows in any listing, so this is the only place a
+	// person or a script can see them go.
+	if c, ok := client.(vm.Client); ok {
+		for _, name := range c.ReclaimPackMachines(*dry) {
+			row := gcJSON{Leftover: name, Reason: "left running with no machine smolvm lists", Deleted: !*dry}
+			rows = append(rows, row)
+			if !*asJSON {
+				fmt.Fprintf(stdout, "%s %s (%s)\n", map[bool]string{false: "deleted", true: "would delete"}[*dry], name, row.Reason)
 			}
 		}
 	}
@@ -1097,7 +1103,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		if r.Pack != "" {
 			packs++
 			freed += r.Bytes
-		} else if r.Volumes == "" && !r.stop {
+		} else if r.Volumes == "" && r.Leftover == "" && !r.stop {
 			machines++
 		}
 	}

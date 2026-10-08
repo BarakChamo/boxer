@@ -445,6 +445,27 @@ func TestAnInterruptedPackLeavesNoMachine(t *testing.T) {
 	}
 }
 
+// An interrupt that lands while Pack sweeps old pack machines, before smolvm is started, is
+// caught too: the caller already holds the pack lock, and a boxer the signal killed outright left
+// it behind with the scope's state.
+func TestAnInterruptDuringTheSweepIsCaught(t *testing.T) {
+	c, log := vmtest.Install(t)
+	packMachines(t)
+	defer vm.SwapProcessesForTest(func() ([]byte, error) {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		time.Sleep(50 * time.Millisecond) // signals are delivered asynchronously
+		return nil, nil
+	}, func(int) error { return nil })()
+	_, err := c.Pack("alpine", filepath.Join(t.TempDir(), "p"))
+	var intr *vm.Interrupted
+	if !errors.As(err, &intr) || intr.Signal != syscall.SIGTERM {
+		t.Fatalf("want an interruption, got %v", err)
+	}
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), "pack create") {
+		t.Fatalf("the pack went ahead after the interrupt:\n%s", b)
+	}
+}
+
 // A pack machine whose `pack create` is gone is reclaimed; one whose creator is alive, and any
 // other machine, are not.
 func TestOrphanedPackMachinesAreReclaimed(t *testing.T) {
@@ -466,8 +487,13 @@ func TestOrphanedPackMachinesAreReclaimed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got := c.ReclaimPackMachines()
-	if len(got) != 1 || got[0] != fmt.Sprintf("pack-%d-1", dead.Process.Pid) {
+	// A dry run names what it would reclaim and touches nothing: `gc --dry-run` lists it.
+	dry := c.ReclaimPackMachines(true)
+	if _, err := os.Stat(filepath.Join(vms, "a")); err != nil || len(dry) != 1 {
+		t.Fatalf("dry run: %v, and reported %v", err, dry)
+	}
+	got := c.ReclaimPackMachines(false)
+	if len(got) != 1 || got[0] != fmt.Sprintf("pack-%d-1", dead.Process.Pid) || got[0] != dry[0] {
 		t.Fatalf("reclaimed %v", got)
 	}
 	for dir, want := range map[string]bool{"a": false, "b": true, "c": true} {
@@ -496,8 +522,35 @@ func TestHeadlessBootProcessesAreEnded(t *testing.T) {
 	var ended []int
 	defer vm.SwapProcessesForTest(func() ([]byte, error) { return []byte(ps), nil },
 		func(pid int) error { ended = append(ended, pid); return nil })()
-	got := c.ReclaimPackMachines()
+	if dry := c.ReclaimPackMachines(true); len(ended) != 0 || len(dry) != 1 {
+		t.Fatalf("a dry run ended %v and reported %v", ended, dry)
+	}
+	got := c.ReclaimPackMachines(false)
 	if len(ended) != 1 || ended[0] != 101 || len(got) != 1 {
+		t.Fatalf("ended %v, reported %v", ended, got)
+	}
+}
+
+// The boot-config path is everything after `_boot-vm`, so a cache under a home directory with a
+// space in it is still swept. Split on whitespace, its last field was half a path and never
+// matched.
+func TestHeadlessBootProcessesUnderAPathWithASpace(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	home := filepath.Join(t.TempDir(), "Jane Doe")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "Library", "Caches"))
+	vms := filepath.Join(home, "Library", "Caches", "smolvm", "vms")
+	if err := os.MkdirAll(filepath.Join(vms, "alive"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ps := strings.Join([]string{
+		"101 1 /x/smolvm-bin _boot-vm " + filepath.Join(vms, "gone", "boot-config.json"),
+		"102 1 /x/smolvm-bin _boot-vm " + filepath.Join(vms, "alive", "boot-config.json"),
+	}, "\n")
+	var ended []int
+	defer vm.SwapProcessesForTest(func() ([]byte, error) { return []byte(ps), nil },
+		func(pid int) error { ended = append(ended, pid); return nil })()
+	if got := c.ReclaimPackMachines(false); len(ended) != 1 || ended[0] != 101 || len(got) != 1 {
 		t.Fatalf("ended %v, reported %v", ended, got)
 	}
 }

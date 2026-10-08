@@ -1654,6 +1654,11 @@ func TestAnInterruptedFirstUpLeavesNothing(t *testing.T) {
 	}
 	e.Stderr = io.Discard
 	t.Setenv("FAKE_PACK_SLEEP", "2")
+	// The signal is sent once smolvm's pack machine exists, as the vm package's own test does.
+	// The pack lock appears before the sweep of old pack machines, and a signal sent then, on a
+	// slow host, once arrived before Pack caught it and ended the test binary.
+	vms := t.TempDir()
+	t.Setenv("FAKE_PACK_VMS", vms)
 	done := make(chan error, 1)
 	go func() {
 		_, err := e.Ensure(true, false)
@@ -1661,16 +1666,17 @@ func TestAnInterruptedFirstUpLeavesNothing(t *testing.T) {
 	}()
 	image, _ := e.Image()
 	lock := packLock(PackPath(image))
-	for i := 0; ; i++ {
-		if _, err := os.Stat(lock); err == nil {
+	// Generous: under `go test -race ./...` on a loaded host, reaching the pack took over three
+	// seconds.
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		if m, _ := filepath.Glob(filepath.Join(vms, "*", "name")); len(m) > 0 {
 			break
 		}
-		if i > 300 {
+		if time.Now().After(deadline) {
 			t.Fatal("the pack never started")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	time.Sleep(100 * time.Millisecond) // the pack is under way, its signal handler in place
 	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
 		t.Fatal(err)
 	}
