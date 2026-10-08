@@ -75,11 +75,14 @@ func TestAnInterruptStopsTheCommandWhenTheCLICannot(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "container")
 	stopped, started := filepath.Join(dir, "stopped"), filepath.Join(dir, "started")
+	// Bounded, and ended when the test is: a `go test` killed mid-run left this polling for hours,
+	// because the file it waits for lived in a directory that no longer existed.
 	script := "#!/bin/sh\ntrap 'echo \"failed to send signal\" >&2' INT TERM\n: > " + started +
-		"\nwhile [ ! -f " + stopped + " ]; do sleep 0.05; done\nexit 130\n"
+		"\nn=0\nwhile [ -d " + dir + " ] && [ ! -f " + stopped + " ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done\nexit 130\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.WriteFile(stopped, nil, 0o644) })
 	// A SIGTERM that arrived before the driver listened for it must not end the test binary.
 	keep := make(chan os.Signal, 4)
 	signal.Notify(keep, syscall.SIGTERM)
@@ -110,5 +113,32 @@ func TestAnInterruptStopsTheCommandWhenTheCLICannot(t *testing.T) {
 	_, err = vm.Apple{Bin: bin}.Exec(vm.ExecOpts{Name: "x", Stdin: strings.NewReader(""), Interrupt: func(os.Signal) {}}, "sleep", "300")
 	if !errors.Is(err, vm.ErrSignalled) || time.Since(begin) > 10*time.Second {
 		t.Fatalf("the CLI was not ended: %v after %v", err, time.Since(begin))
+	}
+}
+
+// busybox's script(1) has no -e, so taking it for a terminal ran its usage message instead of the
+// command. A script(1) that cannot keep the exit status is passed over like a missing one, and the
+// probe must not read the command's input.
+func TestAScriptWithoutExitStatusIsPassedOver(t *testing.T) {
+	dir := t.TempDir()
+	guest := filepath.Join(dir, "guest")
+	if err := os.Mkdir(guest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	busybox := "#!/bin/sh\necho 'BusyBox v1.36 usage: script [-afq] [-t[FILE]] [-c PROG] [OUTFILE]' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(guest, "script"), []byte(busybox), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The fake runtime runs the guest command on the host, with the busybox script first on PATH.
+	bin := filepath.Join(dir, "docker")
+	cli := "#!/bin/sh\nwhile [ $# -gt 0 ] && [ \"$1\" != x ]; do shift; done\nshift\nPATH=" + guest + ":/usr/bin:/bin exec \"$@\"\n"
+	if err := os.WriteFile(bin, []byte(cli), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb strings.Builder
+	code, err := vm.Docker{Bin: bin}.Exec(vm.ExecOpts{Name: "x", TTY: true, Stdin: strings.NewReader("kept\n"), Stdout: &out, Stderr: &errb},
+		"sh", "-c", "read l; echo \"$l\"; exit 4")
+	if err != nil || code != 4 || out.String() != "kept\n" || !strings.Contains(errb.String(), "no script(1)") {
+		t.Fatalf("%d %v stdout %q stderr %q", code, err, out.String(), errb.String())
 	}
 }

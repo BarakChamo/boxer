@@ -310,13 +310,15 @@ func stdinIsTerminal(r io.Reader) bool {
 // TTY-enabled container because stdin is not a terminal"), and that is exactly how a harness
 // drives boxer-bash: over pipes, wanting a prompt. script(1) opens the terminal in the guest
 // instead and keeps the command's exit status (-e). An image without it (Alpine's busybox has
-// none) runs the command without a terminal, and says so.
+// none) runs the command without a terminal, and says so. So does one whose script(1) cannot
+// keep the status: busybox's has no -e and printed its usage in place of running anything. The
+// probe reads /dev/null so it cannot swallow input meant for the command.
 func guestPTY(argv []string) []string {
 	q := make([]string, len(argv))
 	for i, a := range argv {
 		q[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
 	}
-	line := `if command -v script >/dev/null 2>&1; then exec script -qec "$1" /dev/null; fi
+	line := `if script -qec true /dev/null </dev/null >/dev/null 2>&1; then exec script -qec "$1" /dev/null; fi
 echo "boxer: warning: the guest has no script(1) to open a terminal with, so this runs without one" >&2
 shift; exec "$@"`
 	return append([]string{"sh", "-c", line, "boxer-pty", strings.Join(q, " ")}, argv...)
