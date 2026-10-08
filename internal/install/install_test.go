@@ -361,6 +361,16 @@ func TestCodexHooksReachTheMainRepositoryFromAWorktree(t *testing.T) {
 			t.Errorf("codex hooks are missing at %s: %v", p, err)
 		}
 	}
+	// Status counts the hooks Codex reads: the main repository's. It read the worktree's, so hooks
+	// only in the main repository showed "no" and hooks only in the worktree "installed".
+	os.Remove(filepath.Join(wt, ".codex", "hooks.json"))
+	if s := Status("codex", wt); s != "installed" {
+		t.Errorf("hooks in the main repository only: status %s", s)
+	}
+	os.Rename(filepath.Join(main, ".codex", "hooks.json"), filepath.Join(wt, ".codex", "hooks.json"))
+	if s := Status("codex", wt); s != "no" {
+		t.Errorf("hooks in the worktree only: status %s", s)
+	}
 
 	// In an ordinary checkout there is no second place to write, and nothing outside it is touched.
 	plain := t.TempDir()

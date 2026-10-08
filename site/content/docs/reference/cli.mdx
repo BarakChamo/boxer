@@ -302,6 +302,8 @@ A harness whose installed files came from another boxer release is marked stale,
 `boxer install <harness>` refreshes them. The skill column is per harness: the skill where that
 harness reads skills, in the repository or for the user. It only reads: a harness counts as
 installed by its own entries, in this worktree, not by a file it shares with another harness.
+Codex is the exception to "this worktree": in a linked worktree it reads the main repository's
+hooks, so those are the ones its row counts.
 
 `add` installs one integration. A harness name, `all`, `git` or `conductor` runs
 [`boxer install`](#boxer-install). `skill` runs `npx skills add <source> --skill boxer`, and

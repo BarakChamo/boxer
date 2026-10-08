@@ -154,6 +154,11 @@ func projectEntries(h, root string) (own, shared []bool) {
 		return []bool{hook(".claude/settings.json"), exists(at(".claude/skills/boxer/SKILL.md")), exists(at(".claude/agents/boxed.md"))},
 			[]bool{server(".mcp.json", "mcpServers")}
 	case "codex":
+		// In a linked worktree Codex reads the main repository's hooks, not the worktree's (Install),
+		// so those are the ones that say whether it is sandboxed here.
+		if main := mainRepo(root); main != "" {
+			return []bool{hasBoxerHook(filepath.Join(main, ".codex", "hooks.json"))}, []bool{skill}
+		}
 		return []bool{hook(".codex/hooks.json")}, []bool{skill}
 	case "gemini-cli":
 		return []bool{hook(".gemini/settings.json"), server(".gemini/settings.json", "mcpServers"), section("GEMINI.md")}, nil
