@@ -1800,6 +1800,9 @@ func withTestResults(e *box.Env, t config.Task, flagValue string, failFlag bool,
 	}
 	if len(s.Files) == 0 {
 		return code
+	for _, p := range s.Outside {
+		fmt.Fprintf(stderr, "boxer: warning: not reading test report %s: it is outside the worktree\n", p)
+	}
 	}
 	fmt.Fprintf(stderr, "boxer: %s\n", s.Line())
 	for i, name := range s.Failed {

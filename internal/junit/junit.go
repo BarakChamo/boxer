@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,6 +24,8 @@ type Summary struct {
 	Failed []string
 	// Files are the reports that were actually read.
 	Files []string
+	// Outside are matches that resolve outside root, which were not read.
+	Outside []string
 }
 
 // Passed is the count that is neither failed, errored, nor skipped.
@@ -101,15 +104,29 @@ func walk(su suite, parent string, s *Summary) {
 	}
 }
 
+func inside(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // Collect parses every report matching the patterns, resolved against root. Only files modified
 // at or after since are read: a stale green report from yesterday reporting success is the one
 // failure mode that would make this actively harmful.
 //
 // A pattern that matches nothing is not an error — a run that failed before it wrote its report
 // is exactly when this is called.
+//
+// Only files inside root are read. The patterns come from boxer.toml, which code in the sandbox
+// can write, and an absolute path, a `..` or a symlink the guest planted would otherwise have the
+// host read any file its user can and report on it. A match that resolves elsewhere is listed in
+// Outside instead.
 func Collect(root string, patterns []string, since time.Time) (Summary, error) {
 	var out Summary
 	seen := map[string]bool{}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return out, nil // no worktree, no reports
+	}
 	for _, pat := range patterns {
 		pat = strings.TrimSpace(pat)
 		if pat == "" {
@@ -124,6 +141,12 @@ func Collect(root string, patterns []string, since time.Time) (Summary, error) {
 		}
 		for _, m := range matches {
 			if seen[m] {
+				continue
+			}
+			if real, err := filepath.EvalSymlinks(m); err != nil || !inside(realRoot, real) {
+				if err == nil && !slices.Contains(out.Outside, m) {
+					out.Outside = append(out.Outside, m)
+				}
 				continue
 			}
 			st, err := os.Stat(m)
