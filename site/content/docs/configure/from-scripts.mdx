@@ -33,12 +33,14 @@ boxer adds to your configuration. It does not replace it.
   command conflict, and which one wins depends on the agent.
 - **Your git hook stays.** `boxer install git` adds a marked block to your existing
   `post-checkout` hook, and honours `core.hooksPath`. It runs `boxer up --detach` on any checkout
-  that changes files, which does nothing when the sandbox is already running. With husky, do not
-  run `boxer install git`: husky's hooks path is a generated, gitignored wrapper. Add this line to
-  `.husky/post-checkout` instead, and commit it:
+  that changes files, which does nothing when the sandbox is already running. With husky 9,
+  whose hooks path is a generated, gitignored wrapper, it writes to `.husky/post-checkout`, the
+  file husky runs; commit it. To add the line by hand instead, use this form. husky runs the file
+  with `sh -e` and reports any non-zero status as a failure, so it must exit 0 when there is
+  nothing to do, as on `git checkout -- file`:
 
   ```sh
-  [ "$3" = "1" ] && command -v boxer >/dev/null 2>&1 && boxer up --detach >/dev/null 2>&1
+  if [ "$3" = "1" ] && command -v boxer >/dev/null 2>&1; then boxer up --detach >/dev/null 2>&1 || true; fi
   ```
 - **You choose which commands go to the sandbox.** `intercept` lists the programs that run in the
   sandbox. Everything else, including `docker`, runs on your machine as before.
