@@ -69,10 +69,10 @@ Manage sandboxes
   boxer rm --volumes ...           also delete the named volumes rm otherwise keeps
 
 Run and configure
-  boxer up [--recreate|--detach]   create and start the sandbox for this scope (--detach: in the background)
+  boxer up [--recreate|--rebuild|--detach]   create and start the sandbox for this scope (--detach: in the background)
   boxer run -c '<shell>'           run a shell line in the sandbox
   boxer run -- <prog> [args]       run a program in the sandbox
-  boxer down [--volumes] [--all|--scope NAME]  delete this scope's sandbox (and volumes), every one, or one by name
+  boxer down [--volumes | --all | --scope NAME]  delete this scope's sandbox (--volumes: and its volumes), every one, or one by name
   boxer status                     this scope's sandbox; exit 0 running, 3 stopped, 4 absent
   boxer restart                    stop and relaunch the start services, then wait for ready
   boxer gc [--all] [--dry-run]     delete sandboxes whose worktree is gone, idle sandboxes and packs
@@ -113,7 +113,7 @@ Run and configure
   boxer shim install --shell [dir]           boxer-bash: a shell that runs in the sandbox (OpenHands shell_path)
   boxer version
 
-Identity flags accepted by up/run/down/status/doctor: --harness NAME --session ID --agent ID
+Identity flags accepted by up/run/down/status/restart/doctor/brief/tasks/fork/pack: --harness NAME --session ID --agent ID
   boxer completion bash|zsh|fish      shell completion
 
 --json prints one JSON document on ls, status, down, gc, doctor, brief, tasks, logs, backends,
@@ -269,7 +269,7 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 	detach := fs.Bool("detach", false, "start the sandbox in a background boxer and return at once (up)")
 	all := fs.Bool("all", false, "every boxer sandbox (down)")
 	volumes := fs.Bool("volumes", false, "also delete this scope's named volumes, even when its sandbox is already gone (down)")
-	scopeName := fs.String("scope", "", "sandbox name from `boxer ls` (run, down, status): act on it without resolving a worktree")
+	scopeName := fs.String("scope", "", "sandbox name, from boxer ls (run, down, status): act on it without resolving a worktree")
 	shellLine := fs.String("c", "", "shell command line to run with sh -c (run)")
 	// A harness that replaces its terminal's shell with boxer-bash drives it over pipes, not a
 	// terminal, so the automatic detection below says "no TTY" and bash starts non-interactive: it
@@ -1147,7 +1147,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 // command that pretty-prints it is the difference between telemetry and a file nobody opens.
 func logsCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
-	scopeName := fs.String("scope", "", "only events for this sandbox (`boxer status` prints the key)")
+	scopeName := fs.String("scope", "", "only events for this sandbox (boxer status prints the key)")
 	n := fs.Int("n", 0, "print only the last n events")
 	asJSON := fs.Bool("json", false, "print a JSON array of events")
 	fs.SetOutput(stderr)
@@ -1272,7 +1272,7 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	fs := flag.NewFlagSet("shim", flag.ContinueOnError)
-	harnesses := fs.String("harness", "", "comma-separated harness names: write shims named after their binaries that exec `boxer shell`")
+	harnesses := fs.String("harness", "", "comma-separated harness names: write shims named after their binaries that exec boxer shell")
 	shell := fs.Bool("shell", false, "write boxer-bash: a bash whose every command runs in the sandbox, for harnesses with a configurable shell path")
 	fs.SetOutput(stderr)
 	if err := fs.Parse(args[1:]); err != nil {

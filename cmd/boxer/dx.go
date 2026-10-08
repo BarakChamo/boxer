@@ -1115,7 +1115,7 @@ func openURL(u string) {
 // completionCmd prints a shell completion script. The command list is static: it is the set of
 // subcommands, which changes with a release, not with a repository.
 func completionCmd(args []string, stdout, stderr io.Writer) int {
-	cmds := "up run down stop rm status restart ls gc doctor brief tasks backends integrations url open fork pack capsule logs watch shim hook mcp package install uninstall shell acp completion version"
+	cmds := "up run down stop rm status restart ls gc doctor trust brief tasks backends integrations url open fork pack capsule logs watch shim hook mcp package install uninstall shell acp completion version"
 	if len(args) != 1 {
 		fmt.Fprintln(stderr, "usage: boxer completion bash|zsh|fish")
 		return 2
