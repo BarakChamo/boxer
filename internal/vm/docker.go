@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -230,11 +231,25 @@ func (d Docker) Create(s CreateSpec) error {
 			`use "off" or "on", or set backend = "smolvm" to keep the allowlist`)
 	}
 	args = append(args, "--entrypoint", "sh", s.Image, "-c", "while :; do sleep 3600; done")
-	if err := portsInUse(s.Ports); err != nil {
+	if err := portsInUse(s.Ports); err != nil && !d.remote() {
 		return err
 	}
 	_, err := d.output(args...)
 	return err
+}
+
+// remote reports whether the daemon is on another machine, where the ports a container publishes
+// are that machine's: a local process holding the same number is no reason to refuse. Asked only
+// once a port looks busy, so an ordinary create costs no extra call.
+func (d Docker) remote() bool {
+	if filepath.Base(d.Bin) == "podman" {
+		return remoteEndpoint(os.Getenv("CONTAINER_HOST"))
+	}
+	if h := os.Getenv("DOCKER_HOST"); h != "" {
+		return remoteEndpoint(h)
+	}
+	out, err := d.output("context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+	return err == nil && remoteEndpoint(strings.TrimSpace(out))
 }
 
 // Start starts the container and waits until it really is running.

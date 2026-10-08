@@ -292,6 +292,50 @@ func TestARecreateKeepsTheSandboxWhenAHostPortIsTaken(t *testing.T) {
 	}
 }
 
+// A sandbox whose fixed ports are recorded is not stopped to learn whether a busy port is its own:
+// stopping it ended its in-flight commands and restarted its services, to answer a question its
+// port.* labels already answer.
+func TestARecreateDoesNotStopASandboxWhosePortsAreRecorded(t *testing.T) {
+	free, err := freePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, log := lifecycleEnv(t, "[network]\nports = [\""+free+":8081\"]\n")
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close() //nolint:errcheck // the test's own listener
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	e.Cfg.Network.Ports = []string{free + ":8081", port + ":8082"}
+	_, err = e.Ensure(true, true)
+	var be *Error
+	if !errors.As(err, &be) || be.Cause != "START_FAILED" || !strings.Contains(be.Reason, port) {
+		t.Fatalf("want START_FAILED naming port %s, got %v", port, err)
+	}
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), "machine stop") || strings.Contains(string(b), "machine delete") {
+		t.Fatalf("the sandbox was stopped or deleted to check a port:\n%s", b)
+	}
+}
+
+// A machine this call made and could not start is deleted, rather than left in `created` holding
+// its name, and the refusal still says why it would not start.
+func TestAMachineThatWouldNotStartIsNotLeftBehind(t *testing.T) {
+	e, _ := lifecycleEnv(t, "")
+	vmtest.FailVerb(t, "machine start", "the hypervisor said no")
+	_, err := e.Ensure(true, false)
+	var be *Error
+	if !errors.As(err, &be) || be.Cause != "START_FAILED" || !strings.Contains(be.Reason, "the hypervisor said no") {
+		t.Fatalf("want START_FAILED, got %v", err)
+	}
+	if _, ok, _ := e.VM.Status(e.Scope.Key); ok {
+		t.Fatal("the machine that would not start was left behind")
+	}
+}
+
 // Which forwards are checked, and on which address: the sandbox's own ports and `auto:` are not.
 func TestBusyHostPorts(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -302,6 +346,14 @@ func TestBusyHostPorts(t *testing.T) {
 	_, p, _ := net.SplitHostPort(l.Addr().String())
 	n, _ := strconv.Atoi(p)
 	rng := strconv.Itoa(n-1) + "-" + p + ":8000-8001"
+	// A wildcard listener: on macOS loopback can be bound over it, so binding alone said free and
+	// `up --recreate` deleted the sandbox for a port it could not have.
+	wild, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wild.Close() //nolint:errcheck // the test's own listener
+	w := strconv.Itoa(wild.Addr().(*net.TCPAddr).Port)
 	for _, c := range []struct {
 		spec []string
 		own  map[string]string
@@ -313,6 +365,8 @@ func TestBusyHostPorts(t *testing.T) {
 		{[]string{rng}, nil, "127.0.0.1:" + p},
 		{[]string{p + ":80"}, map[string]string{"80": p}, ""}, // the sandbox's own
 		{[]string{p + ":80/udp", "auto:80"}, nil, ""},
+		{[]string{w + ":80"}, nil, "127.0.0.1:" + w},
+		{[]string{"[::1]:" + w + ":83"}, nil, "[::1]:" + w},
 	} {
 		if got := strings.Join(busyHostPorts(c.spec, c.own), ","); got != c.want {
 			t.Errorf("%v (own %v): busy %q, want %q", c.spec, c.own, got, c.want)

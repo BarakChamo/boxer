@@ -248,31 +248,22 @@ func (e *Env) startError(err error) *Error {
 	if !strings.Contains(low, "address already in use") && !strings.Contains(low, "port is already allocated") {
 		return e.fail(&Error{Reason: "sandbox failed to start: " + err.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer up --recreate"})
 	}
-	specs := e.Cfg.Network.Ports
+	specs := slices.Clone(e.Cfg.Network.Ports)
 	if m, ok := e.seenMachine(); ok {
 		for _, h := range PortsOf(m) {
 			specs = append(specs, h+":0")
 		}
 	}
-	var busy []string
-	for _, p := range specs {
-		f := strings.Split(strings.SplitN(p, "/", 2)[0], ":")
-		host := f[0]
-		if len(f) == 3 {
-			host = f[1]
-		}
-		if l, lerr := net.Listen("tcp", "127.0.0.1:"+host); lerr == nil {
-			_ = l.Close()
-		} else if host != "auto" && !slices.Contains(busy, host) {
-			busy = append(busy, host)
-		}
+	// One line naming the port: the runtime's own message said it again in other words, and a
+	// port held through a wildcard listener, which binding alone does not see, got no name at all.
+	if busy := vm.BusyHostPorts(specs, nil); len(busy) > 0 {
+		_, port, _ := net.SplitHostPort(busy[0])
+		return e.fail(&Error{Reason: "sandbox failed to start: host port " + portNames(busy) + " in network.ports is in use by another process",
+			Cause: "START_FAILED", Scope: e.Scope,
+			Fix: "lsof -nP -iTCP:" + port + " -sTCP:LISTEN names what holds it; stop that, or change network.ports in boxer.toml"})
 	}
-	reason, fix := "a host port in network.ports is in use", "change network.ports in boxer.toml, or stop what holds the port"
-	if len(busy) > 0 {
-		reason = "host port " + strings.Join(busy, ", ") + " in network.ports is in use by another process"
-		fix = "lsof -nP -iTCP:" + busy[0] + " -sTCP:LISTEN names what holds it; stop that, or change network.ports in boxer.toml"
-	}
-	return e.fail(&Error{Reason: "sandbox failed to start: " + reason + " (" + err.Error() + ")", Cause: "START_FAILED", Scope: e.Scope, Fix: fix})
+	return e.fail(&Error{Reason: "sandbox failed to start: a host port in network.ports is in use (" + err.Error() + ")", Cause: "START_FAILED", Scope: e.Scope,
+		Fix: "change network.ports in boxer.toml, or stop what holds the port"})
 }
 
 // LeftOn is the backend this worktree's sandbox was created on when that is no longer the one
@@ -636,10 +627,15 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		if err := e.obtainImage(); err != nil {
 			return false, err
 		}
-		if err := e.portsFree(m); err != nil {
+		stopped, err := e.portsFree(m)
+		if err != nil {
 			return false, err
 		}
 		if err := e.deleteVM(); err != nil {
+			// The sandbox stays, so it is put back as it was found.
+			if stopped {
+				_ = e.restartKept()
+			}
 			return false, err
 		}
 		ok = false
@@ -693,7 +689,14 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	if ok && m.Running() {
 		// fall through to the provisioning steps; each skips what is already done
 	} else if err := e.VM.Start(e.Scope.Key); err != nil {
-		return created, e.startError(err)
+		serr := e.startError(err)
+		// A machine this call made and could not start is no use to anyone, and smolvm leaves it
+		// in `created`, holding its name for the next try.
+		if created {
+			_ = e.deleteVM()
+			created = false
+		}
+		return created, serr
 	}
 	if err := checkpoint(); err != nil {
 		return created, err
@@ -1015,78 +1018,60 @@ func (e *Env) obtainImage() error {
 
 // portsFree refuses a recreate when a fixed host port the configuration forwards is held by another
 // process: the working sandbox was deleted, and the new one then failed to start with the port in
-// use, which left nothing. A port the sandbox m holds itself is its own to give up. Which fixed
-// ports it holds is not recorded, so when one is busy and m is running, m is stopped to find out,
-// and started again, with its services, when the port turns out to be someone else's.
-func (e *Env) portsFree(m vm.Machine) error {
-	busy := busyHostPorts(e.Cfg.Network.Ports, PortsOf(m))
-	if len(busy) > 0 && m.Running() {
+// use, which left nothing. A port the sandbox m holds itself is its own to give up, and its
+// port.* labels say which those are. stopped reports that m was stopped to find out, which only a
+// sandbox made before those labels needs: stopping one ends its in-flight commands and restarts
+// its services, so it is not done when the labels can answer.
+func (e *Env) portsFree(m vm.Machine) (stopped bool, err error) {
+	own := PortsOf(m)
+	busy := busyHostPorts(e.Cfg.Network.Ports, own)
+	if len(busy) > 0 && m.Running() && len(own) == 0 {
 		if err := e.stopVM(); err != nil {
-			return e.backendError(err)
+			return false, e.backendError(err)
 		}
-		if busy = busyHostPorts(e.Cfg.Network.Ports, PortsOf(m)); len(busy) == 0 {
-			return nil // the recreate deletes it next
+		if busy = busyHostPorts(e.Cfg.Network.Ports, own); len(busy) == 0 {
+			return true, nil // the recreate deletes it next
 		}
-		if err := e.VM.Start(e.Scope.Key); err != nil {
-			return e.startError(err)
+		if err := e.restartKept(); err != nil {
+			return false, err
 		}
-		e.resumeServices("the port check")
 	}
 	if len(busy) == 0 {
-		return nil
+		return false, nil
 	}
 	_, port, _ := net.SplitHostPort(busy[0])
-	return e.fail(&Error{Reason: "host port " + strings.Join(busy, ", ") + " in network.ports is in use by another process, so the sandbox was kept rather than recreated",
+	return false, e.fail(&Error{Reason: "host port " + portNames(busy) + " in network.ports is in use by another process, so the sandbox was kept rather than recreated",
 		Cause: "START_FAILED", Scope: e.Scope,
 		Fix: "lsof -nP -iTCP:" + port + " -sTCP:LISTEN names what holds it; stop that, or change network.ports in boxer.toml, then: boxer up --recreate"})
 }
 
-// busyHostPorts lists the fixed TCP host ports, as address:port, that spec forwards and that
-// cannot be listened on now, leaving out the ports in own. `auto:` forwards take a free port when
-// the sandbox is created, and UDP and SCTP forwards are not checked.
+// portNames names busy host addresses as a person wrote them: the port alone on loopback, which
+// is where a forward with no address binds, and the address otherwise.
+func portNames(busy []string) string {
+	names := make([]string, len(busy))
+	for i, at := range busy {
+		names[i] = strings.TrimPrefix(at, "127.0.0.1:")
+	}
+	return strings.Join(names, ", ")
+}
+
+// restartKept starts again, with its services, a sandbox the recreate stopped and then kept.
+func (e *Env) restartKept() error {
+	if err := e.VM.Start(e.Scope.Key); err != nil {
+		return e.startError(err)
+	}
+	e.resumeServices("the port check")
+	return nil
+}
+
+// busyHostPorts lists the fixed TCP host addresses that spec forwards and another process serves,
+// leaving out the host ports in own (guest to host, as PortsOf reads them).
 func busyHostPorts(spec []string, own map[string]string) []string {
 	mine := map[string]bool{}
 	for _, h := range own {
 		mine[h] = true
 	}
-	var busy []string
-	for _, p := range spec {
-		p, proto, _ := strings.Cut(p, "/")
-		if proto != "" && proto != "tcp" {
-			continue
-		}
-		addr, rest := "127.0.0.1", p
-		if strings.HasPrefix(p, "[") {
-			if i := strings.Index(p, "]:"); i > 0 {
-				addr, rest = p[1:i], p[i+2:]
-			}
-		} else if f := strings.Split(p, ":"); len(f) == 3 {
-			addr, rest = f[0], f[1]+":"+f[2]
-		}
-		host, _, _ := strings.Cut(rest, ":")
-		lo, hi, ranged := strings.Cut(host, "-")
-		if !ranged {
-			hi = lo
-		}
-		first, err1 := strconv.Atoi(lo)
-		last, err2 := strconv.Atoi(hi)
-		if err1 != nil || err2 != nil {
-			continue // auto:, or something Validate refused
-		}
-		for n := first; n <= last && n-first < 1024; n++ {
-			port := strconv.Itoa(n)
-			at := net.JoinHostPort(addr, port)
-			if mine[port] || slices.Contains(busy, at) {
-				continue
-			}
-			if l, err := net.Listen("tcp", at); err == nil {
-				_ = l.Close()
-			} else {
-				busy = append(busy, at)
-			}
-		}
-	}
-	return busy
+	return vm.BusyHostPorts(spec, mine)
 }
 
 func (e *Env) create() (err error) {

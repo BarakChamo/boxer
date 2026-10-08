@@ -142,24 +142,66 @@ func TestABusyHostPortIsRefusedBeforeCreate(t *testing.T) {
 	}
 	dir := t.TempDir()
 	ran := filepath.Join(dir, "ran")
-	for _, name := range []string{"docker", "podman", "container"} {
-		bin := filepath.Join(dir, name)
-		if err := os.WriteFile(bin, []byte("#!/bin/sh\n: > "+ran+"\n"), 0o755); err != nil {
-			t.Fatal(err)
+	created := func() bool {
+		b, _ := os.ReadFile(ran)
+		_ = os.Remove(ran)
+		return strings.Contains(string(b), "create")
+	}
+	// smolvm too: it made the machine and failed its start, which left it in `created`. A range is
+	// read as its ports, not as one port called "38520-38521", which nothing can listen on.
+	cases := map[string][]string{"127.0.0.1:" + port: {port + ":80"}, "127.0.0.1:" + port + " ": {port + "-" + port + ":80-80"}}
+	if v6, err := net.Listen("tcp", "[::1]:0"); err == nil {
+		defer v6.Close()
+		p6 := strconv.Itoa(v6.Addr().(*net.TCPAddr).Port)
+		cases["[::1]:"+p6] = []string{"[::1]:" + p6 + ":83"}
+	}
+	for want, ports := range cases {
+		want = strings.TrimSpace(want)
+		for _, name := range []string{"docker", "podman", "container", "smolvm"} {
+			bin := filepath.Join(dir, name)
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$*\" >> "+ran+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			spec := vm.CreateSpec{Name: "x", Image: "alpine", Ports: ports}
+			var cerr error
+			switch name {
+			case "container":
+				cerr = vm.Apple{Bin: bin}.Create(spec)
+			case "smolvm":
+				cerr = vm.Client{Bin: bin}.Create(spec)
+			default:
+				cerr = vm.Docker{Bin: bin}.Create(spec)
+			}
+			if cerr == nil || !strings.Contains(cerr.Error(), want) || !strings.Contains(cerr.Error(), "address already in use") {
+				t.Errorf("%s %v: %v", name, ports, cerr)
+			}
+			if created() {
+				t.Errorf("%s %v: the runtime was asked to create anyway", name, ports)
+			}
 		}
-		spec := vm.CreateSpec{Name: "x", Image: "alpine", Ports: []string{port + ":80"}}
-		var cerr error
-		if name == "container" {
-			cerr = vm.Apple{Bin: bin}.Create(spec)
-		} else {
-			cerr = vm.Docker{Bin: bin}.Create(spec)
-		}
-		if cerr == nil || !strings.Contains(cerr.Error(), "127.0.0.1:"+port) || !strings.Contains(cerr.Error(), "address already in use") {
-			t.Errorf("%s: %v", name, cerr)
-		}
-		if _, err := os.Stat(ran); err == nil {
-			t.Errorf("%s: the runtime was asked to create anyway", name)
-		}
+	}
+	// A daemon on another machine publishes there: a local process on the same number is not its
+	// business, and the create goes ahead. A local socket is this host.
+	docker := vm.Docker{Bin: filepath.Join(dir, "docker")}
+	spec := vm.CreateSpec{Name: "x", Image: "alpine", Ports: []string{port + ":80"}}
+	t.Setenv("DOCKER_HOST", "tcp://10.0.0.5:2376")
+	if err := docker.Create(spec); err != nil || !created() {
+		t.Errorf("a remote docker was refused for a local port: %v", err)
+	}
+	t.Setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+	if err := docker.Create(spec); err == nil || created() {
+		t.Errorf("a local docker socket was taken for a remote daemon: %v", err)
+	}
+	// A free range is free. It was checked as the one address "127.0.0.1:A-B", which nothing can
+	// listen on, so every one-to-one range was refused as in use.
+	_ = held.Close()
+	n, _ := strconv.Atoi(port)
+	spec.Ports = []string{port + "-" + strconv.Itoa(n+1) + ":81-82"}
+	if !vm.HostPortFree("127.0.0.1:" + strconv.Itoa(n+1)) {
+		t.Skip("the port after the test's own is taken")
+	}
+	if err := docker.Create(spec); err != nil || !created() {
+		t.Errorf("a free range was refused: %v", err)
 	}
 	_ = held.Close()
 	if !vm.HostPortFree("127.0.0.1:" + port) {

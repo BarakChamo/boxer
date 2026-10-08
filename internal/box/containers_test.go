@@ -158,4 +158,8 @@ func TestAHostPortInUseIsNamed(t *testing.T) {
 	if !errors.As(err, &be) || !strings.Contains(be.Reason, "host port "+port) || !strings.Contains(be.Fix, "lsof -nP -iTCP:"+port) || strings.Contains(be.Fix, "--recreate") {
 		t.Fatalf("%v", err)
 	}
+	// Said once: the runtime's own words for the same port used to follow in parentheses.
+	if strings.Count(be.Reason, port) != 1 || strings.Contains(be.Reason, "address already in use") {
+		t.Fatalf("the reason repeats itself: %s", be.Reason)
+	}
 }

@@ -327,6 +327,12 @@ func (c Client) Create(s CreateSpec) error {
 	if s.Smolfile == "" {
 		args = append(args, "--", "sh", "-c", idleWorkload)
 	}
+	// smolvm makes the machine whatever its ports, and its start then fails with its own words and
+	// leaves the machine in `created`. A port another process serves is refused first, as the
+	// container backends refuse it.
+	if err := portsInUse(s.Ports); err != nil {
+		return err
+	}
 	//
 	// An interrupt is caught: smolvm ended mid-create left the machine's directory, hundreds of
 	// megabytes, for a machine `machine ls` did not list, and the next create of the same name

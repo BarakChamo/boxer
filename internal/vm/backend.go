@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -419,29 +421,93 @@ func HostPortFree(addr string) bool {
 	return false
 }
 
-// portsInUse refuses a create whose published host ports another process already serves. OrbStack
-// publishes the port anyway and the sandbox's server is never reached, which looks like a server
-// that does not answer; docker refuses only when the container starts. The wording matches the
-// runtimes' own, so a caller handles all three the same way.
-func portsInUse(ports []string) error {
-	var busy []string
-	for _, p := range ports {
-		spec, proto, _ := strings.Cut(loopbackPort(p), "/")
-		if proto != "" && proto != "tcp" {
-			continue
-		}
-		i := strings.LastIndex(spec, ":")
+// HostAddrs lists the fixed TCP host addresses a forward publishes ("127.0.0.1:8080",
+// "[::1]:8083"), one per port of a range. `auto:`, UDP and SCTP forwards publish none boxer can
+// check. Every port check reads forwards through this one parser: a second one took
+// "38520-38521:81-82" for the address "127.0.0.1:38520-38521", which nothing can listen on, so a
+// range always read as busy; a third split "[::1]:8083:83" at its first colon and named "[".
+func HostAddrs(p string) []string {
+	spec, proto, _ := strings.Cut(loopbackPort(p), "/")
+	if proto != "" && proto != "tcp" {
+		return nil
+	}
+	var addr, rest string
+	if strings.HasPrefix(spec, "[") {
+		i := strings.Index(spec, "]:")
 		if i < 0 {
-			continue
+			return nil
 		}
-		if addr := spec[:i]; !HostPortFree(addr) {
-			busy = append(busy, addr)
+		addr, rest = spec[1:i], spec[i+2:]
+	} else {
+		var ok bool
+		if addr, rest, ok = strings.Cut(spec, ":"); !ok {
+			return nil
 		}
 	}
+	host, _, _ := strings.Cut(rest, ":")
+	lo, hi, ranged := strings.Cut(host, "-")
+	if !ranged {
+		hi = lo
+	}
+	first, err1 := strconv.Atoi(lo)
+	last, err2 := strconv.Atoi(hi)
+	if err1 != nil || err2 != nil || first < 1 || last < first {
+		return nil
+	}
+	var out []string
+	for n := first; n <= last && n-first < 1024; n++ {
+		out = append(out, net.JoinHostPort(addr, strconv.Itoa(n)))
+	}
+	return out
+}
+
+// BusyHostPorts lists the fixed host addresses the forwards publish that another process serves
+// now (HostPortFree), leaving out the port numbers in own, which the sandbox holds itself.
+func BusyHostPorts(specs []string, own map[string]bool) []string {
+	var busy []string
+	for _, p := range specs {
+		for _, at := range HostAddrs(p) {
+			_, port, _ := net.SplitHostPort(at)
+			if own[port] || slices.Contains(busy, at) {
+				continue
+			}
+			if !HostPortFree(at) {
+				busy = append(busy, at)
+			}
+		}
+	}
+	return busy
+}
+
+// portsInUse refuses a create whose published host ports another process already serves. OrbStack
+// publishes the port anyway and the sandbox's server is never reached, which looks like a server
+// that does not answer; docker refuses only when the container starts, and smolvm makes the
+// machine and then fails its start, leaving it in `created`. The wording matches the runtimes'
+// own, so a caller handles every backend the same way.
+func portsInUse(ports []string) error {
+	busy := BusyHostPorts(ports, nil)
 	if len(busy) == 0 {
 		return nil
 	}
 	return fmt.Errorf("host port %s in network.ports is in use by another process: address already in use", strings.Join(busy, ", "))
+}
+
+// remoteEndpoint reports whether a daemon address ("unix:///…", "tcp://10.0.0.5:2376",
+// "ssh://me@build-box") is another machine, whose ports are not this host's to check. A loopback
+// address is this host: podman machine is reached over ssh to 127.0.0.1 and publishes here.
+func remoteEndpoint(endpoint string) bool {
+	if endpoint == "" || strings.HasPrefix(endpoint, "unix://") || strings.HasPrefix(endpoint, "npipe://") {
+		return false
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	switch u.Hostname() {
+	case "", "localhost", "127.0.0.1", "::1":
+		return false
+	}
+	return true
 }
 
 // loopbackPort binds a "host:guest" publish to 127.0.0.1. docker, podman and Apple's container
