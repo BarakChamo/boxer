@@ -3,6 +3,7 @@ package box
 import (
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,5 +113,29 @@ func TestAUserImageSetupMayCreateIsMatchedAfterIt(t *testing.T) {
 		if b, _ := os.ReadFile(log); strings.Contains(tc.toml, "image_setup") && !strings.Contains(string(b), "adding-dev") {
 			t.Fatalf("refused before image_setup could create the user:\n%s", b)
 		}
+	}
+}
+
+// A host port another process holds made the sandbox fail to start with the fix `boxer up
+// --recreate`, which cannot free it. The refusal names the port, and how to find its holder.
+func TestAHostPortInUseIsNamed(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"[network]\nports = [\""+port+":80\"]\n")
+	vmtest.FailVerb(t, "machine start", `Error: failed to bootstrap container (cause: "bind(descriptor:ptr:bytes:): Address already in use) (errno: 48)")`)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	_, err = e.Ensure(true, false)
+	var be *Error
+	if !errors.As(err, &be) || !strings.Contains(be.Reason, "host port "+port) || !strings.Contains(be.Fix, "lsof -nP -iTCP:"+port) || strings.Contains(be.Fix, "--recreate") {
+		t.Fatalf("%v", err)
 	}
 }

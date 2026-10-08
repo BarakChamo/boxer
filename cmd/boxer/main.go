@@ -461,21 +461,32 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 		}
 		// Volumes outlive the sandbox on purpose, so they are also reachable once it is gone:
 		// `rm --volumes` needs a sandbox to name, and gc waits for the worktree to go.
+		vols := 0
 		if *volumes {
+			// Counted first, so a down with no sandbox left still says it deleted something.
+			ents, _ := os.ReadDir(filepath.Join(box.VolumeDir(), e.Scope.Key))
+			for _, ent := range ents {
+				if ent.IsDir() {
+					vols++
+				}
+			}
 			if err := box.RemoveVolumes(e.Scope.Key); err != nil {
 				emit(stdout, errorRow(err), *asJSON)
 				fmt.Fprintf(stderr, "boxer: down: volumes: %v\n", err)
 				return 1
 			}
 		}
-		if emit(stdout, downJSON{Scope: e.Scope.Key, Removed: existed}, *asJSON) {
+		if emit(stdout, downJSON{Scope: e.Scope.Key, Removed: existed, VolumesRemoved: vols}, *asJSON) {
 			return 0
 		}
+		said := "removed"
 		if !existed {
-			fmt.Fprintf(stdout, "boxer: %s had no sandbox\n", e.Scope.Names())
-			return 0
+			said = "had no sandbox"
 		}
-		fmt.Fprintf(stdout, "boxer: %s removed\n", e.Scope.Names())
+		if vols > 0 {
+			said += "; deleted " + plural(vols, "volume", "volumes")
+		}
+		fmt.Fprintf(stdout, "boxer: %s %s\n", e.Scope.Names(), said)
 		return 0
 	case "run":
 		if e.HeldBack != "" {
@@ -715,7 +726,10 @@ func lastUsedJSON(name string) *string {
 type downJSON struct {
 	Scope   string `json:"scope"`
 	Removed bool   `json:"removed"`
-	Error   string `json:"error,omitempty"`
+	// VolumesRemoved is how many named volumes `down --volumes` deleted, which it does whether or
+	// not there was a sandbox.
+	VolumesRemoved int    `json:"volumes_removed,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 type statusJSON struct {
@@ -785,6 +799,10 @@ func statusCmd(e *box.Env, asJSON bool, stdout, stderr io.Writer) int {
 		s.LastRun = &rec
 	}
 	code := exitAbsent
+	if prev := e.LeftOn(); !ok && prev != "" {
+		// up and run say so; status said only "absent", with the old sandbox still running.
+		fmt.Fprintf(stderr, "boxer: warning: this worktree's sandbox on %s is still there; remove it with: BOXER_BACKEND=%s boxer down\n", prev, prev)
+	}
 	if ok {
 		s.State, s.Image, s.ImageReason, s.Labels = m.State, m.Image, "machine", m.Labels
 		// One sandbox, so measuring is cheap enough to do unasked: this is the command someone

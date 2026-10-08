@@ -688,11 +688,19 @@ func TestDownVolumesReachesVolumesWithNoSandbox(t *testing.T) {
 	if len(ents) != 1 {
 		t.Fatalf("down must keep the volumes: %v", ents)
 	}
-	if code, out := call(t, nil, "down", "--volumes"); code != 0 || !strings.Contains(out, "had no sandbox") {
+	// It says what it deleted: "had no sandbox" alone, and removed:false, read as nothing done.
+	if code, out := call(t, nil, "down", "--volumes"); code != 0 || !strings.Contains(out, "had no sandbox; deleted 1 volume") {
 		t.Fatalf("%d %s", code, out)
 	}
 	if ents, _ := os.ReadDir(box.VolumeDir()); len(ents) != 0 {
 		t.Fatalf("down --volumes left %v", ents)
+	}
+	if code, out := call(t, nil, "up"); code != 0 {
+		t.Fatal(out)
+	}
+	var r map[string]any
+	if code, out := call(t, &r, "down", "--volumes", "--json"); code != 0 || r["removed"] != true || r["volumes_removed"] != 1.0 {
+		t.Fatalf("%d %v %s", code, r, out)
 	}
 }
 

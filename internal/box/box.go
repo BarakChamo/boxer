@@ -228,6 +228,50 @@ func StartBackend(backend, goos string) string {
 	return "boxer doctor"
 }
 
+// startError is the refusal for a sandbox that would not start. A host port another process holds
+// is the usual cause on the container backends, and recreating the sandbox, the fix it was given,
+// does not free it. Apple container does not say which port, so the ones it publishes are tried.
+func (e *Env) startError(err error) *Error {
+	low := strings.ToLower(err.Error())
+	if !strings.Contains(low, "address already in use") && !strings.Contains(low, "port is already allocated") {
+		return e.fail(&Error{Reason: "sandbox failed to start: " + err.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer up --recreate"})
+	}
+	specs := e.Cfg.Network.Ports
+	if m, ok := e.seenMachine(); ok {
+		for _, h := range PortsOf(m) {
+			specs = append(specs, h+":0")
+		}
+	}
+	var busy []string
+	for _, p := range specs {
+		f := strings.Split(strings.SplitN(p, "/", 2)[0], ":")
+		host := f[0]
+		if len(f) == 3 {
+			host = f[1]
+		}
+		if l, lerr := net.Listen("tcp", "127.0.0.1:"+host); lerr == nil {
+			_ = l.Close()
+		} else if host != "auto" && !slices.Contains(busy, host) {
+			busy = append(busy, host)
+		}
+	}
+	reason, fix := "a host port in network.ports is in use", "change network.ports in boxer.toml, or stop what holds the port"
+	if len(busy) > 0 {
+		reason = "host port " + strings.Join(busy, ", ") + " in network.ports is in use by another process"
+		fix = "lsof -nP -iTCP:" + busy[0] + " -sTCP:LISTEN names what holds it; stop that, or change network.ports in boxer.toml"
+	}
+	return e.fail(&Error{Reason: "sandbox failed to start: " + reason + " (" + err.Error() + ")", Cause: "START_FAILED", Scope: e.Scope, Fix: fix})
+}
+
+// LeftOn is the backend this worktree's sandbox was created on when that is no longer the one
+// configured: a change of `backend` leaves it running where nothing on this backend sees it.
+func (e *Env) LeftOn() string {
+	if prev := createdOn(e.Scope.Key); prev != "" && prev != e.VM.Name() {
+		return prev
+	}
+	return ""
+}
+
 // dockerApps is where the macOS docker runtimes install; a test points it at a directory of its own.
 var dockerApps = "/Applications"
 
@@ -543,7 +587,7 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	if ok && m.Running() {
 		// fall through to the provisioning steps; each skips what is already done
 	} else if err := e.VM.Start(e.Scope.Key); err != nil {
-		return created, e.fail(&Error{Reason: "sandbox failed to start: " + err.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer up --recreate"})
+		return created, e.startError(err)
 	}
 	if err := e.awaitMount(10); err != nil {
 		// A container can keep the stale mount for its whole life rather than for a second, so
@@ -561,7 +605,7 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		}
 		vm.RecordOwned(e.VM, e.Scope.Key)
 		if serr := e.VM.Start(e.Scope.Key); serr != nil {
-			return created, e.fail(&Error{Reason: "sandbox failed to start: " + serr.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer up --recreate"})
+			return created, e.startError(serr)
 		}
 		if err := e.awaitMount(25); err != nil {
 			return created, err
@@ -1998,7 +2042,7 @@ stat -c '%%u %%g' . 2>/dev/null || echo unknown`, u, marker)
 			}
 			vm.RecordOwned(e.VM, e.Scope.Key)
 			if err := e.VM.Start(e.Scope.Key); err != nil {
-				return false, e.fail(&Error{Reason: "sandbox failed to start: " + err.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer up --recreate"})
+				return false, e.startError(err)
 			}
 			if err := e.awaitMount(25); err != nil {
 				return false, err

@@ -214,8 +214,9 @@ func collectDoctor(e *box.Env, resolveErr error) *doctorReport {
 	}
 	r.Scope = scopeRow(e.Scope)
 	r.Image, r.ImageReason = e.Image()
-	// The cache is of the image half: `setup` prepares the worktree and is never packed.
-	if len(e.Cfg.ImageSetup) > 0 && r.Image != "" {
+	// The cache is of the image half: `setup` prepares the worktree and is never packed. Only on a
+	// backend that packs: docker said "environment cache no" and then named a pack it never makes.
+	if _, packs := e.VM.(vm.Packer); packs && len(e.Cfg.ImageSetup) > 0 && r.Image != "" {
 		key := box.EnvKey(r.Image, e.Cfg)
 		pack := box.PackPath(key)
 		_, err := os.Stat(pack)
