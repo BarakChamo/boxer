@@ -63,6 +63,9 @@ type Env struct {
 	Stderr  io.Writer
 	// Warnings collected during resolution, printed by doctor and by run when relevant.
 	Warnings []string
+	// HeldBack is the warning naming configuration keys held back until `boxer trust`, or "". It
+	// is also in Warnings; run prints only this one, because it changes what the command gets.
+	HeldBack string
 	// secretsWarned stops HostSecrets naming the same missing secret on every exec.
 	secretsWarned bool
 	// FromPack names a saved pack (`boxer pack save`) this sandbox must be created from, instead
@@ -103,11 +106,13 @@ func Resolve(cwd, harness string, id scope.Identity) (*Env, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := config.Load(g.Toplevel, g.RepoRoot())
+	// The trust step comes first, before anything reads the configuration: every return below,
+	// the refusals included, hands back what a person approved, and a hook that decides from a
+	// refusal's configuration must not see a mode or passthrough the guest wrote.
+	cfg, trustWarn, err := LoadTrusted(g.Toplevel, g.RepoRoot())
 	if err != nil {
 		return nil, &ConfigError{Err: err}
 	}
-	base := cfg
 	if harness != "" {
 		cfg = cfg.ForHarness(harness)
 	}
@@ -119,6 +124,10 @@ func Resolve(cwd, harness string, id scope.Identity) (*Env, error) {
 		return nil, err
 	}
 	e := &Env{CWD: cwd, Harness: harness, Cfg: cfg, Git: g, ID: id, VM: backend, Stderr: os.Stderr}
+	if trustWarn != "" {
+		e.HeldBack = trustWarn
+		e.Warnings = append(e.Warnings, trustWarn)
+	}
 	if g.Toplevel == "" {
 		return e, &Error{Reason: "not inside a git repository", Cause: "NO_REPOSITORY", Fix: "cd into a git worktree, or `git init`"}
 	}
@@ -151,18 +160,6 @@ func Resolve(cwd, harness string, id scope.Identity) (*Env, error) {
 		e.Warnings = append(e.Warnings, "isolation degraded: "+s.Reason)
 	}
 	e.Scope = s
-	// Code in the guest can rewrite this worktree's boxer.toml and devcontainer.json, which boxer
-	// reads on the host. Keys that reach the host are held back until a person approves the
-	// configuration with `boxer trust`; the sandbox still runs with boxer's defaults meanwhile.
-	if nb, warn := applyTrust(s.Key, base); warn != "" {
-		cfg := nb
-		if harness != "" {
-			cfg = nb.ForHarness(harness)
-		}
-		e.Cfg = cfg
-		obs.ConfigureFrom(cfg.Telemetry)
-		e.Warnings = append(e.Warnings, warn)
-	}
 	// After e.Scope is set: PrepWarnings reads the worktree to find what it would get wrong.
 	e.Warnings = append(e.Warnings, e.PrepWarnings()...)
 	e.event(obs.Resolve, obs.OK, 0, map[string]any{"isolation": s.Isolation, "degraded": s.Degraded, "warnings": len(e.Warnings)})

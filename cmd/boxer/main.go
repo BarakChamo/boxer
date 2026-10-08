@@ -437,6 +437,9 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 		fmt.Fprintf(stdout, "boxer: %s removed\n", e.Scope.Names())
 		return 0
 	case "run":
+		if e.HeldBack != "" {
+			fmt.Fprintln(stderr, "boxer: warning:", e.HeldBack)
+		}
 		argv := fs.Args()
 		var chosen config.Task
 		if *taskName != "" {
@@ -1183,10 +1186,15 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "boxer: wrote %d harness shims to %s\nPrepend it to PATH where the orchestrator starts:\n  export PATH=\"%s:$PATH\"\n", len(paths), dir, dir)
 		return 0
 	}
-	cfg, err := config.Load(cwdRoot())
+	// The approved configuration, as the hook reads it: a passthrough the guest added must not
+	// remove a shim before a person has approved it.
+	cfg, warn, err := box.LoadTrusted(cwdRoot())
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
+	}
+	if warn != "" {
+		fmt.Fprintln(stderr, "boxer: warning:", warn)
 	}
 	// A program the hook keeps on the host is not shimmed into the sandbox either.
 	var programs []string
@@ -1743,35 +1751,36 @@ func trustCmd(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	e, err := box.Resolve("", "", scope.Identity{})
-	if e == nil {
+	// Trust is per worktree and needs no sandbox, so it works where Resolve would refuse (the main
+	// checkout under require_worktree, a scope that cannot resolve): that is often where a person
+	// first meets a held-back key.
+	wt, repo := cwdRoot()
+	if wt == "" {
+		fmt.Fprintln(stderr, "boxer: not inside a git repository\nfix: cd into the worktree whose configuration you want to approve")
+		return 1
+	}
+	st, err := box.CheckTrust(wt, repo)
+	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	// Resolve reads boxer.toml itself; a later unreadable error (no worktree) still lets trust act.
-	cfg, berr := config.Load(e.Scope.Root, repoRootOf(e.Scope.Root))
-	if berr != nil {
-		fmt.Fprintln(stderr, berr)
-		return 1
-	}
-	affecting := cfg.HostAffecting()
-	if len(affecting) == 0 {
-		fmt.Fprintln(stdout, "boxer: this configuration sets nothing that reaches the host; nothing to trust")
+	if len(st.Held) == 0 {
+		fmt.Fprintln(stdout, "boxer: this configuration sets nothing that reaches the host beyond your own settings; nothing to trust")
 		return 0
 	}
-	fmt.Fprintf(stdout, "boxer: host-affecting keys here: %s\n", strings.Join(affecting, ", "))
+	fmt.Fprintf(stdout, "boxer: host-affecting keys here: %s\n", strings.Join(st.Held, ", "))
 	if *show {
+		if st.Approved {
+			fmt.Fprintln(stdout, "boxer: this configuration is approved; these keys take effect")
+		} else {
+			fmt.Fprintln(stdout, "boxer: not approved; these keys are held back until you run `boxer trust`")
+		}
 		return 0
 	}
-	if err := box.Trust(e.Scope.Key, cfg.HostDigest()); err != nil {
+	if err := box.Trust(wt, st.Config.HostDigest()); err != nil {
 		fmt.Fprintln(stderr, "boxer trust:", err)
 		return 1
 	}
 	fmt.Fprintln(stdout, "boxer: trusted; these keys now take effect for this worktree")
 	return 0
-}
-
-func repoRootOf(worktree string) string {
-	_, repo := rootsOf(worktree)
-	return repo
 }
