@@ -147,17 +147,24 @@ func TestUninstallGit(t *testing.T) {
 		t.Fatal("a hook boxer created should be removed")
 	}
 
-	mine := "#!/bin/sh\necho mine\n"
-	os.MkdirAll(filepath.Dir(hook), 0o755)
-	os.WriteFile(hook, []byte(mine), 0o755)
-	if _, err := Git(root); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := UninstallGit(root); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(hook); string(b) != mine {
-		t.Fatalf("the user's hook changed:\n%q", b)
+	// A hook without a final newline gets none from install or uninstall.
+	for _, mine := range []string{"#!/bin/sh\necho mine\n", "#!/bin/sh\necho mine"} {
+		os.MkdirAll(filepath.Dir(hook), 0o755)
+		os.WriteFile(hook, []byte(mine), 0o755)
+		for i := 0; i < 2; i++ {
+			if _, err := Git(root); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if b, _ := os.ReadFile(hook); strings.HasSuffix(string(b), "\n") != strings.HasSuffix(mine, "\n") {
+			t.Fatalf("install changed whether the hook ends in a newline:\n%q", b)
+		}
+		if _, err := UninstallGit(root); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(hook); string(b) != mine {
+			t.Fatalf("the user's hook changed:\n%q", b)
+		}
 	}
 }
 
@@ -170,6 +177,8 @@ func TestUninstallUserUndoesInstallUser(t *testing.T) {
 	}
 	mine := `{"permissions":{"allow":["Read"]}}`
 	os.WriteFile(filepath.Join(homes["CLAUDE_CONFIG_DIR"], "settings.json"), []byte(mine), 0o644)
+	// Without a final newline, which uninstall must not add.
+	os.WriteFile(filepath.Join(homes["CODEX_HOME"], "config.toml"), []byte(`model = "x"`), 0o644)
 	before := map[string]map[string]string{}
 	for k, v := range homes {
 		before[k] = tree(t, v)
@@ -377,8 +386,8 @@ func TestUninstallKeepsAUsersHookInASharedGroup(t *testing.T) {
 	}
 }
 
-// A block whose end marker is the file's last byte (no trailing newline) is replaced, not a panic;
-// `{}` is a JSON object; and &, < and > are written as they are.
+// A block whose end marker is the file's last byte (no trailing newline) is replaced, not a panic,
+// and the file still ends without one; `{}` is a JSON object; and &, < and > are written as they are.
 func TestReplaceBlockAtEndOfFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.toml")
 	os.WriteFile(p, []byte("a = 1\n"+blockStart+"\nold\n"+blockEnd), 0o644)
@@ -386,7 +395,7 @@ func TestReplaceBlockAtEndOfFile(t *testing.T) {
 	if err := r.replaceBlock(p, blockStart, blockEnd, blockStart+"\nnew\n"+blockEnd+"\n"); err != nil || r.commit() != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(p); string(b) != "a = 1\n"+blockStart+"\nnew\n"+blockEnd+"\n" {
+	if b, _ := os.ReadFile(p); string(b) != "a = 1\n"+blockStart+"\nnew\n"+blockEnd {
 		t.Fatalf("%q", b)
 	}
 	q := filepath.Join(t.TempDir(), "settings.json")

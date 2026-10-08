@@ -533,6 +533,8 @@ func (r *Result) replaceBlock(path, blockStart, blockEnd, block string) error {
 			end := i + j + len(blockEnd)
 			if end < len(s) && s[end] == '\n' {
 				end++
+			} else if end == len(s) {
+				block = strings.TrimSuffix(block, "\n") // and keeps none
 			}
 			s = s[:i] + block + s[end:]
 		} else {
@@ -545,7 +547,10 @@ func (r *Result) replaceBlock(path, blockStart, blockEnd, block string) error {
 		return fmt.Errorf("%s has boxer's end marker but not its start marker (%q); not touching it\nfix: remove what is left of boxer's block from %s by hand, then run `%s` again", path, strings.TrimSpace(blockStart), path, r.retry())
 	} else {
 		if len(s) > 0 && !strings.HasSuffix(s, "\n") {
+			// A file without a final newline keeps none: the block goes on lines of its own and
+			// leaves off its last newline, so uninstall can give back the same bytes.
 			s += "\n"
+			block = strings.TrimSuffix(block, "\n")
 		}
 		if len(s) > 0 {
 			s += "\n"

@@ -847,6 +847,7 @@ func TestConductorKeepsTheUsersBytes(t *testing.T) {
 		"[env]\nA = \"1\"\n",
 		"a = 1\r\n[t]\r\nb = 2\r\n",
 		"\n\n# mine\nmodel = \"x\"\n\n\n",
+		"[env]\nA = \"1\"", // no final newline, and none added
 	} {
 		root := t.TempDir()
 		p := filepath.Join(root, ".conductor", "settings.toml")

@@ -486,6 +486,12 @@ func cutBlock(s, start, end string) (string, bool, error) {
 	if stop < len(s) && s[stop] == '\n' {
 		stop++
 	}
+	if stop == len(s) && !strings.HasSuffix(s, "\n") {
+		// The block ends the file without a newline, which is how replaceBlock appends to a file
+		// that had none: the newline and blank line before it go too, and the file ends as it did.
+		head := strings.TrimSuffix(s[:i], "\n")
+		return strings.TrimSuffix(head, "\n"), true, nil
+	}
 	from := i
 	if strings.HasSuffix(s[:i], "\n\n") {
 		from = i - 1

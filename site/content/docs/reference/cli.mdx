@@ -505,8 +505,13 @@ the harness takes them, an MCP entry, an instruction file and the skill. Each ha
 | --- | --- | --- |
 | `--user` | `false` | Write the user files instead: `~/.claude/settings.json`, `~/.codex/config.toml`, or `~/.copilot` (hooks, skill and MCP entry). `claude-code`, `codex` and `copilot` only. `all --user` is those three |
 
-A JSON file boxer merges into keeps its layout: key order, indent, line endings and numbers stay
-as written and only boxer's entries change, so `boxer uninstall` gives the same bytes back. A file
+A JSON file boxer merges into keeps its content and its order: every value, number and key order
+stays as written and only boxer's entries change. A formatted file, one value per line, also keeps
+its indent style, line endings and final newline, so `boxer uninstall` gives the same bytes back.
+A compact (minified) file keeps its content and key order, but the objects boxer changed may be
+laid out again, one value per line. A `config.toml`, `.conductor/settings.toml`, git hook,
+`AGENTS.md` or `GEMINI.md` keeps every byte outside boxer's block or section, including its line
+endings and whether it ends in a newline, and uninstall gives the same bytes back. A file
 with comments or trailing commas (JSONC) is refused rather than rewritten without them, and so is a
 `config.toml` that boxer's hooks tables would make invalid. Every file is checked before any is
 written, and a write that fails puts back the files already written, so a refused or failed
@@ -546,10 +551,10 @@ boxer section in `AGENTS.md` or `GEMINI.md` from any release comes out. Conducto
 back byte for byte. Running it twice is harmless, and a refusal part-way, such as a malformed
 `.mcp.json`, puts back everything it had already removed.
 
-boxer keeps no record of what a file held before install, so two things cannot be told apart and
-are not restored exactly: a `hooks` table or event that was empty before boxer added to it is
-removed with boxer's entries, and a file without a final newline that boxer appended a block to
-(`config.toml`, a git hook) keeps the newline.
+boxer keeps no record of what a file held before install, so one thing cannot be told apart and
+is not restored exactly: a `hooks` table, hook event or `mcpServers` table that was empty before
+boxer added to it is removed with boxer's entries, and so is the file when nothing else is in it
+and git does not track it.
 
 Some files serve several harnesses: `.mcp.json`'s `boxer` server (Claude Code, Grok), the skill in
 `.agents/skills/boxer` (Codex, Grok, Kimi, DSH) and the `AGENTS.md` section (OpenCode, pi). Each

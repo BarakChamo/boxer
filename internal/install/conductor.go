@@ -70,6 +70,7 @@ func Conductor(root, shimDir string) (Result, error) {
 	if len(user) > 0 {
 		if !strings.HasSuffix(user, "\n") {
 			out += "\n"
+			tables = strings.TrimSuffix(tables, "\n") // a file without a final newline keeps none
 		}
 		out += "\n"
 	}
