@@ -41,7 +41,15 @@ XDG_CONFIG_HOME=$(mktemp -d)
 if [ -d "$REAL_XDG_CONFIG/containers" ]; then
   ln -s "$REAL_XDG_CONFIG/containers" "$XDG_CONFIG_HOME/containers"
 fi
-WORK=$(mktemp -d)
+# boxer's state (packs, volumes, last-used stamps, the reclaim stamp) is isolated too, after the
+# re-exec so the host lock above stays where every other run looks for it. The suite's `gc --all`
+# used to reclaim the operator's own packs. The backend's machine list is still the host's, so the
+# cells that act on every sandbox run only when no other boxer sandbox is there (see alone below).
+export XDG_STATE_HOME
+XDG_STATE_HOME=$(mktemp -d)
+# Resolved, because boxer records a worktree by its real path: on macOS $TMPDIR is under /var, a
+# link to /private/var, and a `! grep "$WORK/..."` against boxer's output passed without matching.
+WORK=$(cd "$(mktemp -d)" && pwd -P)
 pass=0; fail=0; skipped=0
 ok()   { pass=$((pass+1)); echo "  ok   $1"; }
 bad()  { fail=$((fail+1)); echo "  FAIL $1"; }
@@ -75,12 +83,28 @@ if ! command -v "$probe" >/dev/null 2>&1; then
   exit 0
 fi
 echo "# backend: $BACKEND"
+# sandboxes mine|others: the keys of the sandboxes on this backend whose worktree is (or was) under
+# $WORK, or of every other one. The worktree is compared resolved, as boxer records it.
+sandboxes() {
+  boxer ls --json --no-git 2>/dev/null | python3 -c "
+import json,os,sys
+work=os.path.realpath(sys.argv[2])
+for r in json.load(sys.stdin) or []:
+    w=os.path.realpath(r.get('worktree') or '/')
+    if (w==work or w.startswith(work+'/')) == (sys.argv[1]=='mine'): print(r['scope'])
+" "$1" "$WORK" 2>/dev/null || true
+}
+# alone: no boxer sandbox but this run's exists, so a host-wide command cannot take someone else's.
+alone() { [ -z "$(sandboxes others)" ]; }
+# hostwide <cell name>: skip a cell that acts on every sandbox on the host unless this run is alone.
+hostwide() { if alone; then return 0; fi; skip "$1" "a host with no other boxer sandboxes"; return 1; }
 cleanup() {
-  boxer down --all >/dev/null 2>&1 || true
+  # Only what this run made. `down --all` here deleted every boxer sandbox on the host.
+  for k in $(sandboxes mine); do boxer down --scope "$k" >/dev/null 2>&1 || true; done
   # Every scratch tree this run made, including the ones created mid-suite for shims and the
   # packaged plugin. They live under $TMPDIR, which macOS only prunes after three days, so a
   # suite that runs often leaves a pile nothing reclaims.
-  rm -rf "$WORK" "$XDG_CONFIG_HOME" ${SH:+"$SH"} ${D:+"$D"} 2>/dev/null || true
+  rm -rf "$WORK" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" ${SH:+"$SH"} ${D:+"$D"} 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -265,7 +289,7 @@ check "capsule replays the failure" '
   # On failure, the evidence: this cell has been red without a diagnosis before, because every
   # attempt to observe the run from outside made it pass.
   grep -q reproduced "$WORK/replay.out" || { sed "s/^/       /" "$WORK/capsule-run.out" "$WORK/replay.out" capsule.toml; false; }'
-needs packs "named pack survives gc --all" && check "named pack survives gc --all" '
+needs packs "named pack survives gc --all" && hostwide "named pack survives gc --all" && check "named pack survives gc --all" '
   boxer pack save smoke-base >/dev/null && boxer gc --all >/dev/null 2>&1
   boxer pack ls | grep -q smoke-base'
 needs packs "a sandbox from a named pack runs" && check "a sandbox from a named pack runs" '
@@ -293,7 +317,7 @@ echo "# gc"
 mkrepo "$WORK/g" "$BASE"; (cd "$WORK/g" && boxer up >/dev/null); rm -rf "$WORK/g"
 # Not `boxer gc | grep -q deleted`: grep -q exits at the first match, gc dies of SIGPIPE writing
 # its summary line, and pipefail then fails a check that actually passed.
-check "gc reaps orphan" 'boxer gc > "$WORK/gc.out" 2>&1; grep -q deleted "$WORK/gc.out"'
+hostwide "gc reaps orphan" && check "gc reaps orphan" 'boxer gc > "$WORK/gc.out" 2>&1; grep -q deleted "$WORK/gc.out"'
 # --all takes a stopped sandbox and leaves a running one: it once treated every sandbox as idle and
 # deleted the one an agent was using.
 mkrepo "$WORK/gs" "$BASE"; (cd "$WORK/gs" && boxer up >/dev/null && boxer stop "$(scopekey)" >/dev/null)
@@ -310,6 +334,8 @@ check "doctor reports the footprint" 'cd "$WORK/p2" 2>/dev/null || mkrepo "$WORK
 echo "# automatic reclaim"
 mkrepo "$WORK/r" "$BASE"; (cd "$WORK/r" && boxer up >/dev/null); rm -rf "$WORK/r"
 mkrepo "$WORK/r2" "$BASE"
+# The sweep is gc without --all, so it takes the same care.
+if hostwide "provisioning sweeps in the background"; then
 check "provisioning sweeps in the background" '
   stamp="${XDG_STATE_HOME:-$HOME/.local/state}/boxer/last-reclaim"; rm -f "$stamp"
   (cd "$WORK/r2" && BOXER_NO_RECLAIM= boxer up >/dev/null)
@@ -318,6 +344,9 @@ check "provisioning sweeps in the background" '
 check "the sweep reaped the orphan" '
   for i in $(seq 1 50); do boxer ls --json | grep -q "$WORK/r\"" || break; sleep 0.2; done
   ! boxer ls --json | grep -q "$WORK/r\""'
+else
+  skip "the sweep reaped the orphan" "a host with no other boxer sandboxes"
+fi
 
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/boxer"
 
@@ -418,13 +447,17 @@ name = "boxersmoke"'
   else
     check "a forwarded port is loopback only" '[ -n "$HP" ] && [ "$(curl -s --max-time 3 "http://127.0.0.1:$HP/")" = u ] && ! curl -s --max-time 3 -o /dev/null "http://$LAN:$HP/"'
   fi
-  boxer down --all >/dev/null 2>&1 || true
+  if alone; then
+    boxer down --all >/dev/null 2>&1 || true
+  else
+    for k in $(sandboxes mine); do boxer down --scope "$k" >/dev/null 2>&1 || true; done
+  fi
   if [ "$PROXY_BEFORE" = 0 ]; then
     check "urls: the proxy boxer started stops with the last route" '! lsof -nP -iTCP:1355 -sTCP:LISTEN >/dev/null 2>&1'
   else
     skip "urls: the proxy boxer started stops with the last route" "no proxy already running before the suite"
   fi
-  check "urls: down --all leaves no route behind" '! portless list 2>/dev/null | grep -q boxersmoke && [ -z "$(ls "$STATE/urls" 2>/dev/null)" ]'
+  hostwide "urls: down --all leaves no route behind" && check "urls: down --all leaves no route behind" '! portless list 2>/dev/null | grep -q boxersmoke && [ -z "$(ls "$STATE/urls" 2>/dev/null)" ]'
 fi
 
 # The management commands against the real backend: a probe that proves it runs a sandbox, a
