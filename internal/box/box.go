@@ -40,16 +40,21 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
-	wt := e.Scope.Root
-	if wt == "" {
-		wt = "none"
-	}
 	fix := e.Fix
 	if fix == "" {
 		fix = "no agent-side fix; ask the operator"
 	}
-	return fmt.Sprintf("boxer: %s\n  scope:     %s (%s, %s)\n  worktree:  %s\n  cause:     %s\n  fix:       %s",
-		e.Reason, e.Scope.Slug(), e.Scope.Key, e.Scope.Isolation, wt, e.Cause, fix)
+	// A refusal before any scope was resolved has none to name, and "scope: (, )" said nothing.
+	var b strings.Builder
+	fmt.Fprintf(&b, "boxer: %s\n", e.Reason)
+	if e.Scope.Key != "" {
+		fmt.Fprintf(&b, "  scope:     %s (%s, %s)\n", e.Scope.Slug(), e.Scope.Key, e.Scope.Isolation)
+	}
+	if e.Scope.Root != "" {
+		fmt.Fprintf(&b, "  worktree:  %s\n", e.Scope.Root)
+	}
+	fmt.Fprintf(&b, "  cause:     %s\n  fix:       %s", e.Cause, fix)
+	return b.String()
 }
 
 // Env is one resolved invocation.
@@ -188,7 +193,25 @@ func (e *Env) backendError(err error) error {
 		return err
 	}
 	return e.fail(&Error{Reason: e.VM.Name() + " is not answering: " + err.Error(), Cause: "BACKEND_UNAVAILABLE",
-		Scope: e.Scope, Fix: "check that " + e.VM.Name() + " is installed and running (boxer doctor)"})
+		Scope: e.Scope, Fix: StartBackend(e.VM.Name(), runtime.GOOS)})
+}
+
+// StartBackend is the command that starts a backend's runtime, which is what a backend that is not
+// answering usually needs. smolvm has no daemon to start, so doctor is the next step for it.
+func StartBackend(backend, goos string) string {
+	switch {
+	case backend == "podman" && goos == "darwin":
+		return "podman machine start"
+	case backend == "podman":
+		return "systemctl --user start podman.socket"
+	case backend == "docker" && goos == "darwin":
+		return "open -a Docker"
+	case backend == "docker":
+		return "sudo systemctl start docker"
+	case backend == "container":
+		return "container system start"
+	}
+	return "boxer doctor"
 }
 
 // event records one event for this Env; the scope and harness are always the same two fields.

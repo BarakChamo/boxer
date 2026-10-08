@@ -205,9 +205,10 @@ func TestTasksAndBrief(t *testing.T) {
 		t.Fatalf("task env: %d %s", code, out)
 	}
 	vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"[tasks]\ntest = \"echo ran-the-task\"\nbuild = \"make build\"\n")
-	// An unknown name is a refusal an agent can act on: the fix line lists what does exist.
+	// An unknown name is a refusal an agent can act on: the reason lists what does exist, and the
+	// fix is one command, not names joined with "|", which a shell reads as a pipeline.
 	code, out = call(t, nil, "run", "--task", "tset")
-	if code != 1 || !strings.Contains(out, "NO_SUCH_TASK") || !strings.Contains(out, "fix:       boxer run --task build | test") {
+	if code != 1 || !strings.Contains(out, "NO_SUCH_TASK") || !strings.Contains(out, "declares build, test") || !strings.Contains(out, "fix:       boxer tasks\n") {
 		t.Fatalf("unknown task: %d %s", code, out)
 	}
 }
@@ -1054,6 +1055,63 @@ func TestABackendThatIsDownHasACause(t *testing.T) {
 	}
 	if code, out := call(t, nil, "run", "--", "true"); code != 1 || !strings.Contains(out, "BACKEND_UNAVAILABLE") {
 		t.Fatalf("run: %d %s", code, out)
+	}
+}
+
+// down, down --scope, stop NAME and rm NAME with the backend down say so with a cause and a fix,
+// in JSON when asked: down printed raw text even under --json, and stop and rm said there was no
+// sandbox by that name.
+func TestLifecycleCommandsWithTheBackendDown(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	vmtest.FailVerb(t, "machine status", "daemon not reachable")
+	vmtest.FailVerb(t, "machine ls", "daemon not reachable")
+	for _, args := range [][]string{{"down", "--json"}, {"down", "--scope", "sb-0123456789ab", "--json"}, {"stop", "swift-crab", "--json"}, {"rm", "swift-crab", "--json"}} {
+		var r map[string]map[string]any
+		code, out := call(t, &r, args...)
+		if code != 1 || r["error"]["cause"] != "BACKEND_UNAVAILABLE" || !strings.Contains(out, "boxer: ") {
+			t.Errorf("%v: %d %v\n%s", args, code, r, out)
+		}
+	}
+	vmtest.StopFailing(t, "machine ls")
+	var r map[string]map[string]any
+	if code, out := call(t, &r, "down", "--scope", "sb-0123456789ab", "--json"); code != 1 || r["error"]["cause"] != "NO_SUCH_SCOPE" {
+		t.Errorf("unknown scope: %d %v\n%s", code, r, out)
+	}
+}
+
+// A word after a command that takes none, or a flag it does not read, is a usage error that names
+// the command to type instead, never `boxer rm`, which deletes.
+func TestStrayArgumentsNameTheRightCommand(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"status", "swift-crab"}, "boxer: fix: boxer status --scope swift-crab"},
+		{[]string{"down", "swift-crab"}, "boxer: fix: boxer down --scope swift-crab"},
+		{[]string{"restart", "swift-crab"}, "boxer: fix: boxer restart -h"},
+		{[]string{"restart", "--scope", "x"}, "boxer: fix: boxer restart -h"},
+	} {
+		code, out := call(t, nil, tc.args...)
+		if code != 2 || !strings.Contains(out, tc.want) || strings.Contains(out, "boxer rm") {
+			t.Errorf("%v: %d %s", tc.args, code, out)
+		}
+	}
+}
+
+// `run -c` with nothing to run shows run's flags, not every scope command's, and a refusal from
+// outside any repository names no empty scope.
+func TestUsageAndScopelessRefusalsSayOnlyWhatApplies(t *testing.T) {
+	code, out := call(t, nil, "run", "-c")
+	if code != 2 || !strings.Contains(out, "-tty") || strings.Contains(out, "-recreate") {
+		t.Fatalf("run -c: %d %s", code, out)
+	}
+	t.Chdir(t.TempDir())
+	code, out = call(t, nil, "status")
+	if code != 1 || !strings.Contains(out, "NO_REPOSITORY") || strings.Contains(out, "scope:") || strings.Contains(out, "worktree:  none") {
+		t.Fatalf("outside a repository: %d %s", code, out)
 	}
 }
 

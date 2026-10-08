@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -273,6 +274,16 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 	failOnTests := fs.Bool("fail-on-test-failures", false, "exit 1 when the command passed but a test in the JUnit report did not (run)")
 	asJSON := fs.Bool("json", false, "print JSON (down, status, doctor)")
 	fs.SetOutput(stderr)
+	// Every scope-bound command shares this flag set, so the default usage listed every flag of
+	// every one of them after a `run -c` with nothing to run. Only this command's are shown.
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "usage of boxer %s:\n", cmd)
+		for _, name := range append(slices.Clone(scopedFlags[cmd]), "harness", "session", "agent") {
+			if f := fs.Lookup(name); f != nil {
+				fmt.Fprintf(stderr, "  -%s\t%s\n", f.Name, f.Usage)
+			}
+		}
+	}
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -290,38 +301,42 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 		}
 	})
 	if len(stray) > 0 {
-		fmt.Fprintf(stderr, "boxer %s does not take %s\n", cmd, strings.Join(stray, ", "))
+		fmt.Fprintf(stderr, "boxer: boxer %s does not take %s\nboxer: fix: boxer %s -h\n", cmd, strings.Join(stray, ", "), cmd)
 		return 2
 	}
 	// Only run takes words after its flags. `boxer down swift-crab` deleted this worktree's
 	// sandbox, not swift-crab, and exited 0.
 	if cmd != "run" && fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "boxer %s takes no arguments (got %q); another sandbox is named with --scope, or with `boxer rm NAME`\n", cmd, fs.Arg(0))
+		fix := "boxer " + cmd + " -h"
+		if slices.Contains(scopedFlags[cmd], "scope") {
+			fix = "boxer " + cmd + " --scope " + fs.Arg(0)
+		}
+		fmt.Fprintf(stderr, "boxer: boxer %s takes no arguments (got %q); it acts on this worktree's sandbox\nboxer: fix: %s\n", cmd, fs.Arg(0), fix)
 		return 2
 	}
 	// A sandbox can be taken down by name, from anywhere: a dashboard built on `ls --json` has
 	// machine names, not worktrees, and the worktree may be gone.
 	if cmd == "down" && *scopeName != "" {
 		hostVM := vm.Host(hostBackend())
+		refuse := func(err error) int {
+			err = backendRefusal(hostVM, err)
+			emit(stdout, errorRow(err), *asJSON)
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 		resolved, err := box.ResolveName(hostVM, *scopeName)
 		if err != nil {
-			emit(stdout, errorRow(err), *asJSON)
-			fmt.Fprintln(stderr, err)
-			return 1
+			return refuse(err)
 		}
 		*scopeName = resolved
-		if owned, err := vm.OwnsName(hostVM, *scopeName); err != nil || !owned {
-			if err == nil {
-				err = vm.NotOwned(hostVM, *scopeName)
-			}
-			emit(stdout, errorRow(err), *asJSON)
-			fmt.Fprintln(stderr, err)
-			return 1
+		if owned, err := vm.OwnsName(hostVM, *scopeName); err != nil {
+			return refuse(err)
+		} else if !owned {
+			return refuse(&box.Error{Reason: fmt.Sprintf("%s has no sandbox boxer made called %q", hostVM.Name(), *scopeName),
+				Cause: "NO_SUCH_SCOPE", Fix: "boxer ls"})
 		}
 		if err := hostVM.Delete(*scopeName); err != nil {
-			emit(stdout, errorRow(err), *asJSON)
-			fmt.Fprintln(stderr, err)
-			return 1
+			return refuse(err)
 		}
 		// The same as every other way a sandbox is deleted: its run record, stamps, lock,
 		// branchable mark and routes go with it.
@@ -422,8 +437,13 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 		if *all {
 			return downAll(e.VM, *asJSON, stdout, stderr)
 		}
-		_, existed, _ := e.Exists()
-		if err := e.Down(); err != nil {
+		_, existed, err := e.Exists()
+		if err == nil {
+			err = e.Down()
+		}
+		if err != nil {
+			err = e.BackendError(err)
+			emit(stdout, errorRow(err), *asJSON)
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -515,6 +535,17 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 		return withTestResults(e, chosen, *junitPaths, *failOnTests, started, code, stderr)
 	}
 	return 2
+}
+
+// backendRefusal presents an error from a backend acting outside any one worktree as a refusal: a
+// boxer refusal stays as it is, and anything else is the backend not answering.
+func backendRefusal(b vm.Backend, err error) error {
+	var be *box.Error
+	if errors.As(err, &be) {
+		return err
+	}
+	return &box.Error{Reason: b.Name() + " is not answering: " + err.Error(), Cause: "BACKEND_UNAVAILABLE",
+		Fix: box.StartBackend(b.Name(), runtime.GOOS)}
 }
 
 // failCode is the exit status of a command that failed with err: 1, or 128 plus the signal when
@@ -1097,6 +1128,8 @@ func logsCmd(args []string, stdout, stderr io.Writer) int {
 func downAll(client vm.Backend, asJSON bool, stdout, stderr io.Writer) int {
 	ms, err := vm.Owned(client)
 	if err != nil {
+		err = backendRefusal(client, err)
+		emit(stdout, errorRow(err), asJSON)
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
@@ -1563,12 +1596,15 @@ func task(e *box.Env, name string) (config.Task, error) {
 	if t, ok := e.Cfg.Tasks[name]; ok {
 		return t, nil
 	}
+	// One command to type: the names joined with "|" read as a shell pipeline.
 	known := "none declared; add a [tasks] table to boxer.toml"
+	reason := fmt.Sprintf("no task named %q in boxer.toml", name)
 	if names := e.Cfg.TaskNames(); len(names) > 0 {
-		known = "boxer run --task " + strings.Join(names, " | ")
+		known = "boxer tasks"
+		reason += "; it declares " + strings.Join(names, ", ")
 	}
 	return config.Task{}, &box.Error{
-		Reason: fmt.Sprintf("no task named %q in boxer.toml", name),
+		Reason: reason,
 		Cause:  "NO_SUCH_TASK", Scope: e.Scope, Fix: known,
 	}
 }
