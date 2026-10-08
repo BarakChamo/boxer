@@ -252,7 +252,7 @@ func asExitError(err error, target **exec.ExitError) bool { return errors.As(err
 // killedCLI is the error for a runtime CLI that a signal ended: exit status -1, which is not the
 // command's status, and was recorded as one, as if the command had exited 255.
 func killedCLI(bin string, ee *exec.ExitError) error {
-	return fmt.Errorf("%s was ended by a signal (%v) before it reported the command's exit status", filepath.Base(bin), ee.ProcessState)
+	return fmt.Errorf("%s was %w (%v) before it reported the command's exit status", filepath.Base(bin), ErrSignalled, ee.ProcessState)
 }
 
 // Default returns the backend named by config. An unknown name is an error rather than a silent

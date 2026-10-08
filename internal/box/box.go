@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -2068,11 +2069,30 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	} else {
 		stderr = io.MultiWriter(o.Stderr, se)
 	}
+	// Interrupting boxer ends the runtime CLI, and no runtime's exec ends the guest command with it:
+	// it kept running in the sandbox with nothing left to stop it. Every process the command starts
+	// inherits this marker, which is how they are found and signalled afterwards.
+	runID := fmt.Sprintf("%d-%d", os.Getpid(), start.UnixNano())
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
 	code, err := e.VM.Exec(vm.ExecOpts{
-		Name: e.Scope.Key, Workdir: e.GuestWorkdir(), Env: e.GuestEnv(), SecretEnv: e.HostSecrets(),
+		Name: e.Scope.Key, Workdir: e.GuestWorkdir(), Env: append(e.GuestEnv(), runMarker+"="+runID), SecretEnv: e.HostSecrets(),
 		Timeout: o.Timeout, TTY: o.TTY, User: e.Cfg.User,
 		Stdin: o.Stdin, Stdout: stdout, Stderr: stderr,
 	}, argv...)
+	if sig := caught(sigs, errors.Is(err, vm.ErrSignalled)); sig != 0 {
+		<-git
+		if serr := e.stopRun(runID, sig); serr != nil {
+			fmt.Fprintf(o.Stderr, "boxer: interrupted, but the command may still be running in the sandbox: %v\n", serr)
+		} else {
+			fmt.Fprintf(o.Stderr, "boxer: interrupted; stopped the command in the sandbox\n")
+		}
+		return 128 + int(sig), nil
+	}
+	if err != nil {
+		err = e.execError(err)
+	}
 	outcome := obs.OK
 	if err != nil || code != 0 {
 		outcome = obs.Failed
@@ -2094,6 +2114,63 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 		<-git
 	}
 	return code, err
+}
+
+// runMarker is set in the environment of every command `Run` starts, to that run's id.
+const runMarker = "BOXER_RUN"
+
+// caught is the signal that interrupted a run, or 0. The CLI the same signal ended can be reaped
+// before the signal reaches the channel, so an exec a signal ended waits a moment for it.
+func caught(sigs chan os.Signal, failed bool) syscall.Signal {
+	var s os.Signal
+	select {
+	case s = <-sigs:
+	default:
+		if failed {
+			select {
+			case s = <-sigs:
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}
+	if sig, ok := s.(syscall.Signal); ok {
+		return sig
+	}
+	return 0
+}
+
+// stopRun sends sig to every guest process that carries run id's marker, which is the command
+// and everything it started, and kills what is still there three seconds later. The processes
+// are found through /proc rather than a process group: without a terminal there is no group to
+// signal, and a marker in the environment follows a child that detached itself.
+func (e *Env) stopRun(id string, sig syscall.Signal) error {
+	name := "TERM"
+	if sig == syscall.SIGINT {
+		name = "INT"
+	}
+	script := `pids() { for d in /proc/[0-9]*; do tr '\0' '\n' < $d/environ 2>/dev/null | grep -qxF "$1" && echo ${d#/proc/}; done; }
+p=$(pids "$1"); [ -n "$p" ] && kill -$2 $p 2>/dev/null
+n=0; while [ $n -lt 3 ] && [ -n "$(pids "$1")" ]; do sleep 1; n=$((n+1)); done
+p=$(pids "$1"); [ -n "$p" ] && kill -KILL $p 2>/dev/null; exit 0`
+	out, code, err := e.rootOutput("sh", "-c", script, "boxer-stop", runMarker+"="+id, name)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("exit %d: %s", code, strings.TrimSpace(out))
+	}
+	return err
+}
+
+// execError presents a failed exec as a refusal with a cause. A sandbox stopped or deleted between
+// the check and the command (a `boxer down` in another terminal) is not a backend fault.
+func (e *Env) execError(err error) error {
+	var be *Error
+	if errors.As(err, &be) {
+		return err
+	}
+	if vm.IsNotRunning(err) || vm.IsNotFound(err) {
+		return e.fail(&Error{Reason: "the sandbox stopped or was removed before the command ran: " + errText(err), Cause: "NO_SANDBOX",
+			Scope: e.Scope, Fix: "boxer up, then run the command again"})
+	}
+	return e.backendError(err)
 }
 
 // recordRun writes the last-run record. The command line is stored verbatim whatever

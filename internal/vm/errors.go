@@ -23,6 +23,8 @@ var (
 	ErrNotRunning    = errors.New("machine not running")
 	ErrBusy          = errors.New("the backend's own store is busy")
 	ErrUnsupported   = errors.New("unsupported by this backend")
+	// ErrSignalled is a runtime CLI that a signal ended before it reported the command's status.
+	ErrSignalled = errors.New("ended by a signal")
 )
 
 // Error is a failed backend invocation. It carries the verb, the exit code and what the backend

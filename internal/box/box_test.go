@@ -1575,6 +1575,53 @@ func TestAChangedCreateTimeSettingIsNamed(t *testing.T) {
 	}
 }
 
+// A run ended by SIGTERM stops the command in the guest, which the runtime's own exec never did,
+// and exits as a shell would: 128 plus the signal, with a boxer line saying what happened.
+func TestAnInterruptedRunStopsTheGuestCommand(t *testing.T) {
+	_, log := vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	var out, errb bytes.Buffer
+	// The fake runs the command in place of smolvm, so its parent is this process: the TERM it
+	// sends is the one a person would.
+	code, err := e.Run([]string{"sh", "-c", "kill -TERM $PPID; exec sleep 5"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb})
+	if err != nil || code != 128+15 {
+		t.Fatalf("want 143 and no error, got %d %v\n%s", code, err, errb.String())
+	}
+	if !strings.Contains(errb.String(), "boxer: interrupted; stopped the command in the sandbox") {
+		t.Fatalf("stderr: %s", errb.String())
+	}
+	b, _ := os.ReadFile(log)
+	if !strings.Contains(string(b), "-e BOXER_RUN=") || !strings.Contains(string(b), "boxer-stop BOXER_RUN=") {
+		t.Fatalf("the command was not marked, or not stopped by its mark:\n%s", b)
+	}
+}
+
+// A sandbox stopped between the check and the command (a `boxer down` in another terminal) is a
+// refusal with a cause, not smolvm's raw "Use 'smolvm machine start'".
+func TestARunWhoseSandboxStoppedIsARefusal(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	vmtest.FailVerb(t, "machine exec", "machine '"+e.Scope.Key+"' is not running. Use 'smolvm machine start'")
+	_, err = e.Run([]string{"true"}, RunOpts{Stdin: strings.NewReader("")})
+	var be *Error
+	if !errors.As(err, &be) || be.Cause != "NO_SANDBOX" || !strings.HasPrefix(err.Error(), "boxer: ") {
+		t.Fatalf("want NO_SANDBOX, got %v", err)
+	}
+}
+
 // noAllowlist is the fake smolvm declaring what docker declares: no per-host egress allowlist.
 type noAllowlist struct{ vm.Client }
 

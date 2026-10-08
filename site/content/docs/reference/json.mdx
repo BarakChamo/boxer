@@ -321,7 +321,7 @@ failed [MCP tool call](/docs/reference/mcp#tools) and a `*boxer.Error` in
 | `NO_REPOSITORY` | Not inside a git repository |
 | `WORKTREE_REQUIRED` | `require_worktree = "require"` in the main checkout |
 | `SCOPE_UNRESOLVED` | `on_missing_id = "fail"` and the harness supplied no session or agent id |
-| `NO_SANDBOX` | No sandbox exists and `create_on` does not allow creating one here, or `pack save` has none to save |
+| `NO_SANDBOX` | No sandbox exists and `create_on` does not allow creating one here, `pack save` has none to save, or the sandbox was stopped or removed (a `boxer down` elsewhere) as `run` sent it a command |
 | `NO_SUCH_SCOPE` | `--scope` named a sandbox that does not exist |
 | `NO_SUCH_TASK` | `--task` named a task `boxer.toml` does not declare |
 | `NO_SUCH_PACK` | `pack use` named a pack that was never saved |
