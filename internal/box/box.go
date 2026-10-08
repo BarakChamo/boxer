@@ -1794,15 +1794,13 @@ func PollsForHostEdits(backend, goos string) bool {
 	return false
 }
 
-// DeniedHosts lists the distinct hosts the egress allowlist refused at or after since, newest
-// first, or nothing when the allowlist is not in play. Passing the zero time takes the whole
-// recorded history, which is what `doctor` wants; a failed command passes its own start, because
-// a message that says "during this command" has to mean it — the machine remembers denials from
-// every command before it.
+// DeniedHosts lists the distinct hosts the egress allowlist has refused in the sandbox's recorded
+// history, newest first, or nothing when the allowlist is not in play. That is what `doctor` asks:
+// what is wrong here. A failed command asks what it was refused, which is egressMark.
 //
 // It is a diagnostic: every failure to read it is swallowed, because a command that already
 // failed must not also fail to explain itself.
-func DeniedHosts(client vm.Backend, name string, cfg config.Config, since time.Time) []string {
+func DeniedHosts(client vm.Backend, name string, cfg config.Config) []string {
 	if cfg.Network.Mode != "allowlist" {
 		return nil
 	}
@@ -1810,25 +1808,74 @@ func DeniedHosts(client vm.Backend, name string, cfg config.Config, since time.T
 	if !ok {
 		return nil // this backend does not record denials; the caller falls back to a plain failure
 	}
-	evs, err := reporter.Egress(name, 50)
+	evs, err := reporter.Egress(name, egressLimit)
 	if err != nil {
 		return nil
 	}
+	return deniedHosts(evs)
+}
+
+// egressMark reads the sandbox's egress denials as a command starts, so that the denials it
+// caused can be told from those of every command before it. It returns the function the command
+// calls when it ends: with failed set, the distinct hosts refused since the mark, newest first;
+// without, nothing, once the read has finished.
+//
+// The timestamps cannot do this. smolvm stamps an event when `machine egress-events` first reads
+// it out, not when the connection was refused, so a refusal from two commands ago, never read
+// since, carried this command's time and was blamed on it. What can be compared is the list
+// itself: denials only accumulate, so the ones after what the mark saw are this command's.
+//
+// The read runs alongside the command rather than before it, so a warm run pays nothing for it
+// (each read is a smolvm start-up, about 40ms).
+// ponytail: a command that is refused within the read's first milliseconds can land in the mark
+// and go unnamed; reading before the command starts would close that, for 40ms on every run.
+func (e *Env) egressMark() func(failed bool) []string {
+	reporter, ok := e.VM.(vm.EgressReporter)
+	if e.Cfg.Network.Mode != "allowlist" || !ok {
+		return func(bool) []string { return nil }
+	}
+	before := make(chan []vm.EgressEvent, 1)
+	go func() {
+		evs, _ := reporter.Egress(e.Scope.Key, egressLimit)
+		before <- evs
+	}()
+	return func(failed bool) []string {
+		seen := <-before
+		if !failed {
+			return nil
+		}
+		after, err := reporter.Egress(e.Scope.Key, egressLimit)
+		if err != nil {
+			return nil
+		}
+		return deniedHosts(newEgress(seen, after))
+	}
+}
+
+// egressLimit is how many of the most recent denials boxer asks smolvm for.
+const egressLimit = 50
+
+// newEgress is what after holds beyond before. A list of the most recent denials can have lost
+// its oldest entries as new ones arrived, so the overlap is found as the longest end of before
+// that after starts with. Timestamps are left out of the comparison: they are smolvm's reading
+// time, not part of what happened.
+func newEgress(before, after []vm.EgressEvent) []vm.EgressEvent {
+	same := func(a, b vm.EgressEvent) bool { return a.Operation == b.Operation && a.Dest == b.Dest }
+	for k := min(len(before), len(after)); k > 0; k-- {
+		if slices.EqualFunc(before[len(before)-k:], after[:k], same) {
+			return after[k:]
+		}
+	}
+	return after
+}
+
+// deniedHosts is the distinct hosts in evs, newest first.
+func deniedHosts(evs []vm.EgressEvent) []string {
 	var out []string
 	for i := len(evs) - 1; i >= 0; i-- {
-		host := evs[i].Host()
-		if host == "" || slices.Contains(out, host) {
-			continue
+		if host := evs[i].Host(); host != "" && !slices.Contains(out, host) {
+			out = append(out, host)
 		}
-		// smolvm stamps whole seconds, so an event in the same second as the start counts: the
-		// alternative is losing the denial from a command that failed immediately.
-		if !since.IsZero() {
-			at, perr := time.Parse(time.RFC3339, evs[i].Timestamp)
-			if perr != nil || at.Before(since.Truncate(time.Second)) {
-				continue
-			}
-		}
-		out = append(out, host)
 	}
 	return out
 }
@@ -2112,10 +2159,11 @@ func (e *Env) setup() error {
 	}
 	for _, cmd := range e.Cfg.Setup {
 		fmt.Fprintf(e.Stderr, "boxer: setup: %s\n", cmd)
-		stepStart := time.Now()
+		denied := e.egressMark()
 		code, sig, serr, err := e.guestExec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), Env: e.GuestEnv(),
 			SecretEnv: e.HostSecrets(), User: e.Cfg.User,
 			Stdin: strings.NewReader(""), Stdout: e.Stderr, Stderr: e.Stderr}, guestShell(cmd))
+		hosts := denied(sig == 0 && (err != nil || code != 0))
 		if sig != 0 {
 			// Not a failure: nothing records it, so the next command runs setup again.
 			return e.interrupted("setup", sig, serr)
@@ -2123,7 +2171,7 @@ func (e *Env) setup() error {
 		if err != nil || code != 0 {
 			// The VM stays: the guest is fine and the next attempt should not pay for a new one.
 			// An image-setup failure is the opposite — a half-built guest is worth throwing away.
-			return e.fail(e.setupError("setup", "`setup`", code, cmd, stepStart))
+			return e.fail(e.setupError("setup", "`setup`", code, cmd, hosts))
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
@@ -2332,14 +2380,14 @@ func allowFix(denied []string) string {
 // "exit 137" learns nothing; a person reading "the guest ran out of memory" knows to raise
 // `memory` or run fewer sandboxes at once, which is the actual fix. `npm install` in several
 // sandboxes at the same time is the way most people will meet it.
-func (e *Env) setupError(what, key string, code int, cmd string, since time.Time) *Error {
+func (e *Env) setupError(what, key string, code int, cmd string, denied []string) *Error {
 	reason := fmt.Sprintf("%s step failed (exit %d): %s", what, code, cmd)
 	fix := "fix the " + key + " list in boxer.toml, then: boxer up"
 	// An install that failed under the allowlist almost always failed because of it, and the
 	// command cannot say so — npm reports ENOTFOUND for a host it was never allowed to resolve.
 	// `boxer run` already names the refused host; setup did not, and sent people to rewrite a
 	// setup list that was fine. Checked before the out-of-memory case, which it is not.
-	if denied := DeniedHosts(e.VM, e.Scope.Key, e.Cfg, since); len(denied) > 0 && code != 137 {
+	if len(denied) > 0 && code != 137 {
 		return &Error{Reason: fmt.Sprintf("%s step failed (exit %d) because the egress allowlist refused %s: %s", what, code, strings.Join(denied, ", "), cmd),
 			Cause: "SETUP_FAILED", Scope: e.Scope,
 			Fix: allowFix(denied)}
@@ -2413,7 +2461,7 @@ func (e *Env) imageSetup() (ran bool, err error) {
 	}
 	for _, cmd := range e.Cfg.ImageSetup {
 		fmt.Fprintf(e.Stderr, "boxer: image setup: %s\n", cmd)
-		stepStart := time.Now()
+		denied := e.egressMark()
 		// Setup sees the same environment as every later command: a build that needs a registry
 		// token or a proxy setting needs it while installing, not only when running.
 		// As root, whatever the image's USER: image_setup installs system packages, and an image that
@@ -2421,13 +2469,14 @@ func (e *Env) imageSetup() (ran bool, err error) {
 		code, sig, serr, err := e.guestExec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: "0", Env: e.GuestEnv(),
 			SecretEnv: e.HostSecrets(),
 			Stdin:     strings.NewReader(""), Stdout: e.Stderr, Stderr: e.Stderr}, guestShell(cmd))
+		hosts := denied(sig == 0 && (err != nil || code != 0))
 		if sig != 0 {
 			// The guest keeps no marker, so the next command runs image_setup again.
 			return false, e.interrupted("image_setup", sig, serr)
 		}
 		if err != nil || code != 0 {
 			_ = e.deleteVM()
-			return false, e.fail(e.setupError("image setup", "`image_setup`", code, cmd, stepStart))
+			return false, e.fail(e.setupError("image setup", "`image_setup`", code, cmd, hosts))
 		}
 	}
 	_, code, err = e.rootOutput("sh", "-c", "mkdir -p /var/lib/boxer && touch "+imageSetupMarker)
@@ -2561,6 +2610,7 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	}
 	defer ho.release()
 	defer he.release()
+	denied := e.egressMark()
 	code, sig, serr, err := e.guestExec(vm.ExecOpts{
 		Name: e.Scope.Key, Workdir: e.GuestWorkdir(), Env: e.GuestEnv(), SecretEnv: e.HostSecrets(),
 		Timeout: o.Timeout, TTY: o.TTY, User: e.Cfg.User,
@@ -2568,6 +2618,7 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	}, argv)
 	if sig != 0 {
 		<-git
+		denied(false)
 		if serr != nil {
 			fmt.Fprintf(o.Stderr, "boxer: interrupted, but the command may still be running in the sandbox: %v\n", serr)
 		} else {
@@ -2594,15 +2645,12 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	ho.release()
 	he.release()
 	outcome := obs.OK
-	if err != nil || code != 0 {
+	if hosts := denied(err != nil || code != 0); err != nil || code != 0 {
 		outcome = obs.Failed
 		// A command that failed under an allowlist usually failed because of the allowlist, and
-		// the guest cannot say so: it saw a DNS or connect error with no policy in it.
-		// smolvm stamps denials in whole seconds, so one from a command that ended in the second
-		// this one started can be named here too. Leaving that second out was tried and hid this
-		// command's own denial, which is usually in its first second: a stray extra host is the
-		// cheaper mistake.
-		if denied := DeniedHosts(e.VM, e.Scope.Key, e.Cfg, start); len(denied) > 0 {
+		// the guest cannot say so: it saw a DNS or connect error with no policy in it. Only what
+		// was refused during this command is named; see egressMark.
+		if denied := hosts; len(denied) > 0 {
 			fmt.Fprintf(o.Stderr, "boxer: the egress allowlist refused %s during this command\n", strings.Join(denied, ", "))
 			fmt.Fprintf(o.Stderr, "boxer: fix: %s\n", allowFix(denied))
 		}

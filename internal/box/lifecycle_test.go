@@ -140,9 +140,9 @@ func TestAChangedStartListNamesRestart(t *testing.T) {
 // The egress fix on a failed run includes the recreate the allowlist needs, as setup's does.
 func TestTheRunEgressFixNamesTheRecreate(t *testing.T) {
 	e, _ := lifecycleEnv(t, "")
-	vmtest.SetEgress(t, `[{"timestamp":"2099-01-01T00:00:00Z","operation":"resolve","dest":"registry.npmjs.org"}]`)
+	refused := `sleep 0.5; echo '[{"timestamp":"2099-01-01T00:00:00Z","operation":"resolve","dest":"registry.npmjs.org"}]' > "$FAKE_STATE.egress"; exit 1`
 	var errb bytes.Buffer
-	if _, err := e.Run([]string{"false"}, RunOpts{Stdin: strings.NewReader(""), Stderr: &errb}); err != nil {
+	if _, err := e.Run([]string{"sh", "-c", refused}, RunOpts{Stdin: strings.NewReader(""), Stderr: &errb}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(errb.String(), `fix: add "registry.npmjs.org" to network.allow_hosts in boxer.toml, then: boxer up --recreate`) {

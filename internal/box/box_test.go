@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -1092,14 +1093,14 @@ func TestTheSameWorktreePreparesItselfOnce(t *testing.T) {
 // sandboxes, so the error says that.
 func TestSetupOutOfMemoryExplainsItself(t *testing.T) {
 	e := &Env{Cfg: config.Config{Memory: "4G"}}
-	oom := e.setupError("setup", "`setup`", 137, "npm install", time.Now())
+	oom := e.setupError("setup", "`setup`", 137, "npm install", nil)
 	if !strings.Contains(oom.Reason, "out of memory") {
 		t.Fatalf("reason: %q", oom.Reason)
 	}
 	if !strings.Contains(oom.Fix, "memory") || !strings.Contains(oom.Fix, "4G") {
 		t.Fatalf("the fix must name the current allocation: %q", oom.Fix)
 	}
-	other := e.setupError("setup", "`setup`", 1, "npm install", time.Now())
+	other := e.setupError("setup", "`setup`", 1, "npm install", nil)
 	if strings.Contains(other.Reason, "out of memory") {
 		t.Fatalf("an ordinary failure is not an OOM: %q", other.Reason)
 	}
@@ -1199,7 +1200,9 @@ func TestForwardedSecretsNeverReachTheArgv(t *testing.T) {
 
 // A command that fails under an allowlist usually failed because of the allowlist, and the guest
 // cannot say so: it saw a connect error with no policy in it. The machine remembers denials from
-// every earlier command too, so the message has to mean "during this command".
+// every earlier command too, and smolvm stamps each one when it is first read out rather than when
+// it happened, so an old refusal read for the first time carries this command's time. The message
+// has to mean "during this command" all the same.
 func TestFailedRunNamesTheDeniedHost(t *testing.T) {
 	vmtest.Install(t)
 	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
@@ -1209,47 +1212,79 @@ func TestFailedRunNamesTheDeniedHost(t *testing.T) {
 	}
 	var errOut bytes.Buffer
 	e.Stderr = &errOut
-	// Provision first: the window boxer asks about starts when the *command* starts, so an event
-	// stamped before a slow first create would be correctly excluded and prove nothing.
 	if _, err := e.Ensure(true, false); err != nil {
 		t.Fatal(err)
 	}
-	stamp := func(at time.Time, dest string) string {
-		return `[{"timestamp":"` + at.UTC().Format(time.RFC3339) + `","operation":"resolve","dest":"` + dest + `"}]`
+	// Every event carries the same stamp, now, as smolvm gives events it has not been asked for.
+	events := func(dests ...string) string {
+		var evs []string
+		for _, d := range dests {
+			evs = append(evs, `{"timestamp":"`+time.Now().UTC().Format(time.RFC3339)+`","operation":"resolve","dest":"`+d+`"}`)
+		}
+		return "[" + strings.Join(evs, ",") + "]"
 	}
-	// Stamped ahead: the denial happens during the command. Stamped with time.Now(), it could land
-	// in the second before the command started whenever a second boundary fell between here and
-	// Run, and be correctly excluded, which failed this test on a slow CI runner; an hour, not a
-	// second, because a loaded host under -race can take longer than that to get there.
-	vmtest.SetEgress(t, stamp(time.Now().Add(time.Hour), "registry.npmjs.org"))
+	// The command is refused on its way out: the fake runs it on the host, so it can add to the
+	// machine's record exactly as a real refusal would, after the command started. The pause is
+	// the guest's own start-up, which the mark is read during.
+	refusedBy := func(dests ...string) []string {
+		return []string{"sh", "-c", "sleep 0.5; printf '%s' '" + events(dests...) + "' > \"$FAKE_STATE.egress\"; exit 1"}
+	}
+	vmtest.SetEgress(t, events("ancient.example.com"))
 	var out bytes.Buffer
-	if code, _ := e.Run([]string{"false"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 1 {
+	if code, _ := e.Run(refusedBy("ancient.example.com", "registry.npmjs.org"), RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 1 {
 		t.Fatalf("exit: %d", code)
 	}
 	if !strings.Contains(errOut.String(), "registry.npmjs.org") || !strings.Contains(errOut.String(), "network.allow_hosts") {
 		t.Fatalf("the denied host and its fix must be named:\n%s", errOut.String())
 	}
-	// A denial from an hour ago belongs to some earlier command, not this one.
+	if strings.Contains(errOut.String(), "ancient.example.com") {
+		t.Fatalf("an earlier command's denial, stamped now, must not be blamed on this command:\n%s", errOut.String())
+	}
+	// A failure with nothing new refused names nothing, however recent the record's stamps.
 	errOut.Reset()
-	vmtest.SetEgress(t, stamp(time.Now().Add(-time.Hour), "ancient.example.com"))
 	if code, _ := e.Run([]string{"false"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 1 {
 		t.Fatal("expected failure")
 	}
-	if strings.Contains(errOut.String(), "ancient.example.com") {
-		t.Fatalf("an older denial must not be blamed on this command:\n%s", errOut.String())
+	if strings.Contains(errOut.String(), "allowlist refused") {
+		t.Fatalf("no denial happened during this command:\n%s", errOut.String())
 	}
 	// doctor asks what is wrong here, not what went wrong in one command, so it takes the lot.
-	if hosts := DeniedHosts(e.VM, e.Scope.Key, e.Cfg, time.Time{}); len(hosts) != 1 || hosts[0] != "ancient.example.com" {
-		t.Fatalf("the whole history: %v", hosts)
+	if hosts := DeniedHosts(e.VM, e.Scope.Key, e.Cfg); len(hosts) != 2 || hosts[0] != "registry.npmjs.org" || hosts[1] != "ancient.example.com" {
+		t.Fatalf("the whole history, newest first: %v", hosts)
 	}
 	// A run that succeeded says nothing: a denied side-channel on a passing command is noise.
 	errOut.Reset()
-	vmtest.SetEgress(t, stamp(time.Now(), "registry.npmjs.org"))
-	if code, _ := e.Run([]string{"true"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 0 {
+	if code, _ := e.Run([]string{"sh", "-c", "printf '%s' '" + events("a.example.com", "b.example.com", "c.example.com") + "' > \"$FAKE_STATE.egress\""},
+		RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 0 {
 		t.Fatal("expected success")
 	}
-	if strings.Contains(errOut.String(), "registry.npmjs.org") {
+	if strings.Contains(errOut.String(), "example.com") {
 		t.Fatalf("a passing command must stay quiet:\n%s", errOut.String())
+	}
+}
+
+// smolvm returns the most recent denials, so a long record can have lost its oldest entries
+// between the mark and the end of the command. What is new is what follows the overlap.
+func TestNewEgressFindsTheOverlap(t *testing.T) {
+	ev := func(dests ...string) []vm.EgressEvent {
+		var out []vm.EgressEvent
+		for _, d := range dests {
+			out = append(out, vm.EgressEvent{Operation: "connect", Dest: d})
+		}
+		return out
+	}
+	for _, c := range []struct {
+		before, after, want []vm.EgressEvent
+	}{
+		{nil, ev("a"), ev("a")},
+		{ev("a", "b"), ev("a", "b"), nil},
+		{ev("a", "b"), ev("a", "b", "b"), ev("b")},
+		{ev("a", "b", "c"), ev("b", "c", "d"), ev("d")}, // the oldest dropped off the front
+		{ev("a"), ev("x", "y"), ev("x", "y")},           // nothing in common: all of it is new
+	} {
+		if got := newEgress(c.before, c.after); (len(got) != 0 || len(c.want) != 0) && !slices.Equal(got, c.want) {
+			t.Errorf("newEgress(%v, %v) = %v, want %v", c.before, c.after, got, c.want)
+		}
 	}
 }
 
@@ -1315,11 +1350,14 @@ func TestAStoreLockNeitherFailsTheCreateNorCondemnsThePack(t *testing.T) {
 // rewrite a setup list that was fine; it now names the refused host and the line that fixes it.
 func TestSetupFailureNamesTheRefusedHost(t *testing.T) {
 	vmtest.Install(t)
-	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"setup = [\"false\"]\n")
-	// An hour ahead, not a second: DeniedHosts keeps entries stamped at or after the setup step
-	// started, and under -race on a loaded host that start came more than a second after this.
-	stamp := `[{"timestamp":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","operation":"resolve","dest":"registry.npmjs.org"}]`
-	vmtest.SetEgress(t, stamp)
+	// The step is refused as it runs, after an earlier refusal that is not its own; both carry the
+	// same stamp, as smolvm gives every event it has not read out before.
+	ev := func(dest string) string {
+		return `{"timestamp":"` + time.Now().UTC().Format(time.RFC3339) + `","operation":"resolve","dest":"` + dest + `"}`
+	}
+	step := "sleep 0.5; printf '%s' '[" + ev("ancient.example.com") + "," + ev("registry.npmjs.org") + "]' > \"$FAKE_STATE.egress\"; false"
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"setup = ["+strconv.Quote(step)+"]\n")
+	vmtest.SetEgress(t, "["+ev("ancient.example.com")+"]")
 	e, err := Resolve(dir, "", scope.Identity{})
 	if err != nil {
 		t.Fatal(err)
@@ -1330,7 +1368,7 @@ func TestSetupFailureNamesTheRefusedHost(t *testing.T) {
 	if !errors.As(err, &be) || be.Cause != "SETUP_FAILED" {
 		t.Fatalf("want SETUP_FAILED, got %v", err)
 	}
-	if !strings.Contains(be.Reason, "allowlist refused registry.npmjs.org") || !strings.Contains(be.Fix, `add "registry.npmjs.org" to network.allow_hosts`) {
+	if !strings.Contains(be.Reason, "allowlist refused registry.npmjs.org:") || !strings.Contains(be.Fix, `add "registry.npmjs.org" to network.allow_hosts`) {
 		t.Fatalf("reason %q fix %q", be.Reason, be.Fix)
 	}
 }

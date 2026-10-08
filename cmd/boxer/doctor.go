@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/BarakChamo/boxer/internal/box"
 	"github.com/BarakChamo/boxer/internal/config"
@@ -234,7 +233,7 @@ func collectDoctor(e *box.Env, resolveErr error) *doctorReport {
 		// cannot explain. Reading it must never fail doctor: a diagnostic that dies takes the
 		// whole report with it.
 		// No since: doctor is asked what is wrong here, not what went wrong in one command.
-		r.Denied = box.DeniedHosts(client, e.Scope.Key, e.Cfg, time.Time{})
+		r.Denied = box.DeniedHosts(client, e.Scope.Key, e.Cfg)
 	}
 	if e.Cfg.Enforcement == "shim" || e.Cfg.Enforcement == "both" {
 		sh := &doctorShims{OnPath: []string{}, Missing: []string{}}

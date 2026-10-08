@@ -664,8 +664,9 @@ These are refused when `boxer.toml` loads, with an error that names the entry:
   reachable on every port.
 - **A block with host bits set**, such as `10.0.0.1/8`. The error suggests `10.0.0.0/8`.
 
-A failed command names the hosts and addresses the allowlist refused, and `boxer doctor` lists them
-under `denied_hosts`. Under `network.mode = "on"` the list does nothing, because the guest can reach
+A failed command names the hosts and addresses the allowlist refused while it ran, and not those
+an earlier command was refused. `boxer doctor` lists every refusal smolvm has recorded under
+`denied_hosts`. Under `network.mode = "on"` the list does nothing, because the guest can reach
 every host; `boxer doctor` warns when both are set.
 
 ```toml
