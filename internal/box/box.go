@@ -567,7 +567,10 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 			return created, err
 		}
 	}
-	if err := e.matchUserUID(); err != nil {
+	// A user that image_setup creates (devcontainer's onCreateCommand adding remoteUser) is not
+	// there yet, and is matched once image_setup has run.
+	userLater, err := e.matchUserUID(false)
+	if err != nil {
 		return created, err
 	}
 	// URLs are registered alongside setup rather than after it: they depend only on the host
@@ -588,6 +591,11 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	ranImageSetup, err := e.imageSetup()
 	if err != nil {
 		return created, err
+	}
+	if userLater {
+		if _, err := e.matchUserUID(true); err != nil {
+			return created, err
+		}
 	}
 	if ranImageSetup {
 		e.PackEnv()
@@ -1924,13 +1932,16 @@ func (e *Env) awaitMount(tries int) error {
 // and write nothing to it: the mount is 501:755 and node is 1000, so setup's `npm install` failed
 // on the first file. devcontainer calls this updateRemoteUserUID and defaults it on, for exactly
 // this reason. It runs as root, once per VM — the marker lives in the guest and travels in a pack.
-func (e *Env) matchUserUID() error {
+//
+// A user the image does not have yet is left for later when image_setup may create it, which
+// is what later reports; afterSetup is set once image_setup has run, and then it must exist.
+func (e *Env) matchUserUID(afterSetup bool) (later bool, err error) {
 	u := e.Cfg.User
 	if u == "" || u == "root" || u == "0" || strings.ContainsAny(u, ":") {
-		return nil
+		return false, nil
 	}
 	if _, err := strconv.Atoi(u); err == nil {
-		return nil // a numeric user is already a uid; it is the caller's to choose
+		return false, nil // a numeric user is already a uid; it is the caller's to choose
 	}
 	// Asked of the mount, not of the backend: whether the user can write it depends on how this
 	// runtime maps ownership on this host, which a capability flag guessed wrong. smolvm shows the
@@ -1938,16 +1949,34 @@ func (e *Env) matchUserUID() error {
 	// maps the host user to the container's root, so it looks root-owned inside.
 	marker := "/var/lib/boxer/uid-" + u
 	probe := fmt.Sprintf(`test -f %[2]s && exit 0
+id -u %[1]s >/dev/null 2>&1 || { echo nouser; exit 0; }
 su -s /bin/sh %[1]s -c 'p=.boxer-user-probe-$$; : > "$p" && rm -f "$p"' 2>/dev/null && exit 0
 stat -c '%%u %%g' . 2>/dev/null || echo unknown`, u, marker)
 	out, code, err := vm.Output(e.VM, e.Scope.Key, e.MountAt(), "sh", "-c", probe)
+	if err == nil && strings.TrimSpace(out) == "nouser" {
+		if !afterSetup && len(e.Cfg.ImageSetup) > 0 {
+			return true, nil
+		}
+		// Not the mapping message below: the mount's owner answered for a user that is not there,
+		// which blamed rootless podman on docker.
+		name := "user"
+		if strings.Contains(e.Cfg.Sources["user"], "devcontainer") {
+			name = "remoteUser"
+		}
+		where := "the image"
+		if afterSetup {
+			where = "the image, and image_setup did not create it"
+		}
+		return false, e.fail(&Error{Reason: fmt.Sprintf("%s %q does not exist in %s", name, u, where), Cause: "CONFIG_INVALID", Scope: e.Scope,
+			Fix: "create the user in the Dockerfile or in image_setup (devcontainer's onCreateCommand), or remove `" + name + "`"})
+	}
 	if err != nil {
-		return e.fail(&Error{Reason: "could not check whether " + u + " can write the worktree: " + err.Error(), Cause: "SETUP_FAILED", Scope: e.Scope,
+		return false, e.fail(&Error{Reason: "could not check whether " + u + " can write the worktree: " + err.Error(), Cause: "SETUP_FAILED", Scope: e.Scope,
 			Fix: "boxer up --recreate"})
 	}
 	owner, group, _ := strings.Cut(strings.TrimSpace(out), " ")
 	if code == 0 && owner == "" {
-		return nil // the user can already write it, or this sandbox was set up before
+		return false, nil // the user can already write it, or this sandbox was set up before
 	}
 	if owner == "0" && e.VM.Name() == "podman" && e.keepID == "" {
 		// Rootless podman maps the host user to the container's root. podman's own answer is
@@ -1962,23 +1991,29 @@ stat -c '%%u %%g' . 2>/dev/null || echo unknown`, u, marker)
 			e.keepID = f[0] + ":" + f[1]
 			fmt.Fprintf(e.Stderr, "boxer: recreating the sandbox so %s (uid %s) owns the worktree, as rootless podman needs\n", u, f[0])
 			if err := e.deleteVM(); err != nil {
-				return err
+				return false, err
 			}
 			if err := e.create(); err != nil {
-				return err
+				return false, err
 			}
 			vm.RecordOwned(e.VM, e.Scope.Key)
 			if err := e.VM.Start(e.Scope.Key); err != nil {
-				return e.fail(&Error{Reason: "sandbox failed to start: " + err.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer up --recreate"})
+				return false, e.fail(&Error{Reason: "sandbox failed to start: " + err.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer up --recreate"})
 			}
 			if err := e.awaitMount(25); err != nil {
-				return err
+				return false, err
 			}
-			return e.matchUserUID()
+			// A user image_setup created went with the old container; the new one needs it again.
+			if afterSetup {
+				if _, err := e.imageSetup(); err != nil {
+					return false, err
+				}
+			}
+			return e.matchUserUID(afterSetup)
 		}
 	}
 	if owner == "0" {
-		return e.fail(&Error{
+		return false, e.fail(&Error{
 			Reason: fmt.Sprintf("guest user %q cannot write the worktree: this runtime maps you to the container's root, so the "+
 				"worktree is root's inside it (rootless podman does this)", u),
 			Cause: "UNSUPPORTED", Scope: e.Scope,
@@ -1986,7 +2021,7 @@ stat -c '%%u %%g' . 2>/dev/null || echo unknown`, u, marker)
 	}
 	uid, cerr := strconv.Atoi(owner)
 	if cerr != nil {
-		return e.fail(&Error{Reason: fmt.Sprintf("guest user %q cannot write the worktree, and its owner could not be read: %q", u, owner),
+		return false, e.fail(&Error{Reason: fmt.Sprintf("guest user %q cannot write the worktree, and its owner could not be read: %q", u, owner),
 			Cause: "SETUP_FAILED", Scope: e.Scope, Fix: "check that `user` names a user the image has, or remove `user`"})
 	}
 	// The group too: on Linux smolvm's file server runs as the host user and cannot give a new
@@ -2007,10 +2042,10 @@ fi
 mkdir -p /var/lib/boxer && touch %[3]s`, u, uid, marker, gid, strings.ReplaceAll(u, ".", `\.`))
 	out, code, err = vm.Output(e.VM, e.Scope.Key, "", "sh", "-c", script)
 	if err != nil || code != 0 {
-		return e.fail(&Error{Reason: fmt.Sprintf("could not give guest user %q the worktree owner's uid %d: %s", u, uid, firstNonEmpty(errText(err), strings.TrimSpace(out))),
+		return false, e.fail(&Error{Reason: fmt.Sprintf("could not give guest user %q the worktree owner's uid %d: %s", u, uid, firstNonEmpty(errText(err), strings.TrimSpace(out))),
 			Cause: "SETUP_FAILED", Scope: e.Scope, Fix: "check that `user` names a user the image has, or set user = \"root\""})
 	}
-	return nil
+	return false, nil
 }
 
 // guestShell is the argv that runs a configured command line — setup, image_setup, start, ready —

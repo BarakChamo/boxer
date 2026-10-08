@@ -1,10 +1,15 @@
 package box
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BarakChamo/boxer/internal/scope"
+	"github.com/BarakChamo/boxer/internal/vmtest"
 )
 
 // The fix for a docker that is not answering names the runtime this Mac has: `open -a Docker` was
@@ -77,5 +82,35 @@ func TestHeldDelaysOnlyARuntimeStartFailure(t *testing.T) {
 	h.release()
 	if b.String() != "" {
 		t.Fatalf("dropped: %q", b.String())
+	}
+}
+
+// A user the image does not have was reported as the runtime mapping you to root, and blamed
+// rootless podman on docker; and it was looked for before image_setup, which is where
+// devcontainer's onCreateCommand creates remoteUser. It is looked for again after image_setup,
+// and a user still missing then is named as missing.
+func TestAUserImageSetupMayCreateIsMatchedAfterIt(t *testing.T) {
+	for _, tc := range []struct{ toml, want string }{
+		{"user = \"dev\"\n", "user \"dev\" does not exist in the image"},
+		{"user = \"dev\"\nimage_setup = [\"echo adding-dev\"]\n", "image_setup did not create it"},
+	} {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		t.Setenv("BOXER_PACKS", t.TempDir())
+		_, log := vmtest.Install(t)
+		t.Setenv("FAKE_USER_OWNER", "nouser")
+		dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"image = \"alpine\"\n"+tc.toml)
+		e, err := Resolve(dir, "", scope.Identity{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Stderr = io.Discard
+		_, err = e.Ensure(true, false)
+		var be *Error
+		if !errors.As(err, &be) || be.Cause != "CONFIG_INVALID" || !strings.Contains(be.Reason, tc.want) || strings.Contains(be.Reason, "podman") {
+			t.Fatalf("%q: %v", tc.toml, err)
+		}
+		if b, _ := os.ReadFile(log); strings.Contains(tc.toml, "image_setup") && !strings.Contains(string(b), "adding-dev") {
+			t.Fatalf("refused before image_setup could create the user:\n%s", b)
+		}
 	}
 }
