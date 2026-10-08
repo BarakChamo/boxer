@@ -2,12 +2,21 @@ package config
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+// keepHarnessRegistry puts the registered harness names back when the test ends. Registering one
+// turns name checking on for every later test in the binary, and with -count=2 TestLayering's
+// [harness.gemini-cli] was refused on the second pass.
+func keepHarnessRegistry(t *testing.T) {
+	names, aliases := slices.Clone(HarnessNames), maps.Clone(harnessAliases)
+	t.Cleanup(func() { HarnessNames, harnessAliases = names, aliases })
+}
 
 func load(t *testing.T, body string) (Config, error) {
 	t.Helper()
@@ -140,6 +149,7 @@ func TestHarnessTablesMergeAcrossLayers(t *testing.T) {
 
 // [harness.claude-code] configures `boxer shell claude` too, and a misspelt table is refused.
 func TestHarnessTablesByEitherName(t *testing.T) {
+	keepHarnessRegistry(t)
 	RegisterHarnessAlias("claude", "claude-code") // what package inside registers
 	c, err := load(t, "[harness.claude-code]\nmode = \"tool\"\n")
 	if err != nil {

@@ -1204,7 +1204,19 @@ func insideCmd(kind string, args []string, stdin io.Reader, stdout, stderr io.Wr
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
-	_ = os.Setenv("BOXER_INTEGRATION", "inside") // this command is the inside placement by definition
+	// This command is the inside placement by definition, and the setting has to be in place before
+	// Resolve, which tags the scope by it. It is put back on the way out: left set, every later
+	// command in the same process (the tests are one process) resolved as inside, and a fork test
+	// that followed a shell test hung on services it should never have started.
+	prev, had := os.LookupEnv("BOXER_INTEGRATION")
+	_ = os.Setenv("BOXER_INTEGRATION", "inside")
+	defer func() {
+		if had {
+			_ = os.Setenv("BOXER_INTEGRATION", prev)
+		} else {
+			_ = os.Unsetenv("BOXER_INTEGRATION")
+		}
+	}()
 	e, err := box.Resolve("", name, scope.Identity{})
 	if err != nil {
 		fmt.Fprintln(stderr, err)

@@ -1153,3 +1153,8 @@ func TestShellUnknownHarnessIsUsageError(t *testing.T) {
 		t.Fatalf("exit %d, want 2", code)
 	}
 }
+	// Nor does it leave the process resolving every later command as inside: the fork tests
+	// that ran after this one did, and one hung on services it should not have started.
+	if v, ok := os.LookupEnv("BOXER_INTEGRATION"); ok {
+		t.Fatalf("BOXER_INTEGRATION=%q was left set", v)
+	}

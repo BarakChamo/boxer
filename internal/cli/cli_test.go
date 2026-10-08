@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -50,6 +51,8 @@ func TestDetect(t *testing.T) {
 func TestDetectWarnsOnceAboutBadOutput(t *testing.T) {
 	var warned bytes.Buffer
 	warnTo = &warned
+	// The warning is once per process, so a second run of this test (-count=2) saw none.
+	badOutput = sync.Once{}
 	defer func() { warnTo = os.Stderr }()
 	for range 3 {
 		if Detect(&bytes.Buffer{}, env("BOXER_OUTPUT", "bogus")) != Agent {

@@ -324,7 +324,8 @@ func TestUpDetachedSpawnsWithoutWaiting(t *testing.T) {
 	dir := vmtest.Repo(t, "require_worktree = \"off\"\n")
 	marker := filepath.Join(t.TempDir(), "ran")
 	script := filepath.Join(t.TempDir(), "boxer")
-	os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.3\necho \"$@\" > "+marker+"\n"), 0o755)
+	// Written aside and moved, so the poll below never reads a half-written file.
+	os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.3\necho \"$@\" > "+marker+".tmp && mv "+marker+".tmp "+marker+"\n"), 0o755)
 	Executable = func() (string, error) { return script, nil }
 	t.Cleanup(func() { Executable = os.Executable })
 	e, err := Resolve(dir, "claude-code", scope.Identity{})
@@ -338,7 +339,9 @@ func TestUpDetachedSpawnsWithoutWaiting(t *testing.T) {
 	if time.Since(start) > 200*time.Millisecond {
 		t.Fatal("UpDetached waited for the child")
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	// Generous: under `go test -race -count=3 ./...` the child once took longer than three seconds
+	// to start, and the test failed on a host that was only busy.
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if b, err := os.ReadFile(marker); err == nil {
 			if !strings.Contains(string(b), "up --harness claude-code") {
