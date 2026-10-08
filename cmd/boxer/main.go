@@ -1638,8 +1638,8 @@ type briefJSON struct {
 func briefCmd(e *box.Env, asJSON bool, stdout io.Writer) int {
 	if emit(stdout, briefJSON{
 		Brief: e.Instructions(), Scope: scopeRow(e.Scope), Isolation: e.Cfg.Isolation, MountAt: e.MountAt(),
-		Mode: e.Cfg.Mode, Enforcement: e.Cfg.Enforcement, Intercept: e.Cfg.Intercepted(),
-		Passthrough: e.Cfg.Passthrough, Tasks: tasksOrEmpty(e.Cfg.Tasks), TaskDetails: taskDetails(e.Cfg),
+		Mode: e.Cfg.Mode, Enforcement: e.Cfg.Enforcement, Intercept: append([]string{}, e.Cfg.Intercepted()...),
+		Passthrough: append([]string{}, e.Cfg.Passthrough...), Tasks: tasksOrEmpty(e.Cfg.Tasks), TaskDetails: taskDetails(e.Cfg),
 		Ports: append([]string{}, e.Cfg.Network.Ports...), URLs: e.Cfg.URLs.Enabled,
 	}, asJSON) {
 		return 0

@@ -50,7 +50,11 @@ func Open(cwd string, o Options) (*Box, error) {
 	e, err := box.Resolve(cwd, o.Harness, scope.Identity{SessionID: o.SessionID, AgentID: o.AgentID})
 	var berr *Error
 	var cerr *config.Error
-	if !errors.As(err, &berr) && errors.As(err, &cerr) {
+	if errors.As(err, &berr) {
+		// UNTRUSTED_CONFIG arrives wrapped in a *box.ConfigError; the caller gets the *Error itself.
+		return nil, berr
+	}
+	if errors.As(err, &cerr) {
 		// The CLI reports this cause from the same error; a caller of the library matches on it.
 		return nil, &Error{Reason: cerr.Reason, Cause: "CONFIG_INVALID", Fix: cerr.Fix}
 	}

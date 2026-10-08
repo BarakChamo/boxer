@@ -2,6 +2,7 @@ package boxer
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/BarakChamo/boxer/internal/vmtest"
@@ -16,5 +17,17 @@ func TestOpenReportsABadConfigurationAsCONFIGINVALID(t *testing.T) {
 	var be *Error
 	if !errors.As(err, &be) || be.Cause != "CONFIG_INVALID" || be.Fix == "" {
 		t.Fatalf("want *Error CONFIG_INVALID, got %T %v", err, err)
+	}
+}
+
+// UNTRUSTED_CONFIG came back as a *box.ConfigError, so a type switch on *Error missed it.
+func TestOpenReportsUntrustedConfigAsAnError(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "")
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"backend = \"docker\"\n")
+	t.Setenv("BOXER_SMOLVM", filepath.Join(t.TempDir(), "no-smolvm"))
+	_, err := Open(dir, Options{})
+	if be, ok := err.(*Error); !ok || be.Cause != "UNTRUSTED_CONFIG" {
+		t.Fatalf("want *Error UNTRUSTED_CONFIG, got %T %v", err, err)
 	}
 }

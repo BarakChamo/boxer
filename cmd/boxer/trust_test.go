@@ -65,6 +65,17 @@ func TestTrustShowNamesHostVariablesWithoutValues(t *testing.T) {
 	}
 }
 
+// A guest-added passthrough that the trust step drops left the list nil, and brief --json printed
+// "passthrough": null where a reader expects a list.
+func TestBriefListsAreNeverNull(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"passthrough = [\"tsc\"]\n")
+	t.Setenv("BOXER_TRUST", "")
+	if code, out := call(t, nil, "brief", "--json"); code != 0 || !strings.Contains(out, `"passthrough": []`) && !strings.Contains(out, `"passthrough":[]`) {
+		t.Fatalf("%d %s", code, out)
+	}
+}
+
 // `boxer logs` reads the file telemetry.path names. A path the repository set without approval
 // must not choose which host file it prints.
 func TestLogsIgnoresAnUnapprovedTelemetryPath(t *testing.T) {
