@@ -328,8 +328,10 @@ func TestTheRunRecordNamesTheBuiltTag(t *testing.T) {
 	if code, err := again.Run([]string{"true"}, RunOpts{Stdin: strings.NewReader("")}); code != 0 || err != nil {
 		t.Fatal(code, err)
 	}
-	if r, ok := ReadRunRecord(again.Scope.Key); !ok || r.Image != again.scopeTag() {
-		t.Fatalf("recorded %q, want %q", r.Image, again.scopeTag())
+	// On smolvm the sandbox boots the saved archive, so that is the image it runs and the one
+	// recorded; the Dockerfile's shared base name is no image at all.
+	if r, ok := ReadRunRecord(again.Scope.Key); !ok || r.Image != e.built {
+		t.Fatalf("recorded %q, want %q", r.Image, e.built)
 	}
 }
 
