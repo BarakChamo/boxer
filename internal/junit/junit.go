@@ -5,6 +5,7 @@ package junit
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/BarakChamo/boxer/internal/config"
 )
 
 // Summary is the parsed result of one or more report files.
@@ -24,7 +27,8 @@ type Summary struct {
 	Failed []string
 	// Files are the reports that were actually read.
 	Files []string
-	// Outside are matches that resolve outside root, which were not read.
+	// Outside are the patterns that reach outside root, which were not followed there. A pattern
+	// is named rather than what it matched: the match is a host path the guest should not learn of.
 	Outside []string
 }
 
@@ -104,10 +108,9 @@ func walk(su suite, parent string, s *Summary) {
 	}
 }
 
-func inside(root, p string) bool {
-	rel, err := filepath.Rel(root, p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
+// MaxReportBytes caps one report. A large suite writes megabytes; this is for a guest that wrote
+// gigabytes to stall the host.
+const MaxReportBytes = 64 << 20
 
 // Collect parses every report matching the patterns, resolved against root. Only files modified
 // at or after since are read: a stale green report from yesterday reporting success is the one
@@ -117,9 +120,13 @@ func inside(root, p string) bool {
 // is exactly when this is called.
 //
 // Only files inside root are read. The patterns come from boxer.toml, which code in the sandbox
-// can write, and an absolute path, a `..` or a symlink the guest planted would otherwise have the
-// host read any file its user can and report on it. A match that resolves elsewhere is listed in
-// Outside instead.
+// can write: an absolute pattern or one with a `..` is refused before it is globbed, because the
+// glob alone walked the host's filesystem and every match was echoed back. A match that resolves
+// outside through a planted symlink is not read, and its pattern is listed in Outside. A FIFO or
+// any other file that is not regular is skipped without blocking.
+//
+// ponytail: a relative pattern still globs through a symlinked directory the guest planted, which
+// costs time but reads and reports nothing; walk the tree by hand if that time ever matters.
 func Collect(root string, patterns []string, since time.Time) (Summary, error) {
 	var out Summary
 	seen := map[string]bool{}
@@ -127,15 +134,21 @@ func Collect(root string, patterns []string, since time.Time) (Summary, error) {
 	if err != nil {
 		return out, nil // no worktree, no reports
 	}
+	outside := func(pat string) {
+		if !slices.Contains(out.Outside, pat) {
+			out.Outside = append(out.Outside, pat)
+		}
+	}
 	for _, pat := range patterns {
 		pat = strings.TrimSpace(pat)
 		if pat == "" {
 			continue
 		}
-		if !filepath.IsAbs(pat) {
-			pat = filepath.Join(root, pat)
+		if !filepath.IsLocal(pat) {
+			outside(pat)
+			continue
 		}
-		matches, err := filepath.Glob(pat)
+		matches, err := filepath.Glob(filepath.Join(root, pat))
 		if err != nil {
 			return out, fmt.Errorf("junit pattern %q: %w", pat, err)
 		}
@@ -143,17 +156,18 @@ func Collect(root string, patterns []string, since time.Time) (Summary, error) {
 			if seen[m] {
 				continue
 			}
-			if real, err := filepath.EvalSymlinks(m); err != nil || !inside(realRoot, real) {
-				if err == nil && !slices.Contains(out.Outside, m) {
-					out.Outside = append(out.Outside, m)
-				}
-				continue
-			}
 			st, err := os.Stat(m)
 			if err != nil || st.IsDir() || st.ModTime().Before(since) {
 				continue
 			}
-			b, err := os.ReadFile(m)
+			b, err := config.ReadGuestFile(m, realRoot, MaxReportBytes)
+			if errors.Is(err, config.ErrOutside) {
+				outside(pat)
+				continue
+			}
+			if errors.Is(err, config.ErrTooLarge) {
+				return out, fmt.Errorf("%s is larger than %d bytes, so boxer did not read it", m, MaxReportBytes)
+			}
 			if err != nil {
 				continue
 			}

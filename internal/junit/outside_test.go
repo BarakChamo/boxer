@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -37,7 +38,34 @@ func TestCollectReadsOnlyInsideTheRoot(t *testing.T) {
 	if len(s.Files) != 1 || filepath.Base(s.Files[0]) != "own.xml" || s.Tests != 1 {
 		t.Fatalf("only the worktree's own report may be read: %+v", s)
 	}
-	if len(s.Outside) != 2 || !slices.Contains(s.Outside, secret) {
-		t.Fatalf("each refused match is named once: %v", s.Outside)
+	if !slices.Equal(s.Outside, []string{secret, rel, "link.xml"}) {
+		t.Fatalf("each refused pattern is named once: %v", s.Outside)
+	}
+}
+
+// An absolute or `..` pattern was globbed on the host and every match echoed back, which told the
+// guest which host files exist. It is refused unglobbed, matching or not, and only the pattern is
+// named; a FIFO named like a report is skipped instead of hanging the host.
+func TestCollectRefusesEscapingPatternsAndSkipsFIFOs(t *testing.T) {
+	root := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(root, "report.xml"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pats := []string{"/*/*", "/no/such/dir/*.xml", "../*", "a/../../b.xml", "*.xml"}
+	done := make(chan Summary, 1)
+	go func() {
+		s, err := Collect(root, pats, time.Now().Add(-time.Minute))
+		if err != nil {
+			t.Error(err)
+		}
+		done <- s
+	}()
+	select {
+	case s := <-done:
+		if !slices.Equal(s.Outside, pats[:4]) || len(s.Files) != 0 {
+			t.Fatalf("want only the four escaping patterns named and nothing read: %+v", s)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Collect hung on a FIFO")
 	}
 }
