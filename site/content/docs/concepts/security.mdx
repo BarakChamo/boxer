@@ -150,11 +150,13 @@ The worktree is mounted read-write, so code in the sandbox — the agent, or an 
 triggers — can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. So a
 repository's files are not trusted to set the keys that reach the host or loosen the sandbox:
 
-- `prep`, `mounts`, `build`, `smolfile`, `cache` and `network.ports`, which run host commands, hand
-  the sandbox host paths or publish its ports on the host
+- `prep`, `mounts`, `build`, `smolfile`, `cache`, `network.ports` and `integration = "inside"`, which
+  run host commands, hand the sandbox host paths (inside mode mounts every harness's config
+  directory, credentials included) or publish its ports on the host
 - `mode = "off"`, `enforcement = "audit"`, `on_sandbox_unavailable = "passthrough"`, a narrower
   `intercept`, an added `passthrough`, a wider `network` (mode, `allow_hosts`, `allow_presets`),
-  `secrets`, `env_passthrough`, a container `backend`, `isolation = "repo"` and `[harness.*]`
+  `network.dns`, `secrets`, `env_passthrough`, a container `backend`, `isolation = "repo"` and
+  `[harness.*]`
 - `telemetry.path`, `telemetry.endpoint` and turning on `[urls]`, which say where boxer writes and
   sends, and start a proxy on the host
 

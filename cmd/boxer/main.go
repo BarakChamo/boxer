@@ -1119,7 +1119,8 @@ func logsCmd(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	cfg, err := config.Load(cwdRoot())
+	// The trusted configuration: an unapproved telemetry.path must not decide which host file is read.
+	cfg, _, err := box.LoadTrusted(cwdRoot())
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -1671,7 +1672,7 @@ func watchCmd(args []string, stdout, stderr io.Writer) int {
 	enc := json.NewEncoder(stdout)
 	// The event log, when telemetry writes one: a state change says a VM started, an event says
 	// what it was asked to do. An interface wants both in one stream.
-	cfg, _ := config.Load(cwdRoot())
+	cfg, _, _ := box.LoadTrusted(cwdRoot())
 	obs.ConfigureFrom(cfg.Telemetry)
 	events := obs.Current().Path
 	if events == "" {

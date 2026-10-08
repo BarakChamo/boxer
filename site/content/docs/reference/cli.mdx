@@ -358,7 +358,8 @@ Approves this worktree's host-affecting configuration. The worktree is mounted r
 in the sandbox can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. The
 keys that reach the host or loosen the sandbox — `prep`, `mounts`, `build`, `smolfile`, `cache`,
 `network.ports`, `mode`, `enforcement`, `on_sandbox_unavailable`, `intercept`, `passthrough`,
-`secrets`, `env_passthrough`, `network`, `backend`, `isolation`, `telemetry.path`,
+`secrets`, `env_passthrough`, `network`, `network.dns`, `backend`, `isolation`, `integration`,
+`telemetry.path`,
 `telemetry.endpoint`, `[urls]` and `[harness.*]` overrides — are held back, when a repository file
 sets them to something your own settings do not, until a person who has seen the configuration
 runs this. That includes the first configuration in a fresh clone. Until then the sandbox still

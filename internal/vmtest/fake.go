@@ -362,6 +362,14 @@ func Install(t *testing.T) (vm.Client, string) {
 			t.Setenv(name, t.TempDir())
 		}
 	}
+	// Nor touch the developer's real smolvm machines: a pack reclaims orphaned `pack-*` machines
+	// from the user cache directory, which is $HOME/Library/Caches on macOS and $XDG_CACHE_HOME on
+	// Linux, and a test that packed swept the real one.
+	for _, name := range []string{"HOME", "XDG_CACHE_HOME"} {
+		if v := os.Getenv(name); v == "" || !strings.HasPrefix(v, os.TempDir()) {
+			t.Setenv(name, t.TempDir())
+		}
+	}
 	return vm.Client{Bin: bin}, log
 }
 

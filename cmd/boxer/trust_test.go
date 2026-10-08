@@ -46,3 +46,19 @@ func TestRunWarnsAndTrustApproves(t *testing.T) {
 		t.Fatalf("an approved configuration is not held back: %d %s", code, out)
 	}
 }
+
+// `boxer logs` reads the file telemetry.path names. A path the repository set without approval
+// must not choose which host file it prints.
+func TestLogsIgnoresAnUnapprovedTelemetryPath(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	planted := filepath.Join(t.TempDir(), "elsewhere.jsonl")
+	if err := os.WriteFile(planted, []byte(`{"time":"2026-10-08T00:00:00Z","event":"planted"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"[telemetry]\nenabled = true\nsink = \"file\"\npath = \""+planted+"\"\n")
+	t.Setenv("BOXER_TRUST", "")
+	if _, out := call(t, nil, "logs"); strings.Contains(out, "planted") {
+		t.Fatalf("logs read the unapproved telemetry.path:\n%s", out)
+	}
+}

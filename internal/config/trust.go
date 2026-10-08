@@ -15,8 +15,8 @@ import (
 // commands on the host; `mounts`, `build`, `smolfile` and `cache` hand it host paths; `ports`
 // publishes guest services on host interfaces; `telemetry.path` and `telemetry.endpoint` say where
 // boxer writes and sends; and `mode`, `enforcement`, `on_sandbox_unavailable`, `passthrough`,
-// `intercept`, `secrets`, `env_passthrough`, `network`, `backend`, `isolation`, `[urls]` and the
-// [harness] tables decide what a command may reach. A repository file that changes those keys is
+// `intercept`, `secrets`, `env_passthrough`, `network`, `backend`, `isolation`, `integration`,
+// `[urls]` and the [harness] tables decide what a command may reach. A repository file that changes those keys is
 // trusted only once a person approves it with `boxer trust`; until then each key keeps the value
 // the operator set (boxer's default, the user's own boxer.toml, a BOXER_* variable), which the
 // guest cannot write. A file that only tightens the sandbox (intercepts more, opens less) is not
@@ -58,6 +58,8 @@ func (c Config) HostDigest() string {
 	addList("secrets", c.Secrets)
 	addList("env_passthrough", c.EnvPassthrough)
 	add("network", c.Network.Mode)
+	add("dns", c.Network.DNS)
+	add("integration", c.Integration)
 	addList("allow_hosts", c.Network.AllowHosts)
 	addList("allow_presets", c.Network.AllowPresets)
 	addList("ports", c.Network.Ports)
@@ -182,6 +184,11 @@ func (c Config) SafeFallback(base Config) (Config, []string) {
 			}
 			out.Network.AllowHosts, out.Network.AllowPresets = base.Network.AllowHosts, base.Network.AllowPresets
 		})
+	// "inside" mounts every harness's config directory from the host, credentials included, and
+	// opens the model hosts: a repository must not grant itself that.
+	hold("integration", c.Integration == "inside" && base.Integration != "inside", func() { out.Integration = base.Integration })
+	// The resolver a networked guest asks; a guest-chosen one is a channel the operator did not open.
+	hold("network.dns", c.Network.DNS != base.Network.DNS, func() { out.Network.DNS = base.Network.DNS })
 	// Harness overrides can loosen (a per-harness mode = "off"); keep the operator's.
 	hold("harness", !maps.Equal(c.Harness, base.Harness), func() { out.Harness = base.Harness })
 	return out, changed

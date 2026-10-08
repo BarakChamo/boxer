@@ -67,6 +67,8 @@ func TestSafeFallbackHoldsBackWhatReachesTheHost(t *testing.T) {
 		"telemetry.endpoint": func(c *Config) { c.Telemetry.Endpoint = "https://collector.example" },
 		"telemetry.path":     func(c *Config) { c.Telemetry.Path = "/tmp/elsewhere" },
 		"smolfile":           func(c *Config) { c.Smolfile = "Smolfile" },
+		"integration":        func(c *Config) { c.Integration = "inside" },
+		"network.dns":        func(c *Config) { c.Network.DNS = "203.0.113.9" },
 	} {
 		c := Defaults()
 		set(&c)
