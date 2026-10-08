@@ -123,6 +123,15 @@ func capsuleNew(args []string, stdout, stderr io.Writer) int {
 	// dropped the uncommitted half would replay something that never failed.
 	if rec.Dirty {
 		patch, err := scope.GitCommand(e.Scope.Root, "diff", "HEAD").Output()
+		if err != nil {
+			// The capsule is still worth writing, but it must not look complete: a replay of it
+			// runs the committed tree only.
+			why := err.Error()
+			if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+				why = strings.TrimSpace(string(ee.Stderr))
+			}
+			fmt.Fprintf(stderr, "boxer: warning: the capsule has no patch: git diff failed: %s\n", why)
+		}
 		if err == nil && len(patch) > 0 {
 			p := patchPath(*out)
 			if err := os.WriteFile(p, patch, 0o644); err != nil {

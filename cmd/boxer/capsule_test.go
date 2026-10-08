@@ -105,3 +105,25 @@ func TestCapsuleReplayRefusesAnUnknownTree(t *testing.T) {
 		t.Fatalf("--allow-drift must proceed: %d", code)
 	}
 }
+
+// A dirty worktree's capsule carries its uncommitted change as a patch beside it. 1.4.2 lost it
+// silently: git refused the blanked external diff and the error was dropped.
+func TestCapsuleOfADirtyTreeWritesThePatch(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	gitCommit(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "boxer.toml"), []byte("# changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := call(t, nil, "run", "-c", "exit 3"); code != 3 {
+		t.Fatal("setup run should exit 3")
+	}
+	code, out := call(t, nil, "capsule", "new")
+	if code != 0 || !strings.Contains(out, "capsule.patch") || strings.Contains(out, "warning") {
+		t.Fatalf("new: %d %s", code, out)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "capsule.patch"))
+	if err != nil || !strings.Contains(string(b), "+# changed") {
+		t.Fatalf("patch: %v %s", err, b)
+	}
+}
