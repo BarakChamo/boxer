@@ -278,37 +278,38 @@ func (a Apple) Exec(o ExecOpts, argv ...string) (int, error) {
 	// A timeout kills the CLI, but a process it left holding stdout would keep Wait blocked until
 	// that process exited; WaitDelay bounds the wait so the timeout actually returns.
 	cmd.WaitDelay = 2 * time.Second
-	stdout, head := streams(o.Stdout, o.Stderr)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.Stdin, stdout, head
-	if err := cmd.Start(); err != nil {
-		return 127, err
-	}
+	// Listening before the CLI starts: a signal in between would otherwise be missed, and Apple's
+	// CLI would then wait on the command for good.
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigs)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	for {
-		select {
-		case s := <-sigs:
-			_ = cmd.Process.Signal(s)
-		case err := <-done:
-			var ee *exec.ExitError
-			if asExitError(err, &ee) && ee.ExitCode() < 0 {
-				return 1, killedCLI(cmd.Path, ee)
-			}
-			if asExitError(err, &ee) {
-				if rerr := runtimeFailure(a, ee.ExitCode(), head, map[int][]string{1: appleOwnErrors}, classifyApple); rerr != nil {
-					return ee.ExitCode(), rerr
-				}
-				return ee.ExitCode(), nil
-			}
-			if err != nil {
-				return 1, err
-			}
-			return 0, nil
-		}
+	stdout, head := streams(o.Stdout, o.Stderr)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.Stdin, stdout, head
+	// The signal is never passed to this CLI: it answers "missing signal in xpc message" and keeps
+	// waiting on the guest command, which kept boxer waiting with it. With no Interrupt to stop the
+	// command, the CLI is ended after the grace instead.
+	interrupt := o.Interrupt
+	if interrupt == nil {
+		interrupt = func(os.Signal) {}
 	}
+	if err := cmd.Start(); err != nil {
+		return 127, err
+	}
+	err = waitCLI(cmd, sigs, interrupt)
+	var ee *exec.ExitError
+	if asExitError(err, &ee) && ee.ExitCode() < 0 {
+		return 1, killedCLI(cmd.Path, ee)
+	}
+	if asExitError(err, &ee) {
+		if rerr := runtimeFailure(a, ee.ExitCode(), head, map[int][]string{1: appleOwnErrors}, classifyApple); rerr != nil {
+			return ee.ExitCode(), rerr
+		}
+		return ee.ExitCode(), nil
+	}
+	if err != nil {
+		return 1, err
+	}
+	return 0, nil
 }
 
 // appleOwnErrors are the starts of the container CLI's own error lines: "Error: get failed: ..."

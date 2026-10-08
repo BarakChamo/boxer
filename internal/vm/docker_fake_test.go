@@ -1,10 +1,14 @@
 package vm_test
 
 import (
+	"errors"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BarakChamo/boxer/internal/vm"
 )
@@ -60,5 +64,51 @@ func TestAMissingProgramOnPodmanIsTheCommandsStatus(t *testing.T) {
 	// The runtime failing to start something else is still the runtime's failure.
 	if code, err := d.Exec(vm.ExecOpts{Name: "x", Workdir: "/gone", Stdin: strings.NewReader("")}, "sh"); code != 127 || err == nil {
 		t.Errorf("missing workdir: %d %v", code, err)
+	}
+}
+
+// Apple's container CLI does not pass a signal on ("missing signal in xpc message") and keeps
+// waiting on the guest command, so boxer run waited with it, forever. The signal now goes to
+// Interrupt, which stops the guest command, after which the CLI ends on its own; one that does not
+// is killed two seconds later.
+func TestAnInterruptStopsTheCommandWhenTheCLICannot(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "container")
+	stopped, started := filepath.Join(dir, "stopped"), filepath.Join(dir, "started")
+	script := "#!/bin/sh\ntrap 'echo \"failed to send signal\" >&2' INT TERM\n: > " + started +
+		"\nwhile [ ! -f " + stopped + " ]; do sleep 0.05; done\nexit 130\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A SIGTERM that arrived before the driver listened for it must not end the test binary.
+	keep := make(chan os.Signal, 4)
+	signal.Notify(keep, syscall.SIGTERM)
+	defer signal.Stop(keep)
+	signalWhenStarted := func() {
+		for i := 0; i < 200; i++ {
+			if _, err := os.Stat(started); err == nil {
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	var got []os.Signal
+	go signalWhenStarted()
+	code, err := vm.Apple{Bin: bin}.Exec(vm.ExecOpts{Name: "x", Stdin: strings.NewReader(""), Interrupt: func(s os.Signal) {
+		got = append(got, s)
+		_ = os.WriteFile(stopped, nil, 0o644)
+	}}, "sleep", "300")
+	if code != 130 || err != nil || len(got) != 1 || got[0] != syscall.SIGTERM {
+		t.Fatalf("stopped through Interrupt: %d %v %v", code, err, got)
+	}
+	// An Interrupt that could not stop the command does not leave boxer waiting on the CLI.
+	_ = os.Remove(stopped)
+	_ = os.Remove(started)
+	go signalWhenStarted()
+	begin := time.Now()
+	_, err = vm.Apple{Bin: bin}.Exec(vm.ExecOpts{Name: "x", Stdin: strings.NewReader(""), Interrupt: func(os.Signal) {}}, "sleep", "300")
+	if !errors.Is(err, vm.ErrSignalled) || time.Since(begin) > 10*time.Second {
+		t.Fatalf("the CLI was not ended: %v after %v", err, time.Since(begin))
 	}
 }

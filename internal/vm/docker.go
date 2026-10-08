@@ -376,49 +376,77 @@ func (d Docker) Exec(o ExecOpts, argv ...string) (int, error) {
 	// A timeout kills the CLI, but a process it left holding stdout would keep Wait blocked until
 	// that process exited; WaitDelay bounds the wait so the timeout actually returns.
 	cmd.WaitDelay = 2 * time.Second
+	// Listening before the CLI starts: a signal in between would otherwise be missed, and Apple's
+	// CLI would then wait on the command for good.
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
 	stdout, head := streams(o.Stdout, o.Stderr)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.Stdin, stdout, head
 	if err := cmd.Start(); err != nil {
 		return 127, err
 	}
-	sigs := make(chan os.Signal, 2)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sigs)
+	err = waitCLI(cmd, sigs, o.Interrupt)
+	var ee *exec.ExitError
+	if asExitError(err, &ee) && ee.ExitCode() < 0 {
+		return 1, killedCLI(cmd.Path, ee)
+	}
+	if asExitError(err, &ee) && StartFailure(prog, string(head.head)) != 0 {
+		// The runtime saying the program itself is missing or not executable is the
+		// command's failure, as a shell's 127 and 126 are. podman says it on stderr with
+		// its own "Error: " prefix, and was reported as podman not answering.
+		return ee.ExitCode(), nil
+	}
+	if asExitError(err, &ee) {
+		if rerr := runtimeFailure(d, ee.ExitCode(), head, map[int][]string{
+			1:   {"Error response from daemon:"},
+			125: {"Error: "},
+			// The runtime could not start the process at all — a missing working directory,
+			// a mount not yet visible. 126 and 127 are also a shell's "cannot execute" and
+			// "not found", which is exactly why the prefix, not the status, decides.
+			126: {"OCI runtime exec failed", "Error: "},
+			127: {"OCI runtime exec failed", "Error: "},
+		}, classifyDocker); rerr != nil {
+			return ee.ExitCode(), rerr
+		}
+		return ee.ExitCode(), nil
+	}
+	if err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
+// waitCLI waits for a runtime CLI's exec. SIGINT and SIGTERM go to interrupt when there is one,
+// which stops the guest command from inside the guest, and the CLI is killed if it has not ended
+// two seconds after that, or at a second signal. Without interrupt the signal goes to the CLI.
+func waitCLI(cmd *exec.Cmd, sigs chan os.Signal, interrupt func(os.Signal)) error {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	var stopping, stopped chan struct{}
+	var grace <-chan time.Time
 	for {
 		select {
 		case s := <-sigs:
-			_ = cmd.Process.Signal(s)
+			switch {
+			case interrupt == nil:
+				_ = cmd.Process.Signal(s)
+			case stopping == nil:
+				stopping = make(chan struct{})
+				stopped = stopping
+				go func() { interrupt(s); close(stopping) }()
+			default:
+				_ = cmd.Process.Kill()
+			}
+		case <-stopped:
+			stopped, grace = nil, time.After(2*time.Second)
+		case <-grace:
+			_ = cmd.Process.Kill()
 		case err := <-done:
-			var ee *exec.ExitError
-			if asExitError(err, &ee) && ee.ExitCode() < 0 {
-				return 1, killedCLI(cmd.Path, ee)
+			if stopping != nil {
+				<-stopping // the caller reads what interrupt did once this returns
 			}
-			if asExitError(err, &ee) && StartFailure(prog, string(head.head)) != 0 {
-				// The runtime saying the program itself is missing or not executable is the
-				// command's failure, as a shell's 127 and 126 are. podman says it on stderr with
-				// its own "Error: " prefix, and was reported as podman not answering.
-				return ee.ExitCode(), nil
-			}
-			if asExitError(err, &ee) {
-				if rerr := runtimeFailure(d, ee.ExitCode(), head, map[int][]string{
-					1:   {"Error response from daemon:"},
-					125: {"Error: "},
-					// The runtime could not start the process at all — a missing working directory,
-					// a mount not yet visible. 126 and 127 are also a shell's "cannot execute" and
-					// "not found", which is exactly why the prefix, not the status, decides.
-					126: {"OCI runtime exec failed", "Error: "},
-					127: {"OCI runtime exec failed", "Error: "},
-				}, classifyDocker); rerr != nil {
-					return ee.ExitCode(), rerr
-				}
-				return ee.ExitCode(), nil
-			}
-			if err != nil {
-				return 1, err
-			}
-			return 0, nil
+			return err
 		}
 	}
 }

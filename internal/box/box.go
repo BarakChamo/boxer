@@ -2428,6 +2428,17 @@ func (e *Env) guestExec(o vm.ExecOpts, argv []string) (code int, sig syscall.Sig
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigs)
+	// The container drivers stop the command through Interrupt while their CLI still waits on it,
+	// and end the CLI after; smolvm's passes the signal on. Either way the guest is stopped once.
+	var once sync.Once
+	stop := func(s syscall.Signal) {
+		once.Do(func() { stopErr = e.stopRun(id, s) })
+	}
+	o.Interrupt = func(s os.Signal) {
+		if sg, ok := s.(syscall.Signal); ok {
+			stop(sg)
+		}
+	}
 	type result struct {
 		code int
 		err  error
@@ -2446,7 +2457,7 @@ func (e *Env) guestExec(o vm.ExecOpts, argv []string) (code int, sig syscall.Sig
 	case s := <-sigs:
 		sig, _ = s.(syscall.Signal)
 	}
-	stopErr = e.stopRun(id, sig)
+	stop(sig)
 	// The exec ends with its command. One that does not is abandoned, not waited on for ever.
 	select {
 	case r = <-done:

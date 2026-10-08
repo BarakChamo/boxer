@@ -667,6 +667,11 @@ type ExecOpts struct {
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
+	// Interrupt, when set, is how the docker, podman and Apple container drivers stop the command
+	// on SIGINT or SIGTERM, in place of passing the signal to the CLI: Apple's CLI cannot pass it
+	// on and kept running, and no runtime's CLI ends the guest command with itself. The CLI is
+	// killed if it has not ended a moment after Interrupt returns.
+	Interrupt func(os.Signal)
 }
 
 // Exec runs argv in the guest and returns its exit status. stdin is always kept open so piped
