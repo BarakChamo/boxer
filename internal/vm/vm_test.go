@@ -3,6 +3,7 @@ package vm_test
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -374,5 +375,42 @@ func TestOnlySmolvmsLastLineIsItsOwn(t *testing.T) {
 	}
 	if vm.SmolvmFailureForTest("output\nError: agent operation failed: connection closed\n") == "" {
 		t.Error("smolvm's own last line was missed")
+	}
+}
+
+// smolvm's `exec -i` spins forever on a /dev/null stdin, which is what an agent's shell gives
+// every command. The guest gets an empty pipe instead; real input still arrives as it was.
+func TestExecNeverHandsSmolvmDevNull(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	file := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(file, []byte("from a file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	regular, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer regular.Close()
+	for _, tc := range []struct {
+		name  string
+		stdin io.Reader
+		want  string
+	}{
+		{"devnull", null, "pipe:"},
+		{"nil", nil, "pipe:"},
+		{"reader", strings.NewReader("piped"), "pipe:piped"},
+		{"file", regular, "file:from a file"},
+	} {
+		var out bytes.Buffer
+		code, err := c.Exec(vm.ExecOpts{Name: "sb-in", Stdin: tc.stdin, Stdout: &out, Stderr: &out},
+			"sh", "-c", "if [ -p /dev/stdin ]; then printf pipe:; elif [ -f /dev/stdin ]; then printf file:; else printf other:; fi; cat")
+		if err != nil || code != 0 || out.String() != tc.want {
+			t.Errorf("%s: %q %d %v, want %q", tc.name, out.String(), code, err, tc.want)
+		}
 	}
 }

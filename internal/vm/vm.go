@@ -475,7 +475,7 @@ func (c Client) Exec(o ExecOpts, argv ...string) (int, error) {
 	// stderr. The tail is kept so the two can be told apart: a code that came from smolvm is not
 	// the command's, and recording it as one fabricated a run that never happened.
 	tail := &tailBuffer{max: 4096}
-	cmd.Stdin, cmd.Stdout = o.Stdin, o.Stdout
+	cmd.Stdin, cmd.Stdout = execStdin(o.Stdin), o.Stdout
 	cmd.Stderr = io.MultiWriter(writerOrDiscard(o.Stderr), tail)
 	if o.Stdout != nil && o.Stdout == o.Stderr {
 		// One combined stream stays one stream: os/exec shares a single pipe only when the two
@@ -512,6 +512,32 @@ func (c Client) Exec(o ExecOpts, argv ...string) (int, error) {
 			return 0, nil
 		}
 	}
+}
+
+// execStdin is what smolvm's `machine exec -i` is given to read. smolvm 1.16 spins forever at full
+// CPU when that is /dev/null, which is exactly what an agent's shell tool hands every command, so
+// `boxer run -- wc -c </dev/null` never returned. An empty pipe says the same thing, end of input
+// at once, and smolvm handles it; os/exec makes one from any reader that is not a file. A nil
+// stdin is /dev/null to os/exec, and a stdin that cannot be examined is a closed descriptor, so
+// both get the empty pipe too.
+func execStdin(r io.Reader) io.Reader {
+	f, ok := r.(*os.File)
+	if r != nil && !ok {
+		return r
+	}
+	if f != nil {
+		fi, err := f.Stat()
+		if err == nil && fi.Mode()&os.ModeCharDevice == 0 {
+			return f // a pipe or a regular file, which smolvm reads to its end
+		}
+		if err == nil {
+			null, nerr := os.Stat(os.DevNull)
+			if nerr != nil || !os.SameFile(fi, null) {
+				return f // a terminal
+			}
+		}
+	}
+	return strings.NewReader("")
 }
 
 func (c Client) output(args ...string) (string, error) {
