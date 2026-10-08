@@ -2,9 +2,11 @@ package vm_test
 
 import (
 	"errors"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -113,6 +115,55 @@ func TestAnInterruptStopsTheCommandWhenTheCLICannot(t *testing.T) {
 	_, err = vm.Apple{Bin: bin}.Exec(vm.ExecOpts{Name: "x", Stdin: strings.NewReader(""), Interrupt: func(os.Signal) {}}, "sleep", "300")
 	if !errors.Is(err, vm.ErrSignalled) || time.Since(begin) > 10*time.Second {
 		t.Fatalf("the CLI was not ended: %v after %v", err, time.Since(begin))
+	}
+}
+
+// OrbStack published a port another process already served on 127.0.0.1, and the sandbox's server
+// was never reached. Every container backend now refuses before creating, naming the port.
+func TestABusyHostPortIsRefusedBeforeCreate(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	port := strconv.Itoa(held.Addr().(*net.TCPAddr).Port)
+	if vm.HostPortFree("127.0.0.1:" + port) {
+		t.Fatal("a held port reads as free")
+	}
+	// A wildcard listener is reached through loopback too, and Go's SO_REUSEADDR lets loopback be
+	// bound over it on macOS, so binding alone said free.
+	wild, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wild.Close()
+	if vm.HostPortFree("127.0.0.1:" + strconv.Itoa(wild.Addr().(*net.TCPAddr).Port)) {
+		t.Fatal("a port a wildcard listener serves reads as free")
+	}
+	dir := t.TempDir()
+	ran := filepath.Join(dir, "ran")
+	for _, name := range []string{"docker", "podman", "container"} {
+		bin := filepath.Join(dir, name)
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\n: > "+ran+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		spec := vm.CreateSpec{Name: "x", Image: "alpine", Ports: []string{port + ":80"}}
+		var cerr error
+		if name == "container" {
+			cerr = vm.Apple{Bin: bin}.Create(spec)
+		} else {
+			cerr = vm.Docker{Bin: bin}.Create(spec)
+		}
+		if cerr == nil || !strings.Contains(cerr.Error(), "127.0.0.1:"+port) || !strings.Contains(cerr.Error(), "address already in use") {
+			t.Errorf("%s: %v", name, cerr)
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Errorf("%s: the runtime was asked to create anyway", name)
+		}
+	}
+	_ = held.Close()
+	if !vm.HostPortFree("127.0.0.1:" + port) {
+		t.Fatal("a released port reads as busy")
 	}
 }
 

@@ -1291,6 +1291,11 @@ func (e *Env) create() (err error) {
 			return e.fail(&Error{Reason: err.Error(), Cause: "UNSUPPORTED", Scope: e.Scope,
 				Fix: "change the setting it names, or set a backend that supports it"})
 		}
+		// The container backends refuse a busy host port before creating (vm.HostPortFree); the fix
+		// is the one a start that hit the same port gets, naming the port and what holds it.
+		if strings.Contains(err.Error(), "address already in use") {
+			return e.startError(err)
+		}
 		return e.fail(&Error{Reason: "sandbox could not be created: " + err.Error(), Cause: "CREATE_FAILED", Scope: e.Scope,
 			Fix: "boxer doctor"})
 	}

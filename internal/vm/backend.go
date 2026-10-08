@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -392,6 +393,55 @@ func runtimeFailure(b Backend, code int, h *headWriter, prefixes map[int][]strin
 		msg = msg[:i]
 	}
 	return &Error{Backend: b.Name(), Verb: "exec", Code: code, Stderr: msg, Kind: classify(msg)}
+}
+
+// HostPortFree reports whether nothing else on this host serves addr ("127.0.0.1:8080"): it can
+// be bound, and nothing answers there. Binding alone is not enough. Go binds with SO_REUSEADDR,
+// which on macOS lets a specific address be bound over another process's wildcard listener.
+func HostPortFree(addr string) bool {
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return false
+	}
+	_ = l.Close()
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return true
+	}
+	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 300*time.Millisecond)
+	if err != nil {
+		return true
+	}
+	_ = c.Close()
+	return false
+}
+
+// portsInUse refuses a create whose published host ports another process already serves. OrbStack
+// publishes the port anyway and the sandbox's server is never reached, which looks like a server
+// that does not answer; docker refuses only when the container starts. The wording matches the
+// runtimes' own, so a caller handles all three the same way.
+func portsInUse(ports []string) error {
+	var busy []string
+	for _, p := range ports {
+		spec, proto, _ := strings.Cut(loopbackPort(p), "/")
+		if proto != "" && proto != "tcp" {
+			continue
+		}
+		i := strings.LastIndex(spec, ":")
+		if i < 0 {
+			continue
+		}
+		if addr := spec[:i]; !HostPortFree(addr) {
+			busy = append(busy, addr)
+		}
+	}
+	if len(busy) == 0 {
+		return nil
+	}
+	return fmt.Errorf("host port %s in network.ports is in use by another process: address already in use", strings.Join(busy, ", "))
 }
 
 // loopbackPort binds a "host:guest" publish to 127.0.0.1. docker, podman and Apple's container

@@ -230,6 +230,9 @@ func (d Docker) Create(s CreateSpec) error {
 			`use "off" or "on", or set backend = "smolvm" to keep the allowlist`)
 	}
 	args = append(args, "--entrypoint", "sh", s.Image, "-c", "while :; do sleep 3600; done")
+	if err := portsInUse(s.Ports); err != nil {
+		return err
+	}
 	_, err := d.output(args...)
 	return err
 }

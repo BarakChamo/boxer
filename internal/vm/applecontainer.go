@@ -179,6 +179,9 @@ func (a Apple) Create(s CreateSpec) error {
 	// The same sleeping shell docker gets, and for the same reason: boxer runs the `start` list
 	// itself, so the image's own entrypoint must not also run.
 	args = append(args, s.Image, "sh", "-c", "while :; do sleep 3600; done")
+	if err := portsInUse(s.Ports); err != nil {
+		return err
+	}
 	_, err := a.output(args...)
 	return err
 }
