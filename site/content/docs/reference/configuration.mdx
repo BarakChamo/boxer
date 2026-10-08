@@ -199,6 +199,8 @@ goes for a passthrough program told to run another one in a way boxer cannot rea
 - `pwsh`, `powershell`, `nu`, `xonsh` and `elvish`, whose languages are not POSIX shell, and an
   interactive environment shell such as bare `nix develop` or `poetry shell`, which reads its
   commands from stdin
+- a shell or `source` whose script is its stdin (`sh /dev/stdin <<< '...'`, `source /dev/fd/0`),
+  and a prompt variable holding a substitution (`PS4='$(...)' bash -x`), which runs when shown
 
 Where the program is a command line boxer can read, it is read instead, and the line goes to the
 sandbox only when that program is intercepted: git keys and variables that name an editor, pager,

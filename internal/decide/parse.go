@@ -906,7 +906,7 @@ func command(words []string, depth int) ([]string, bool) {
 		// Sourcing runs a file's text in this shell. A file boxer can name stays one program,
 		// like a script run by path; one made by a substitution is unreadable.
 		for _, a := range rest {
-			if strings.Contains(a, "$") {
+			if strings.Contains(a, "$") || stdinPath(a) {
 				return nil, false
 			}
 		}
@@ -1065,6 +1065,9 @@ func shellLine(name string, rest []string, depth int) ([]string, bool) {
 				if seenC {
 					return programs(rest[j+1], depth+1)
 				}
+				if stdinPath(rest[j+1]) {
+					return nil, false
+				}
 				return []string{name}, true
 			}
 		case strings.HasPrefix(a, "--"):
@@ -1093,6 +1096,9 @@ func shellLine(name string, rest []string, depth int) ([]string, bool) {
 			if strings.Contains(a, "$") {
 				return nil, false // a script whose name is decided when the line runs: `bash <(...)`
 			}
+			if stdinPath(a) {
+				return nil, false // `sh /dev/stdin <<< 'npm i'` reads its commands from stdin
+			}
 			return []string{name}, true // a script by path: one program, its own name
 		}
 	}
@@ -1100,6 +1106,13 @@ func shellLine(name string, rest []string, depth int) ([]string, bool) {
 		return []string{name}, true
 	}
 	return nil, false // no -c and no script: the commands come from stdin
+}
+
+// stdinPath reports a script path that is the shell's own stdin, or another open descriptor:
+// `sh /dev/stdin <<< 'npm i'` and `source /dev/fd/0` run whatever is piped in, which a script by
+// name does not.
+func stdinPath(a string) bool {
+	return a == "-" || a == "/dev/stdin" || strings.HasPrefix(a, "/dev/fd/") || strings.HasPrefix(a, "/proc/")
 }
 
 // skipOptions returns the index of the first word in rest that is not an option, counting the
@@ -1159,8 +1172,11 @@ func hasKey[V any](m map[string]V, k string) bool {
 var commandVars = map[string]bool{
 	"GIT_SSH": true, "GIT_SSH_COMMAND": true, "GIT_EDITOR": true, "GIT_SEQUENCE_EDITOR": true, "GIT_PAGER": true,
 	"GIT_EXTERNAL_DIFF": true, "GIT_ASKPASS": true, "SSH_ASKPASS": true, "GIT_PROXY_COMMAND": true,
-	"EDITOR": true, "VISUAL": true, "PAGER": true, "MANPAGER": true,
+	"EDITOR": true, "VISUAL": true, "PAGER": true, "MANPAGER": true, "PROMPT_COMMAND": true,
 }
+
+// promptVars are the shell prompts, which are expanded, substitutions included, when shown.
+var promptVars = map[string]bool{"PS0": true, "PS1": true, "PS2": true, "PS3": true, "PS4": true}
 
 // gitVars are the GIT_ variables that only change what git records or prints, how it talks to a
 // remote, or where it looks for a repository; a * is any suffix. Any other can hand git
@@ -1182,6 +1198,10 @@ func assigned(w string, depth int) ([]string, bool) {
 	switch {
 	case commandVars[name]:
 		return programs(val, depth+1)
+	case promptVars[name]:
+		// A prompt is expanded when it is shown, PS4 on every line `bash -x` traces, and its
+		// substitutions run then: `PS4='$(npm i)' bash -x -c true`.
+		return nil, !strings.ContainsAny(val, "$`")
 	case strings.HasPrefix(name, "GIT_"):
 		return nil, matchesAny(gitVars, name)
 	}

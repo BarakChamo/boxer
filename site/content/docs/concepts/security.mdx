@@ -24,6 +24,13 @@ A program that is not on the list runs on your machine, and by default that incl
 `curl` typed on their own. To send them to the sandbox too, add them with `intercept_also`, or set
 `intercept = ["*"]`, which sends everything but `passthrough`.
 
+That includes interpreters and schedulers boxer does not intercept: `perl -e`, `ruby -e`, `awk`,
+`osascript`, `expect`, `at`, `crontab`, `launchctl` and `tmux send-keys` run on the host, and
+anything they start does too, an intercepted program included. boxer reads shell lines, not other
+languages. A careless agent rarely reaches for these; to close them, add them to `intercept_also`,
+or put the PATH shims (`boxer shim install`) on the harness's `PATH`, which catch a bare `npm`
+whatever starts it.
+
 <Callout type="warn">
 The worktree is your real worktree, mounted read-write. `rm -rf` inside it deletes your files from
 the guest the same as from the host. The sandbox protects the rest of your machine. It does not
