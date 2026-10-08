@@ -199,6 +199,109 @@ func TestIntegrationsReflectsInstall(t *testing.T) {
 	}
 }
 
+// integrations only reads. Its user-level check used to dry-run the installer with HOME moved, so
+// with CLAUDE_CONFIG_DIR, CODEX_HOME or COPILOT_HOME set it wrote boxer's hooks into the real files
+// and still said `user: no`.
+func TestIntegrationsWritesNothing(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	t.Setenv("HOME", t.TempDir())
+	homes := map[string]string{}
+	for _, env := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME"} {
+		homes[env] = t.TempDir()
+		t.Setenv(env, homes[env])
+	}
+	settings := filepath.Join(homes["CLAUDE_CONFIG_DIR"], "settings.json")
+	os.WriteFile(settings, []byte("{}\n"), 0o644)
+	rows := func() map[string]map[string]any {
+		var list []map[string]any
+		if code, out := call(t, &list, "integrations", "--json"); code != 0 {
+			t.Fatalf("%d %s", code, out)
+		}
+		byName := map[string]map[string]any{}
+		for _, r := range list {
+			byName[r["name"].(string)] = r
+		}
+		return byName
+	}
+	before := filesUnder(t, dir, homes)
+	r := rows()
+	if after := filesUnder(t, dir, homes); after != before {
+		t.Fatalf("integrations wrote:\n%s", after)
+	}
+	if r["claude-code"]["user"] != "no" || r["codex"]["user"] != "no" || r["copilot"]["user"] != "no" {
+		t.Fatalf("before install: %v %v %v", r["claude-code"], r["codex"], r["copilot"])
+	}
+	for _, args := range [][]string{{"install", "claude-code", "--user"}, {"install", "grok"}} {
+		if code, out := call(t, nil, args...); code != 0 {
+			t.Fatal(out)
+		}
+	}
+	r = rows()
+	if r["claude-code"]["user"] != "installed" {
+		t.Fatalf("after install --user: %v", r["claude-code"])
+	}
+	// grok's files are shared with others, which do not count as installed because of them.
+	for _, h := range []string{"claude-code", "codex", "kimi", "dsh"} {
+		if r[h]["project"] != "no" {
+			t.Errorf("%s after install grok: %v", h, r[h]["project"])
+		}
+	}
+	if r["grok"]["project"] != "installed" {
+		t.Errorf("grok: %v", r["grok"])
+	}
+}
+
+// filesUnder is every file under the given directories with its bytes.
+func filesUnder(t *testing.T, dir string, more map[string]string) string {
+	t.Helper()
+	var b strings.Builder
+	roots := []string{dir}
+	for _, d := range more {
+		roots = append(roots, d)
+	}
+	for _, root := range roots {
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				c, _ := os.ReadFile(p)
+				b.WriteString(p + "\n" + string(c) + "\n")
+			}
+			return err
+		})
+	}
+	return b.String()
+}
+
+// In a linked worktree the row is about this worktree, where `boxer install` wrote; and the git
+// hook row follows core.hooksPath.
+func TestIntegrationsReadsThisWorktree(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	t.Setenv("HOME", t.TempDir())
+	wt := filepath.Join(t.TempDir(), "wt")
+	if out, err := exec.Command("git", "-C", dir, "worktree", "add", "-q", wt, "-b", "wt").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	hooks := filepath.Join(dir, "myhooks")
+	os.MkdirAll(hooks, 0o755)
+	_ = exec.Command("git", "-C", dir, "config", "core.hooksPath", hooks).Run()
+	t.Chdir(wt)
+	for _, args := range [][]string{{"install", "claude-code"}, {"install", "git"}} {
+		if code, out := call(t, nil, args...); code != 0 {
+			t.Fatal(out)
+		}
+	}
+	var rows []map[string]any
+	if code, out := call(t, &rows, "integrations", "--json"); code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	for _, r := range rows {
+		if (r["name"] == "claude-code" || r["name"] == "git-hook") && r["project"] != "installed" {
+			t.Errorf("%s: %v", r["name"], r)
+		}
+	}
+}
+
 // The standard library stops at the first positional, which made `boxer backends docker --probe`
 // ignore --probe. Flags must be honoured wherever they are.
 func TestParseAnywhere(t *testing.T) {
