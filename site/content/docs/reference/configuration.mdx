@@ -175,17 +175,19 @@ matches. That includes:
 - commands inside `$(...)`, backticks and `<(...)`, even in double quotes
 - the line given to `sh -c`, `bash -lc` and the others, and to `eval`
 - the program behind `env`, `sudo`, `nohup`, `nice`, `time`, `timeout`, `xargs`, `command`,
-  `exec`, `taskset`, `chrt`, `busybox`, `xcrun`, `chroot`, `sandbox-exec`, `entr` and similar
-  wrappers
+  `exec`, `taskset`, `chrt`, `busybox`, `toybox`, `xcrun`, `chroot`, `sandbox-exec`, `entr`,
+  `xvfb-run`, `dbus-run-session`, `ccache`, `distcc`, `perf record` and similar wrappers, and the
+  line `env -S` splits, however the option is spelled and under `genv`
 - the command line held by `GIT_SSH_COMMAND`, `GIT_EDITOR`, `GIT_PAGER`, `EDITOR`, `VISUAL`,
-  `PAGER` and similar variables when the line sets them
+  `PAGER`, `RSYNC_RSH` and similar variables when the line sets them, and by `rsync -e`
 - the commands inside `if`, `while`, `until`, `for`, `case`, `{ ... }` and a function body, and the
   line a `trap` will run
 - a `$(...)` in an array index, quoted or not, which arithmetic runs
 
 Text in quotes is text: `git commit -m "fix npm test"` stays on the host. A line boxer cannot read
 goes to the sandbox: an unclosed quote, a wrapper option boxer does not know (it may take a value
-boxer would misread as the program), and an `alias`, whose new name boxer cannot follow. The same
+boxer would misread as the program), an `alias` or `hash -p`, whose new name boxer cannot follow,
+and a shell that reads its commands from stdin (bare `sudo -s`, `sudo -i`, `su`, `doas -s`). The same
 goes for a passthrough program told to run another one in a way boxer cannot read:
 
 - `git -c` or `git config` with a key boxer does not know, which may run something its value does
@@ -219,7 +221,11 @@ boxer does not read git's own configuration files or hooks. A repository's `.git
 `.git/hooks` run on the host with git. A script run by path (`bash build.sh`,
 `./build.sh`) is one program, its own name, and boxer does not read inside it: add the script's
 name, or intercept the tools it calls through PATH shims (`enforcement = "both"`, the default, once
-`boxer shim install` has written them and they are on the harness's `PATH`).
+`boxer shim install` has written them and they are on the harness's `PATH`). Task runners that run
+lines the repository defines are the same: `just`, `task`, `mage`, `turbo`, `nx`, `npm-run-all`,
+`rake`, `tox`, `nox` and `ninja` are not read, and the intercepted programs they start run on the
+host unless the PATH shims are installed or the runner is in `intercept_also`. `nodemon`, `ts-node`
+and `tsx` start `node` and are not intercepted by default.
 `["*"]` intercepts every program not in `passthrough`. It writes no PATH shims, since there is no
 program to name, so enforcement rests on the hook. Not settable from the environment.
 
@@ -1065,7 +1071,11 @@ configure a subprocess. Lists and tables cannot. A variable overrides every file
 
 A value that does not parse as its type is an error that names the variable, as a bad value in
 `boxer.toml` is. `BOXER_URLS` holding a port map, which boxer sets inside the guest, is not read as
-this setting. Variables with no key are listed in the
+this setting. A command line an agent runs may not set the ones that change what a command may
+reach (`BOXER_BACKEND`, `BOXER_ISOLATION`, `BOXER_INTEGRATION`, `BOXER_MODE`, `BOXER_ENFORCEMENT`,
+`BOXER_ON_SANDBOX_UNAVAILABLE`, `BOXER_SMOLFILE`, `BOXER_NETWORK_MODE`, `BOXER_URLS`, and
+`BOXER_TRUST`): the hook refuses it. Set them in the harness's environment before it starts.
+Variables with no key are listed in the
 [CLI reference](/docs/reference/cli#environment-variables).
 
 ## devcontainer.json

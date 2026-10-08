@@ -31,6 +31,12 @@ languages. A careless agent rarely reaches for these; to close them, add them to
 or put the PATH shims (`boxer shim install`) on the harness's `PATH`, which catch a bare `npm`
 whatever starts it.
 
+The same holds for a script run by path and for task runners that run lines the repository defines:
+`just`, `task`, `mage`, `turbo`, `nx`, `npm-run-all`, `rake`, `tox`, `nox` and `ninja`. boxer does
+not read their recipes, so the intercepted programs they start run on the host unless the PATH
+shims are installed or the runner is added to `intercept_also`. `nodemon`, `ts-node` and `tsx` start
+`node` themselves and are not intercepted by default either.
+
 <Callout type="warn">
 The worktree is your real worktree, mounted read-write. `rm -rf` inside it deletes your files from
 the guest the same as from the host. The sandbox protects the rest of your machine. It does not
@@ -190,7 +196,13 @@ Your own settings are never held back: boxer's defaults, your `~/.config/boxer/b
 `BOXER_*` variables are outside every sandbox, and a held-back key falls back to them. When the
 fallback cannot run (a held-back `backend` whose fallback is not installed), boxer refuses with
 `boxer trust` as the fix rather than starting something else. `BOXER_TRUST=1` approves every
-configuration, for CI. boxer's own `git` is also run
+configuration, for CI.
+
+Approval comes from a person, not the agent. The hook refuses a command line that runs `boxer
+trust` (`boxer trust --show` only prints, and is allowed) or sets `BOXER_TRUST`, or any `BOXER_*`
+variable behind a held-back key (`BOXER_BACKEND`, `BOXER_ISOLATION`, `BOXER_SMOLFILE`,
+`BOXER_URLS`, `BOXER_MODE` and the others), and tells the agent to ask you to run `boxer trust`
+yourself. boxer's own `git` is also run
 with `core.fsmonitor`, hooks, the pager and external diff turned off, so a `.git/config` the guest
 writes cannot run a command when boxer reads the worktree's git state.
 
