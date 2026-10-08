@@ -1690,6 +1690,42 @@ func TestAChangedSetupListRunsOnARunningSandbox(t *testing.T) {
 	}
 }
 
+// A program the sandbox does not have exits 127 on every backend, with a boxer line naming it.
+// The texts are what each runtime printed for `run -- nosuchprog`.
+func TestAMissingProgramExits127(t *testing.T) {
+	for text, want := range map[string]bool{
+		"executable file `nosuchprog` not found in $PATH: No such file or directory\n":                                                        true, // smolvm, 255
+		"OCI runtime exec failed: exec failed: unable to start container process: exec: \"nosuchprog\": executable file not found in $PATH\n": true, // docker
+		"Error: failed to find target executable nosuchprog\nError: failed to start process 1 in container x\n":                               true, // Apple container, 1
+		"Error: failed to find target executable other\n":                                                                                     false,
+		"lots\nof\ntest\noutput\nnosuchprog not found in $PATH\n":                                                                             false,
+		"": false,
+	} {
+		if got := missingProgram("nosuchprog", text); got != want {
+			t.Errorf("%q: %v, want %v", text, got, want)
+		}
+	}
+	// End to end through Run: the fake runs the command on the host, so a program that prints
+	// smolvm's text and exits 255 is what smolvm does.
+	vmtest.Install(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ghostprog"), []byte("#!/bin/sh\necho 'executable file `ghostprog` not found in $PATH: No such file or directory' >&2\nexit 255\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	var out, errb bytes.Buffer
+	code, err := e.Run([]string{"ghostprog"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb})
+	if err != nil || code != 127 || !strings.Contains(errb.String(), "boxer: ghostprog: command not found in the sandbox") {
+		t.Fatalf("%d %v\n%s", code, err, errb.String())
+	}
+}
+
 // noAllowlist is the fake smolvm declaring what docker declares: no per-host egress allowlist.
 type noAllowlist struct{ vm.Client }
 

@@ -2146,6 +2146,12 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	if err != nil {
 		err = e.execError(err)
 	}
+	if err == nil && code != 0 && (missingProgram(argv[0], se.String()) || missingProgram(argv[0], so.String())) {
+		// Each runtime says it differently and exits differently: 255 on smolvm, 1 on podman and
+		// Apple container, 127 on docker, which prints it on stdout. A shell says 127, and so does boxer.
+		fmt.Fprintf(o.Stderr, "boxer: %s: command not found in the sandbox\n", argv[0])
+		code = 127
+	}
 	outcome := obs.OK
 	if err != nil || code != 0 {
 		outcome = obs.Failed
@@ -2167,6 +2173,18 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 		<-git
 	}
 	return code, err
+}
+
+// missingProgram reports a run whose program the runtime could not find, from what the runtime
+// printed: smolvm, docker and podman say "<prog>… not found in $PATH", Apple container "failed to
+// find target executable <prog>". Only a short stderr that names prog: a command that ran and
+// printed a line like it among others has its own exit status.
+func missingProgram(prog, stderr string) bool {
+	s := strings.TrimSpace(stderr)
+	if s == "" || strings.Count(s, "\n") > 2 || !strings.Contains(s, prog) {
+		return false
+	}
+	return strings.Contains(s, "not found in $PATH") || strings.Contains(s, "failed to find target executable")
 }
 
 // runMarker is set in the environment of every command `Run` starts, to that run's id.
