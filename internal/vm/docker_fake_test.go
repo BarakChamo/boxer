@@ -85,7 +85,7 @@ func TestAnInterruptStopsTheCommandWhenTheCLICannot(t *testing.T) {
 	signal.Notify(keep, syscall.SIGTERM)
 	defer signal.Stop(keep)
 	signalWhenStarted := func() {
-		for i := 0; i < 200; i++ {
+		for i := 0; i < 6000; i++ { // a minute: under a loaded -race run the fake can take seconds to start
 			if _, err := os.Stat(started); err == nil {
 				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 				return
