@@ -1482,6 +1482,9 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 			for i := len(done) - 1; i >= 0; i-- {
 				done[i].Rollback()
 			}
+			if len(names) > 1 {
+				err = wholeCommand(err, "install", h, pos, *user)
+			}
 			fmt.Fprintf(stderr, "boxer install %s: %v\n", h, err)
 			if len(names) > 1 {
 				fmt.Fprintf(stderr, "boxer: nothing was installed for %s either; every file is as it was\n", strings.Join(names, ", "))
@@ -1586,6 +1589,9 @@ func uninstallCmd(args []string, stdout, stderr io.Writer) int {
 			for i := len(done) - 1; i >= 0; i-- {
 				done[i].Rollback()
 			}
+			if len(names) > 1 {
+				err = wholeCommand(err, "uninstall", h, pos, *user)
+			}
 			report(h, r, err)
 			if len(names) > 1 {
 				fmt.Fprintf(stderr, "boxer: nothing was removed for %s either; every file is as it was\n", strings.Join(names, ", "))
@@ -1598,6 +1604,19 @@ func uninstallCmd(args []string, stdout, stderr io.Writer) int {
 		report(h, done[i], nil)
 	}
 	return 0
+}
+
+// wholeCommand puts the command that was run in place of the refused harness's own in err's fix
+// line. Every harness was put back, so running only the refused one again, as the line said,
+// installed that one alone.
+func wholeCommand(err error, verb, h string, pos []string, user bool) error {
+	flag := ""
+	if user {
+		flag = " --user"
+	}
+	one := "`boxer " + verb + " " + h + flag + "`"
+	all := "`boxer " + verb + " " + strings.Join(pos, " ") + flag + "`"
+	return errors.New(strings.ReplaceAll(err.Error(), one, all))
 }
 
 // cwdRoot returns (worktreeRoot, repoRoot) for config loading outside a resolved Env.

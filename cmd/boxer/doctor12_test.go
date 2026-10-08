@@ -90,6 +90,10 @@ func TestARefusedInstallOrUninstallLeavesEveryFile(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "boxer install gemini-cli") || !strings.Contains(out, "nothing was installed") {
 		t.Fatalf("install all: %d %s", code, out)
 	}
+	// Every harness was put back, so the fix repeats the whole command, not the refused harness.
+	if !strings.Contains(out, "run `boxer install all` again") || strings.Contains(out, "run `boxer install gemini-cli` again") {
+		t.Fatalf("install all: the fix line must repeat `boxer install all`: %s", out)
+	}
 	if after := snapshot(t, dir); after != before {
 		t.Fatalf("a refused install all wrote files:\nbefore %s\nafter  %s", before, after)
 	}
@@ -106,6 +110,10 @@ func TestARefusedInstallOrUninstallLeavesEveryFile(t *testing.T) {
 	}
 	if after := snapshot(t, dir); after != before {
 		t.Fatalf("a refused uninstall removed files:\nbefore %s\nafter  %s", before, after)
+	}
+	code, out = call(t, nil, "uninstall", "pi", "claude-code")
+	if code != 1 || !strings.Contains(out, "run `boxer uninstall pi claude-code` again") {
+		t.Fatalf("uninstall pi claude-code: the fix line must repeat the whole command: %d %s", code, out)
 	}
 }
 
