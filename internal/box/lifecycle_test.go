@@ -243,6 +243,28 @@ func TestDownOfAnAbsentSandboxClearsWhatItLeft(t *testing.T) {
 	}
 }
 
+// After a NOT_READY, only `up` waits for ready again. A setup list changed since made every other
+// command provision the sandbox again and then hold for ready_timeout, failing without running.
+func TestRunDoesNotWaitForReadyAfterNotReady(t *testing.T) {
+	e, _ := lifecycleEnv(t, "start = [\"true\"]\nready = \"false\"\nready_timeout = \"3s\"\nsetup = [\"echo one\"]\n")
+	e.RetryFailedSetup() // as `up`
+	if _, err := e.Ensure(true, false); err == nil {
+		t.Fatal("ready cannot pass")
+	}
+	e.retry = false // as `run`
+	e.Cfg.Setup = []string{"echo two"}
+	began := time.Now()
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatalf("run waited on ready: %v", err)
+	}
+	if took := time.Since(began); took > 2*time.Second {
+		t.Fatalf("run held for ready_timeout: %s", took)
+	}
+	if p := provisioned(e.Scope.Key); p != "unready" {
+		t.Fatalf("the sandbox is %q, and ready has not passed", p)
+	}
+}
+
 // A recreate onto a host port another process holds keeps the sandbox: it used to delete it, and
 // the new one failed to start with the port in use, which left nothing.
 func TestARecreateKeepsTheSandboxWhenAHostPortIsTaken(t *testing.T) {

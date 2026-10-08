@@ -647,6 +647,7 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	// it is running. A running one is not started again. Which `start` list its services run is
 	// kept: they are still running it.
 	launched := provisionedField(e.Scope.Key, 2)
+	wasUnready := provisioned(e.Scope.Key) == "unready"
 	setProvisioned(e.Scope.Key, "")
 	if ok && m.Running() {
 		// fall through to the provisioning steps; each skips what is already done
@@ -742,6 +743,13 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	// was running when it was taken.
 	if err := e.startServices(); err != nil {
 		return created, err
+	}
+	// After a NOT_READY only `up` waits for ready again. Anything else provisioning the sandbox
+	// once more (a setup list changed since) leaves it unready rather than hold its command for
+	// ready_timeout, as it does when nothing needed provisioning.
+	if wasUnready && !e.retry {
+		e.warnStartChanged()
+		return created, nil
 	}
 	if err := e.waitReady(); err != nil {
 		return created, err

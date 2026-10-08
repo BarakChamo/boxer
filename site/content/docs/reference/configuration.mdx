@@ -557,8 +557,9 @@ start = ["npm run dev"]
 `string`, default `""`.
 
 A command polled in the guest until it exits 0, before the sandbox is reported up. Empty means no
-wait. After a `NOT_READY`, `boxer up` waits for it again; `boxer run` does not, so a service that
-never comes up does not hold every command for `ready_timeout`.
+wait. After a `NOT_READY`, `boxer up` waits for it again; `boxer run` does not, even when it runs a
+changed `setup` list first, so a service that never comes up does not hold every command for
+`ready_timeout`.
 
 ```toml
 ready = "curl -sf http://127.0.0.1:3000/"
