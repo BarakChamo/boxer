@@ -71,8 +71,11 @@ boxer up [--detach | --recreate | --rebuild]
 Creates this scope's sandbox if it does not exist, starts it, runs `setup` and `start`, and waits
 for `ready`. It prints the name, the image and why it was chosen, and the mount. On a running
 sandbox whose `setup` failed or whose `ready` did not pass last time, it tries again rather than
-reporting it up. `--recreate` and `--rebuild` get the new image (pull, build or cache it) before
-deleting anything, so an image that cannot be had leaves the old sandbox as it was.
+reporting it up. `--recreate` and `--rebuild` get the new image (pull, build or cache it) and
+check that the fixed host ports in `network.ports` are free before deleting anything, so an image
+that cannot be had, or a port another process holds (`START_FAILED`, naming the port), leaves the
+old sandbox as it was. Interrupted while it creates or starts a new sandbox, it deletes what it
+had made and exits 130 or 143 with cause `INTERRUPTED`.
 
 | Flag | Default | |
 | --- | --- | --- |
@@ -237,7 +240,8 @@ deleted. It removes a boxer machine's directory that smolvm has not listed for a
 create ended partway leaves, with any boot process still running from it, and smolvm's
 `pack-staging-*` directories over an hour old, with any half-pulled image in them, while no `pack create` is running. boxer cleans up
 the same way itself when it is interrupted while caching an image or creating a sandbox, and `down`
-removes such a directory for its own sandbox. With nothing to take, it prints `nothing to reclaim`.
+removes such a directory for its own sandbox and ends a boot process still running from it, whether
+or not smolvm still lists the machine. Only smolvm's own processes are ended. With nothing to take, it prints `nothing to reclaim`.
 
 | Flag | Default | |
 | --- | --- | --- |
@@ -678,7 +682,7 @@ recorded, else `dev`.
 | `3` | For `status`, `url` and `open`, the sandbox exists and is stopped |
 | `4` | For `status`, `url` and `open`, this scope has no sandbox |
 | *n* | For `run`, the command's own exit code |
-| `130`, `143` | For `run`, boxer was interrupted (`SIGINT`, `SIGTERM`). It sends the same signal to the command and everything it started in the sandbox, and kills what is left three seconds later. The same for `run` and `up` interrupted during `setup` or `image_setup`, with cause `INTERRUPTED`; the step runs again on the next command |
+| `130`, `143` | For `run`, boxer was interrupted (`SIGINT`, `SIGTERM`). It sends the same signal to the command and everything it started in the sandbox, and kills what is left two seconds later. It waits up to 10 seconds for that, and a second signal ends it at once. The same for `run` and `up` interrupted during `setup` or `image_setup`, with cause `INTERRUPTED`; the step runs again on the next command. Interrupted while it creates or starts a sandbox, boxer deletes the sandbox it had begun, also with cause `INTERRUPTED` |
 
 A refusal prints `boxer: <reason>` on stderr with `scope`, `worktree`, `cause` and `fix` lines. The
 causes are listed under [errors](/docs/reference/json#errors). With

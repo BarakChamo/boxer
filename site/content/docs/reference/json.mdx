@@ -348,11 +348,11 @@ failed [MCP tool call](/docs/reference/mcp#tools) and a `*boxer.Error` in
 | `AMBIGUOUS_NAME` | A two-word name matches more than one sandbox; use the key |
 | `UNSUPPORTED` | The backend cannot do what the configuration asks, such as `allowlist` on docker, or a `user` on rootless podman, which maps you to the container's root |
 | `CREATE_FAILED` | The backend failed to create the sandbox, or another boxer is still creating it |
-| `START_FAILED` | The sandbox failed to start, or a `start` step could not be launched |
+| `START_FAILED` | The sandbox failed to start, a `start` step could not be launched, or `up --recreate` found a fixed host port in `network.ports` in use and kept the sandbox |
 | `PREP_FAILED` | A `prep.commands` line exited non-zero on the host |
 | `SETUP_FAILED` | A `setup` or `image_setup` line exited non-zero, or `user` cannot write the worktree |
 | `NOT_READY` | `ready` did not pass within `ready_timeout` |
-| `INTERRUPTED` | boxer was sent SIGINT or SIGTERM during `setup` or `image_setup`; it stopped the step in the sandbox, and the step runs again on the next command |
+| `INTERRUPTED` | boxer was sent SIGINT or SIGTERM during `setup` or `image_setup`, and stopped the step in the sandbox, which runs again on the next command; or while it created or started the sandbox, and deleted the sandbox it had begun |
 | `NO_FREE_PORT` | An `auto:` forward found no free host port |
 | `HARNESS_INSTALL_FAILED` | Inside mode could not install the harness in the guest |
 | `TRANSPORT_FAILED` | boxer could not read its marker back from the guest |

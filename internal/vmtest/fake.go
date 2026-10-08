@@ -25,6 +25,8 @@ import (
 // Each machine file holds four lines: state, worktree root, image, pack reference.
 const Script = `#!/bin/sh
 echo "$@" >> "$FAKE_LOG"
+# A CLI that does not end on SIGINT or SIGTERM, for the code that has to end it some other way.
+[ -n "$FAKE_IGNORE_SIGNALS" ] && trap '' INT TERM
 dir="$FAKE_STATE.d"; mkdir -p "$dir"
 image="${FAKE_IMAGE:-alpine}"
 verb="$1 $2"
@@ -155,6 +157,8 @@ case "$verb" in
       case "$1" in -n|--name) name="$2"; shift;; --branchable) branchable=1;; esac; shift
     done
     [ -f "$dir/$name" ] || { echo "Error: machine not found" >&2; exit 1; }
+    # FAKE_START_SLEEP holds a start open, before the machine runs, to interrupt.
+    [ "$state" = running ] && [ -n "$FAKE_START_SLEEP" ] && sleep "$FAKE_START_SLEEP" >/dev/null 2>&1
     # Branchability is a property of the current boot: a stop takes it away, exactly as the memfd
     # and the control socket go away with the process.
     [ "$state" = stopped ] && rm -f "$dir/$name.started" "$dir/$name.branchable"
@@ -253,6 +257,9 @@ case "$verb" in
           h=${*##*harness-}; touch "$dir/$name.harness-${h%% *}"; exit 0;;
       esac
     fi
+    # FAKE_STOP_SLEEP holds boxer's stop of an interrupted command open, as a sandbox that has
+    # stopped answering would.
+    case "$*" in *boxer-stop*) [ -n "$FAKE_STOP_SLEEP" ] && sleep "$FAKE_STOP_SLEEP" >/dev/null 2>&1;; esac
     # The mount-readiness probe. The fake ignores -w and runs in boxer's own directory, so it
     # answers for the guest instead: its mount is always the live worktree.
     case "$*" in *"boxer-mount-probe"*) exit 0;; esac

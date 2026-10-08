@@ -1697,9 +1697,11 @@ func TestAnInterruptedFirstUpLeavesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = <-done
+	// A refusal a library caller can read, not a bare *vm.Interrupted.
 	var intr *vm.Interrupted
-	if !errors.As(err, &intr) {
-		t.Fatalf("want an interruption, got %v", err)
+	var be *Error
+	if !errors.As(err, &intr) || !errors.As(err, &be) || be.Cause != "INTERRUPTED" {
+		t.Fatalf("want an INTERRUPTED refusal, got %v", err)
 	}
 	for _, p := range []string{lock, filepath.Join(stateRoot(), "last-used", e.Scope.Key), filepath.Join(stateRoot(), "locks", e.Scope.Key)} {
 		if _, err := os.Stat(p); err == nil {

@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BarakChamo/boxer/internal/scope"
 	"github.com/BarakChamo/boxer/internal/vm"
@@ -171,5 +175,172 @@ func TestAMissingProgramIsOneLine(t *testing.T) {
 	n := &held{w: &w}
 	if _, _ = n.Write([]byte("Password: ")); w.String() != "Password: " {
 		t.Fatalf("a prompt was held back: %q", w.String())
+	}
+}
+
+// waitForLog waits until the fake smolvm has been asked for verb.
+func waitForLog(t *testing.T, log, verb string) {
+	t.Helper()
+	// Generous: under `go test -race ./...` on a loaded host, reaching a verb took seconds.
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		if b, _ := os.ReadFile(log); strings.Contains(string(b), verb) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("smolvm was never asked to %s", verb)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A signal while a new sandbox started used to end boxer outright, between smolvm's create and
+// the end of its start: the machine was left in state `created`, its boot process running and
+// holding the forwarded ports, and nothing was printed. The signal is now caught, the sandbox the
+// call began is deleted, and the refusal says INTERRUPTED, as an *Error a library caller can read.
+func TestAnInterruptDuringTheStartRemovesTheNewSandbox(t *testing.T) {
+	e, log := lifecycleEnv(t, "")
+	// The test binary is kept alive whatever boxer does with the signal, so a boxer that does not
+	// catch it fails this test rather than ending the run.
+	keep := make(chan os.Signal, 1)
+	signal.Notify(keep, syscall.SIGTERM)
+	defer signal.Stop(keep)
+	t.Setenv("FAKE_START_SLEEP", "1")
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Ensure(true, false)
+		done <- err
+	}()
+	waitForLog(t, log, "machine start")
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	err := <-done
+	var be *Error
+	var intr *vm.Interrupted
+	if !errors.As(err, &be) || be.Cause != "INTERRUPTED" || !errors.As(err, &intr) || intr.Signal != syscall.SIGTERM {
+		t.Fatalf("want an INTERRUPTED refusal carrying SIGTERM, got %v", err)
+	}
+	if _, ok, _ := e.VM.Status(e.Scope.Key); ok {
+		t.Fatal("the sandbox the interrupted call began is still there")
+	}
+	for _, p := range []string{filepath.Join(stateRoot(), "last-used", e.Scope.Key), filepath.Join(stateRoot(), "locks", e.Scope.Key)} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s was left behind", p)
+		}
+	}
+}
+
+// `down` on a sandbox smolvm no longer lists still asks smolvm to delete it, which is what ends a
+// boot process a killed create or start left holding the sandbox's ports (vm.Client.Delete).
+func TestDownOfAnAbsentSandboxClearsWhatItLeft(t *testing.T) {
+	e, log := lifecycleEnv(t, "")
+	if err := e.Down(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "machine delete -n "+e.Scope.Key) {
+		t.Fatalf("down of an absent sandbox did not clear it:\n%s", b)
+	}
+}
+
+// A recreate onto a host port another process holds keeps the sandbox: it used to delete it, and
+// the new one failed to start with the port in use, which left nothing.
+func TestARecreateKeepsTheSandboxWhenAHostPortIsTaken(t *testing.T) {
+	e, log := lifecycleEnv(t, "")
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close() //nolint:errcheck // the test's own listener
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	e.Cfg.Network.Ports = []string{port + ":8081"}
+	_, err = e.Ensure(true, true)
+	var be *Error
+	if !errors.As(err, &be) || be.Cause != "START_FAILED" || !strings.Contains(be.Reason, port) || !strings.Contains(be.Fix, port) {
+		t.Fatalf("want START_FAILED naming port %s, got %v", port, err)
+	}
+	if _, ok, _ := e.VM.Status(e.Scope.Key); !ok {
+		t.Fatal("the sandbox was deleted")
+	}
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), "machine delete") {
+		t.Fatalf("the sandbox was deleted:\n%s", b)
+	}
+}
+
+// Which forwards are checked, and on which address: the sandbox's own ports and `auto:` are not.
+func TestBusyHostPorts(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close() //nolint:errcheck // the test's own listener
+	_, p, _ := net.SplitHostPort(l.Addr().String())
+	n, _ := strconv.Atoi(p)
+	rng := strconv.Itoa(n-1) + "-" + p + ":8000-8001"
+	for _, c := range []struct {
+		spec []string
+		own  map[string]string
+		want string
+	}{
+		{[]string{p + ":80"}, nil, "127.0.0.1:" + p},
+		{[]string{"127.0.0.1:" + p + ":80/tcp"}, nil, "127.0.0.1:" + p},
+		{[]string{p}, nil, "127.0.0.1:" + p},
+		{[]string{rng}, nil, "127.0.0.1:" + p},
+		{[]string{p + ":80"}, map[string]string{"80": p}, ""}, // the sandbox's own
+		{[]string{p + ":80/udp", "auto:80"}, nil, ""},
+	} {
+		if got := strings.Join(busyHostPorts(c.spec, c.own), ","); got != c.want {
+			t.Errorf("%v (own %v): busy %q, want %q", c.spec, c.own, got, c.want)
+		}
+	}
+}
+
+// An interrupted step waits for its stop in the sandbox, but not for ever and not past a second
+// signal: a sandbox that no longer answered held boxer until it was killed.
+func TestTheStopOfAnInterruptedStepIsBounded(t *testing.T) {
+	// The test binary is kept alive whatever boxer does with the second signal.
+	keep := make(chan os.Signal, 2)
+	signal.Notify(keep, syscall.SIGTERM)
+	defer signal.Stop(keep)
+	for _, c := range []struct {
+		name, says string
+		second     bool
+	}{
+		{"timeout", "did not finish", false},
+		{"second signal", "second signal", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			defer func(was time.Duration) { stopRunTimeout = was }(stopRunTimeout)
+			if !c.second {
+				stopRunTimeout = 500 * time.Millisecond
+			}
+			e, log := lifecycleEnv(t, "setup = [\"kill -TERM $PPID; exec sleep 5\"]\n")
+			t.Setenv("FAKE_STOP_SLEEP", "3")
+			done := make(chan error, 1)
+			go func() {
+				_, err := e.Ensure(true, false)
+				done <- err
+			}()
+			waitForLog(t, log, "boxer-stop")
+			stopping := time.Now()
+			// The abandoned stop is still the fake's to finish, in this test's directories, which
+			// are removed only after it has.
+			t.Cleanup(func() { time.Sleep(time.Until(stopping.Add(4 * time.Second))) })
+			if c.second {
+				if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := <-done
+			var be *Error
+			if !errors.As(err, &be) || be.Cause != "INTERRUPTED" || !strings.Contains(be.Reason, c.says) {
+				t.Fatalf("want an INTERRUPTED refusal saying %q, got %v", c.says, err)
+			}
+			if took := time.Since(stopping); took > 2*time.Second {
+				t.Fatalf("boxer waited %s on a stop that does not finish", took)
+			}
+		})
 	}
 }

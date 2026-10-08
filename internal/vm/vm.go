@@ -365,11 +365,26 @@ func (c Client) interruptible(args []string) (out string, pid int, sig syscall.S
 		}
 		return stdout.String(), cmd.Process.Pid, 0, nil
 	case s := <-sigs:
+		// smolvm is given the signal and a moment to act on it. One that has not ended by then, or
+		// a second signal, ends it: the caller cleans up after it either way, and a boxer that waited
+		// for ever on a CLI that ignored the signal could only be killed, which cleans up nothing.
 		_ = cmd.Process.Signal(s)
-		<-done
+		select {
+		case <-done:
+		case <-sigs:
+			_ = cmd.Process.Kill()
+			<-done
+		case <-time.After(KillAfter):
+			_ = cmd.Process.Kill()
+			<-done
+		}
 		return "", cmd.Process.Pid, s.(syscall.Signal), nil
 	}
 }
+
+// KillAfter is how long an interrupted CLI, or a command interrupted in the sandbox, is given to
+// end on the signal before it is killed.
+const KillAfter = 2 * time.Second
 
 // retryWhileLocked calls f until it stops reporting smolvm's store as locked, backing off between
 // attempts. Only for operations that are safe to repeat when they failed to take effect.
@@ -455,13 +470,11 @@ var (
 // reclaimHeadlessBootVMs ends smolvm `_boot-vm` processes whose machine directory is gone. smolvm
 // now and then leaves one running after the machine it boots was deleted, reparented to init and
 // listed nowhere, holding its guest's memory; a host was found with ten, up to twelve days old.
-// What singles one out is that its boot-config lies under base, our own smolvm cache, and that
-// machine directory no longer exists: nothing can start, stop or reach that machine any more. The
-// parent being init narrows nothing on macOS, where every healthy boot process is reparented to
-// it too; it only spares one whose launching CLI is still alive and may yet clean up after it.
-//
-// The boot-config path is the command's last argument and may contain spaces (a home directory
-// with one), so it is everything after "_boot-vm ", not the last whitespace-separated field.
+// What singles one out is that it is the smolvm binary's, its boot-config lies under base, our own
+// smolvm cache, and that machine directory no longer exists: nothing can start, stop or reach that
+// machine any more. The parent being init narrows nothing on macOS, where every healthy boot
+// process is reparented to it too; it only spares one whose launching CLI is still alive and may
+// yet clean up after it.
 func reclaimHeadlessBootVMs(base string, dry bool) []string {
 	if base == "" {
 		return nil
@@ -472,12 +485,10 @@ func reclaimHeadlessBootVMs(base string, dry bool) []string {
 	}
 	var out []string
 	for _, line := range strings.Split(string(ps), "\n") {
-		f := strings.Fields(line)
-		_, cfg, ok := strings.Cut(line, " _boot-vm ")
-		if len(f) < 4 || f[1] != "1" || !ok {
+		pid, ppid, cfg, ok := bootProcess(line)
+		if !ok || ppid != 1 {
 			continue
 		}
-		cfg = strings.TrimSpace(cfg)
 		dir := filepath.Dir(cfg)
 		if filepath.Base(cfg) != "boot-config.json" || filepath.Dir(dir) != filepath.Clean(base) {
 			continue
@@ -485,12 +496,8 @@ func reclaimHeadlessBootVMs(base string, dry bool) []string {
 		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		pid, err := strconv.Atoi(f[0])
-		if err != nil || pid <= 1 {
-			continue
-		}
 		if dry || endProcess(pid) == nil {
-			out = append(out, "smolvm boot process "+f[0])
+			out = append(out, "smolvm boot process "+strconv.Itoa(pid))
 		}
 	}
 	return out

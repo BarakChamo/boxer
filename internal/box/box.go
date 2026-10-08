@@ -489,13 +489,13 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	touchLastUsed(e.Scope.Key)
 	// A call that ends with no sandbox, refused or interrupted before one was made, takes back the
 	// stamp and the lock file it just wrote: they described a sandbox that never existed. After
-	// the unlock, which is why it is deferred first.
+	// the unlock, which is why it is deferred first. The stamp goes only with a lock nobody else
+	// holds: another boxer waiting on the lock is about to make the sandbox the stamp describes.
 	absent := false
 	defer func() {
 		if err != nil && absent && !created {
-			if _, ok, serr := e.VM.Status(e.Scope.Key); serr == nil && !ok {
+			if _, ok, serr := e.VM.Status(e.Scope.Key); serr == nil && !ok && removeUnheldLock(filepath.Join(stateRoot(), "locks", e.Scope.Key)) {
 				_ = os.Remove(filepath.Join(stateRoot(), "last-used", e.Scope.Key))
-				removeUnheldLock(filepath.Join(stateRoot(), "locks", e.Scope.Key))
 			}
 		}
 	}()
@@ -505,6 +505,60 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		return false, err
 	}
 	defer unlock()
+	// SIGINT and SIGTERM are caught from here until the sandbox is up and its user matched, the
+	// stretch in which a signal used to end boxer outright: between smolvm's `machine create`
+	// returning and the start, during the start, or while the mount came up. That left a machine in
+	// state `created` with its boot process running and holding the forwarded ports, and printed
+	// nothing. A signal is now noticed at the next step, a sandbox this call created is deleted, and
+	// the refusal says so. The steps after this have their own handling (guestExec).
+	watch := make(chan os.Signal, 1)
+	signal.Notify(watch, syscall.SIGINT, syscall.SIGTERM)
+	watching := true
+	unwatch := func() {
+		if watching {
+			signal.Stop(watch)
+			watching = false
+		}
+	}
+	signalled := func() syscall.Signal {
+		select {
+		case s := <-watch:
+			sig, _ := s.(syscall.Signal)
+			return sig
+		default:
+			return 0
+		}
+	}
+	// began is set once a create has been asked for: from then on an interrupt deletes the machine.
+	began := false
+	defer func() {
+		unwatch()
+		var be *Error
+		if errors.As(err, &be) && be.Cause == "INTERRUPTED" {
+			return
+		}
+		var intr *vm.Interrupted
+		sig := signalled()
+		if errors.As(err, &intr) && sig == 0 {
+			sig = intr.Signal
+		}
+		if sig == 0 {
+			return
+		}
+		// Deleted with whatever the create left: the machine, its directory and its boot process.
+		// Nothing about the signal is carried into the delete, which runs to its end.
+		if began {
+			_ = e.deleteVM()
+		}
+		err = e.interruptedProvision(sig, began)
+		created = false
+	}()
+	checkpoint := func() error {
+		if sig := signalled(); sig != 0 {
+			return &vm.Interrupted{Signal: sig}
+		}
+		return nil
+	}
 	// Host-side prep runs alongside provisioning rather than before it. It touches only the
 	// worktree, and provisioning touches only the backend, so the two have nothing to contend
 	// over — and a pack boot is ~1.6s of otherwise dead time to install into. Joined before
@@ -542,6 +596,9 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		if err := e.obtainImage(); err != nil {
 			return false, err
 		}
+		if err := e.portsFree(m); err != nil {
+			return false, err
+		}
 		if err := e.deleteVM(); err != nil {
 			return false, err
 		}
@@ -561,6 +618,10 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 			fmt.Fprintf(e.Stderr, "boxer: warning: this worktree's sandbox on %s is still there, and shares its volumes with the new one on %s; "+
 				"remove it with: BOXER_BACKEND=%s boxer down\n", prev, e.VM.Name(), prev)
 		}
+		if err := checkpoint(); err != nil {
+			return false, err
+		}
+		began = true
 		if err := e.create(); err != nil {
 			return false, err
 		}
@@ -592,6 +653,9 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	} else if err := e.VM.Start(e.Scope.Key); err != nil {
 		return created, e.startError(err)
 	}
+	if err := checkpoint(); err != nil {
+		return created, err
+	}
 	if err := e.awaitMount(10); err != nil {
 		// A container can keep the stale mount for its whole life rather than for a second, so
 		// waiting longer is not the fix: a new container gets a new mount. Only for one this call
@@ -618,6 +682,12 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	// there yet, and is matched once image_setup has run.
 	userLater, err := e.matchUserUID(false)
 	if err != nil {
+		return created, err
+	}
+	// The sandbox is whole from here; a signal now stops the step it arrives in, and the sandbox
+	// stays. One that arrived before this is still acted on.
+	unwatch()
+	if err := checkpoint(); err != nil {
 		return created, err
 	}
 	// URLs are registered alongside setup rather than after it: they depend only on the host
@@ -839,6 +909,82 @@ func (e *Env) obtainImage() error {
 	}
 	return e.fail(&Error{Reason: fmt.Sprintf("the image %s could not be obtained, so the sandbox was kept: %v", image, err),
 		Cause: "CREATE_FAILED", Scope: e.Scope, Fix: "check `image` in boxer.toml, then: boxer up --recreate"})
+}
+
+// portsFree refuses a recreate when a fixed host port the configuration forwards is held by another
+// process: the working sandbox was deleted, and the new one then failed to start with the port in
+// use, which left nothing. A port the sandbox m holds itself is its own to give up. Which fixed
+// ports it holds is not recorded, so when one is busy and m is running, m is stopped to find out,
+// and started again, with its services, when the port turns out to be someone else's.
+func (e *Env) portsFree(m vm.Machine) error {
+	busy := busyHostPorts(e.Cfg.Network.Ports, PortsOf(m))
+	if len(busy) > 0 && m.Running() {
+		if err := e.stopVM(); err != nil {
+			return e.backendError(err)
+		}
+		if busy = busyHostPorts(e.Cfg.Network.Ports, PortsOf(m)); len(busy) == 0 {
+			return nil // the recreate deletes it next
+		}
+		if err := e.VM.Start(e.Scope.Key); err != nil {
+			return e.startError(err)
+		}
+		e.resumeServices("the port check")
+	}
+	if len(busy) == 0 {
+		return nil
+	}
+	_, port, _ := net.SplitHostPort(busy[0])
+	return e.fail(&Error{Reason: "host port " + strings.Join(busy, ", ") + " in network.ports is in use by another process, so the sandbox was kept rather than recreated",
+		Cause: "START_FAILED", Scope: e.Scope,
+		Fix: "lsof -nP -iTCP:" + port + " -sTCP:LISTEN names what holds it; stop that, or change network.ports in boxer.toml, then: boxer up --recreate"})
+}
+
+// busyHostPorts lists the fixed TCP host ports, as address:port, that spec forwards and that
+// cannot be listened on now, leaving out the ports in own. `auto:` forwards take a free port when
+// the sandbox is created, and UDP and SCTP forwards are not checked.
+func busyHostPorts(spec []string, own map[string]string) []string {
+	mine := map[string]bool{}
+	for _, h := range own {
+		mine[h] = true
+	}
+	var busy []string
+	for _, p := range spec {
+		p, proto, _ := strings.Cut(p, "/")
+		if proto != "" && proto != "tcp" {
+			continue
+		}
+		addr, rest := "127.0.0.1", p
+		if strings.HasPrefix(p, "[") {
+			if i := strings.Index(p, "]:"); i > 0 {
+				addr, rest = p[1:i], p[i+2:]
+			}
+		} else if f := strings.Split(p, ":"); len(f) == 3 {
+			addr, rest = f[0], f[1]+":"+f[2]
+		}
+		host, _, _ := strings.Cut(rest, ":")
+		lo, hi, ranged := strings.Cut(host, "-")
+		if !ranged {
+			hi = lo
+		}
+		first, err1 := strconv.Atoi(lo)
+		last, err2 := strconv.Atoi(hi)
+		if err1 != nil || err2 != nil {
+			continue // auto:, or something Validate refused
+		}
+		for n := first; n <= last && n-first < 1024; n++ {
+			port := strconv.Itoa(n)
+			at := net.JoinHostPort(addr, port)
+			if mine[port] || slices.Contains(busy, at) {
+				continue
+			}
+			if l, err := net.Listen("tcp", at); err == nil {
+				_ = l.Close()
+			} else {
+				busy = append(busy, at)
+			}
+		}
+	}
+	return busy
 }
 
 func (e *Env) create() (err error) {
@@ -2562,8 +2708,9 @@ func (e *Env) guestExec(o vm.ExecOpts, argv []string) (code int, sig syscall.Sig
 	// The container drivers stop the command through Interrupt while their CLI still waits on it,
 	// and end the CLI after; smolvm's passes the signal on. Either way the guest is stopped once.
 	var once sync.Once
+	var stopResult error // read only once the stop has finished
 	stop := func(s syscall.Signal) {
-		once.Do(func() { stopErr = e.stopRun(id, s) })
+		once.Do(func() { stopResult = e.stopRun(id, s) })
 	}
 	o.Interrupt = func(s os.Signal) {
 		if sg, ok := s.(syscall.Signal); ok {
@@ -2588,14 +2735,33 @@ func (e *Env) guestExec(o vm.ExecOpts, argv []string) (code int, sig syscall.Sig
 	case s := <-sigs:
 		sig, _ = s.(syscall.Signal)
 	}
-	stop(sig)
+	// The stop is waited for, but not for ever, and not past a second signal: a sandbox that no
+	// longer answers held boxer with no way out short of a kill. The stop's own error is read only
+	// once it has finished.
+	stopped := make(chan struct{})
+	go func() { stop(sig); close(stopped) }()
+	var gaveUp error
+	select {
+	case <-stopped:
+	case <-sigs:
+		gaveUp = errors.New("a second signal ended boxer before the stop finished")
+	case <-time.After(stopRunTimeout):
+		gaveUp = fmt.Errorf("the stop did not finish within %s", stopRunTimeout)
+	}
+	if gaveUp != nil {
+		return 128 + int(sig), sig, gaveUp, nil
+	}
 	// The exec ends with its command. One that does not is abandoned, not waited on for ever.
 	select {
 	case r = <-done:
+	case <-sigs:
 	case <-time.After(5 * time.Second):
 	}
-	return r.code, sig, stopErr, r.err
+	return r.code, sig, stopResult, r.err
 }
+
+// stopRunTimeout bounds how long an interrupted boxer waits for stopRun.
+var stopRunTimeout = 10 * time.Second
 
 // interrupted is the refusal for provisioning that boxer was signalled out of, during what. It
 // unwraps to *vm.Interrupted, which sets the exit status: 128 plus the signal, as a shell's.
@@ -2608,10 +2774,22 @@ func (e *Env) interrupted(what string, sig syscall.Signal, stopErr error) error 
 		Fix: "boxer up (the interrupted " + what + " runs again)", err: &vm.Interrupted{Signal: sig}})
 }
 
+// interruptedProvision is the refusal for provisioning boxer was signalled out of before setup:
+// while the sandbox was being created, started or checked. removed says the sandbox this call had
+// begun to create was deleted with it. It unwraps to *vm.Interrupted, as interrupted does.
+func (e *Env) interruptedProvision(sig syscall.Signal, removed bool) error {
+	reason := "interrupted while the sandbox was being provisioned"
+	if removed {
+		reason = "interrupted while the sandbox was being created; removed what had been made of it"
+	}
+	return e.fail(&Error{Reason: reason, Cause: "INTERRUPTED", Scope: e.Scope, Fix: "boxer up", err: &vm.Interrupted{Signal: sig}})
+}
+
 // stopRun sends sig to every guest process that carries run id's marker, which is the command
-// and everything it started, and kills what is still there three seconds later. The processes
-// are found through /proc rather than a process group: without a terminal there is no group to
-// signal, and a marker in the environment follows a child that detached itself.
+// and everything it started, and kills what is still there two seconds later: the same grace an
+// interrupted runtime CLI is given (vm.KillAfter). The processes are found through /proc rather
+// than a process group: without a terminal there is no group to signal, and a marker in the
+// environment follows a child that detached itself.
 func (e *Env) stopRun(id string, sig syscall.Signal) error {
 	name := "TERM"
 	if sig == syscall.SIGINT {
@@ -2619,7 +2797,7 @@ func (e *Env) stopRun(id string, sig syscall.Signal) error {
 	}
 	script := `pids() { for d in /proc/[0-9]*; do tr '\0' '\n' < $d/environ 2>/dev/null | grep -qxF "$1" && echo ${d#/proc/}; done; }
 p=$(pids "$1"); [ -n "$p" ] && kill -$2 $p 2>/dev/null
-n=0; while [ $n -lt 3 ] && [ -n "$(pids "$1")" ]; do sleep 1; n=$((n+1)); done
+n=0; while [ $n -lt 2 ] && [ -n "$(pids "$1")" ]; do sleep 1; n=$((n+1)); done
 p=$(pids "$1"); [ -n "$p" ] && kill -KILL $p 2>/dev/null; exit 0`
 	out, code, err := e.rootOutput("sh", "-c", script, "boxer-stop", runMarker+"="+id, name)
 	if err == nil && code != 0 {
@@ -2880,8 +3058,19 @@ func (e *Env) IdentityArgs() []string {
 // Down stops and deletes the scope's VM. Absence is not an error.
 func (e *Env) Down() error {
 	_, ok, err := e.Exists()
-	if err != nil || !ok {
+	if err != nil {
 		return err
+	}
+	if !ok {
+		// What a killed create or start can leave without a machine to list: on smolvm, a boot
+		// process still holding the sandbox's forwarded ports, and its directory. A delete of the
+		// absent machine clears them; deleting what is absent is not an error on any backend. Not
+		// while another boxer holds the scope, which may be creating the machine right now.
+		if unlock, free := TryLockScope(e.Scope.Key); free {
+			_ = e.VM.Delete(e.Scope.Key)
+			unlock()
+		}
+		return nil
 	}
 	return e.deleteVM()
 }
