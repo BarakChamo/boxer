@@ -1281,7 +1281,9 @@ func TestAStoreLockNeitherFailsTheCreateNorCondemnsThePack(t *testing.T) {
 func TestSetupFailureNamesTheRefusedHost(t *testing.T) {
 	vmtest.Install(t)
 	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"setup = [\"false\"]\n")
-	stamp := `[{"timestamp":"` + time.Now().Add(time.Second).UTC().Format(time.RFC3339) + `","operation":"resolve","dest":"registry.npmjs.org"}]`
+	// An hour ahead, not a second: DeniedHosts keeps entries stamped at or after the setup step
+	// started, and under -race on a loaded host that start came more than a second after this.
+	stamp := `[{"timestamp":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","operation":"resolve","dest":"registry.npmjs.org"}]`
 	vmtest.SetEgress(t, stamp)
 	e, err := Resolve(dir, "", scope.Identity{})
 	if err != nil {
