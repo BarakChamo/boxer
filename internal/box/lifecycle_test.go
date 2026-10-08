@@ -145,3 +145,31 @@ func TestTheRunEgressFixNamesTheRecreate(t *testing.T) {
 		t.Fatalf("stderr: %s", errb.String())
 	}
 }
+
+// A program smolvm cannot find is one line, boxer's, not smolvm's raw one and then boxer's.
+// Stderr is held back only while it could be smolvm's line: anything else, a prompt with no
+// newline included, passes the moment it arrives.
+func TestAMissingProgramIsOneLine(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ghostprog"), []byte("#!/bin/sh\necho 'executable file `ghostprog` not found in $PATH: No such file or directory' >&2\nexit 255\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	e, _ := lifecycleEnv(t, "")
+	var out, errb bytes.Buffer
+	code, err := e.Run([]string{"ghostprog"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb})
+	if err != nil || code != 127 || errb.String() != "boxer: ghostprog: command not found in the sandbox\n" {
+		t.Fatalf("%d %v %q", code, err, errb.String())
+	}
+	errb.Reset()
+	mine := "echo 'executable file `x` is mine' >&2; echo more >&2; exit 3"
+	if code, _ := e.Run([]string{"sh", "-c", mine}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb}); code != 3 ||
+		errb.String() != "executable file `x` is mine\nmore\n" {
+		t.Fatalf("a program's own stderr was changed: %d %q", code, errb.String())
+	}
+	var w bytes.Buffer
+	n := &notFoundLine{w: &w}
+	if _, _ = n.Write([]byte("Password: ")); w.String() != "Password: " {
+		t.Fatalf("a prompt was held back: %q", w.String())
+	}
+}
