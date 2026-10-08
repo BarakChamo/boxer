@@ -421,7 +421,7 @@ func (c Client) Pack(image, stub string) (string, error) {
 		}
 		// smolvm stages the image in a directory of its own, and one it was stopped in, or that
 		// failed, was left behind empty, one per attempt.
-		removeEmptyStaging(newEntries(staging, packStaging()))
+		removeStaging(newEntries(staging, packStaging()))
 		if sig != 0 {
 			c.reclaimPackMachines(false, func(p int) bool { return p == pid })
 			return &Interrupted{Signal: sig}
@@ -443,7 +443,7 @@ func (c Client) ReclaimPackMachines(dry bool) []string {
 	out := c.reclaimPackMachines(dry, func(pid int) bool { return syscall.Kill(pid, 0) == syscall.ESRCH })
 	out = append(out, c.reclaimUnlistedMachines(time.Now(), dry)...)
 	if !dry {
-		removeEmptyStaging(olderThan(packStaging(), time.Hour))
+		removeStaging(olderThan(packStaging(), time.Hour))
 	}
 	return append(out, reclaimHeadlessBootVMs(smolvmMachinesDir(), dry)...)
 }

@@ -234,8 +234,8 @@ another one after `backend` changed is named the next time this worktree's sandb
 On smolvm it also stops and removes the machine a killed `pack create` booted, which smolvm does
 not list, and ends a smolvm `_boot-vm` process left running after its machine's directory was
 deleted. It removes a boxer machine's directory that smolvm has not listed for an hour, which a
-create ended partway leaves, with any boot process still running from it, and smolvm's empty
-`pack-staging-*` directories over an hour old while no `pack create` is running. boxer cleans up
+create ended partway leaves, with any boot process still running from it, and smolvm's
+`pack-staging-*` directories over an hour old, with any half-pulled image in them, while no `pack create` is running. boxer cleans up
 the same way itself when it is interrupted while caching an image or creating a sandbox, and `down`
 removes such a directory for its own sandbox. With nothing to take, it prints `nothing to reclaim`.
 

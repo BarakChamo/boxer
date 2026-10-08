@@ -10,9 +10,10 @@ import (
 )
 
 // What smolvm leaves on disk when it is stopped partway: a machine directory for a machine it
-// never recorded, and an empty staging directory per interrupted `pack create`. Neither is listed
-// anywhere, so nothing but boxer will ever remove them, and boxer removes only its own: a
-// directory whose machine name is a boxer scope key, or a staging directory with nothing in it.
+// never recorded, and a staging directory per interrupted `pack create`, empty or holding a
+// half-pulled image. Neither is listed anywhere, so nothing but boxer will ever remove them, and
+// boxer removes only what is plainly abandoned: a directory whose machine name is a boxer scope
+// key, or a staging directory while no `pack create` is running.
 
 // scopeName is a boxer sandbox's machine name: a scope key, or a fork child of one.
 var scopeName = regexp.MustCompile(`^sb-[0-9a-f]{12}(-f[0-9]+)?$`)
@@ -133,10 +134,11 @@ func olderThan(paths []string, age time.Duration) []string {
 	return out
 }
 
-// removeEmptyStaging removes the staging directories in dirs that are empty, unless a `pack
-// create` is running anywhere on the host: a live one's staging directory is empty while it pulls.
-// os.Remove refuses a directory with anything in it, which is the other half of the guard.
-func removeEmptyStaging(dirs []string) {
+// removeStaging removes the staging directories in dirs, with what is in them, unless a `pack
+// create` is running anywhere on the host: a live one stages its image there. One that is not
+// running left them for good, empty or holding a half-pulled image (71 MB, on a host where an
+// image cache was interrupted before boxer stopped the pack properly).
+func removeStaging(dirs []string) {
 	if len(dirs) == 0 {
 		return
 	}
@@ -144,6 +146,6 @@ func removeEmptyStaging(dirs []string) {
 		return
 	}
 	for _, d := range dirs {
-		_ = os.Remove(d)
+		_ = os.RemoveAll(d)
 	}
 }

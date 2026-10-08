@@ -132,10 +132,10 @@ func TestUnlistedMachineDirectoriesAreReclaimed(t *testing.T) {
 	}
 }
 
-// A pack that failed or was interrupted removes the empty staging directory smolvm made for it,
-// and the sweep removes empty ones over an hour old. One with something in it is never touched,
-// and nothing is while a pack create is running.
-func TestEmptyPackStagingIsRemoved(t *testing.T) {
+// A pack that failed or was interrupted removes the staging directory smolvm made for it, and the
+// sweep removes ones over an hour old, a half-pulled image in them included. Nothing is touched
+// while a pack create is running.
+func TestPackStagingIsRemoved(t *testing.T) {
 	c, _ := vmtest.Install(t)
 	vms := packMachines(t)
 	cache := filepath.Dir(vms)
@@ -176,7 +176,8 @@ func TestEmptyPackStagingIsRemoved(t *testing.T) {
 	}
 	ps = ""
 	c.ReclaimPackMachines(false)
-	for d, keep := range map[string]bool{stale: false, fresh: true, full: true} {
+	// A stale one holding a half-pulled image goes too: no pack create is running to finish it.
+	for d, keep := range map[string]bool{stale: false, fresh: true, full: false} {
 		if _, err := os.Stat(d); (err == nil) != keep {
 			t.Errorf("%s: present=%v, want %v", d, err == nil, keep)
 		}
