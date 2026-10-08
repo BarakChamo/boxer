@@ -420,11 +420,13 @@ func TestAnInterruptedPackLeavesNoMachine(t *testing.T) {
 		_, err := c.Pack("alpine", filepath.Join(t.TempDir(), "p"))
 		done <- err
 	}()
-	for i := 0; ; i++ {
+	// Generous: under `go test -race -count=3 ./...` the fake once took over two seconds to get
+	// here, and the test failed on a host that was only busy.
+	for deadline := time.Now().Add(30 * time.Second); ; {
 		if m, _ := filepath.Glob(filepath.Join(vms, "*", "name")); len(m) > 0 {
 			break
 		}
-		if i > 200 {
+		if time.Now().After(deadline) {
 			t.Fatal("the fake never booted its pack machine")
 		}
 		time.Sleep(10 * time.Millisecond)
