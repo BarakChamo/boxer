@@ -275,6 +275,32 @@ func TestTheTagIsRecognisedAsEachRuntimeReportsIt(t *testing.T) {
 	}
 }
 
+// A run in a sandbox someone else built records the tag it booted. It recorded the Dockerfile's
+// shared base name, which is no image anyone could run or replay.
+func TestTheRunRecordNamesTheBuiltTag(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("BOXER_PACKS", t.TempDir())
+	vmtest.Install(t)
+	fakeDocker(t, "0123456789abcdef0123")
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"build = \"Dockerfile\"\n")
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM alpine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := Resolve(dir, "", scope.Identity{})
+	e.Stderr = io.Discard
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := Resolve(dir, "", scope.Identity{}) // a later process, which built nothing
+	again.Stderr = io.Discard
+	if code, err := again.Run([]string{"true"}, RunOpts{Stdin: strings.NewReader("")}); code != 0 || err != nil {
+		t.Fatal(code, err)
+	}
+	if r, ok := ReadRunRecord(again.Scope.Key); !ok || r.Image != again.scopeTag() {
+		t.Fatalf("recorded %q, want %q", r.Image, again.scopeTag())
+	}
+}
+
 // --rebuild drops the environment pack of a built image. On smolvm the pack is keyed by the
 // archive, which a fresh process has not built yet, so the drop missed it and the rebuild booted
 // the stale pack.
