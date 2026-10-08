@@ -411,6 +411,19 @@ func stopRmCmd(verb string, args []string, stdin io.Reader, stdout, stderr io.Wr
 	// to a person's sandboxes on a runtime they were not thinking about.
 	ms, listed := listMachines(*everywhere, stderr)
 	failed := map[bool]int{true: 0, false: 1}[listed]
+	// A backend that did not answer leaves "nothing matched" meaningless, for a name and a filter
+	// alike: what was asked for may well be on it. --json once printed [] for a filter, which a
+	// caller reads as success.
+	unavailable := func(what string) int {
+		fix := "boxer doctor"
+		if !*everywhere {
+			fix = box.StartBackend(hostBackend(), runtime.GOOS)
+		}
+		err := &box.Error{Reason: "could not look for " + what + ": a backend is not answering (above)", Cause: "BACKEND_UNAVAILABLE", Fix: fix}
+		emit(stdout, errorRow(err), *asJSON)
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	var targets []hostMachine
 	switch {
 	case *all:
@@ -433,21 +446,15 @@ func stopRmCmd(verb string, args []string, stdin io.Reader, stdout, stderr io.Wr
 		var err error
 		if targets, err = selectMachines(ms, names, *gone, *stopped); err != nil {
 			if !listed {
-				// The name may well be on the backend that did not answer: "no sandbox named"
-				// would send the reader looking for a typo.
-				fix := "boxer doctor"
-				if !*everywhere {
-					fix = box.StartBackend(hostBackend(), runtime.GOOS)
-				}
-				err = &box.Error{Reason: fmt.Sprintf("could not look for %s: a backend is not answering (above)", strings.Join(names, ", ")),
-					Cause: "BACKEND_UNAVAILABLE", Fix: fix}
-				emit(stdout, errorRow(err), *asJSON)
-				fmt.Fprintln(stderr, err)
-				return 1
+				// "no sandbox named" would send the reader looking for a typo.
+				return unavailable(strings.Join(names, ", "))
 			}
 			fmt.Fprintf(stderr, "boxer: %v\n", err)
 			return 1
 		}
+	}
+	if len(targets) == 0 && !listed && (*all || *gone || *stopped) {
+		return unavailable("the sandboxes to " + verb)
 	}
 	if len(targets) == 0 {
 		if out.Mode == cli.JSON {

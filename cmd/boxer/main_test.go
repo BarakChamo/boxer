@@ -1130,15 +1130,16 @@ func TestABackendThatIsDownHasACause(t *testing.T) {
 	}
 }
 
-// down, down --scope, stop NAME and rm NAME with the backend down say so with a cause and a fix,
-// in JSON when asked: down printed raw text even under --json, and stop and rm said there was no
-// sandbox by that name.
+// down, down --scope, stop and rm, by name or by filter, with the backend down say so with a cause
+// and a fix, in JSON when asked: down printed raw text even under --json, stop and rm said there
+// was no sandbox by that name, and a filter printed [] and looked like success.
 func TestLifecycleCommandsWithTheBackendDown(t *testing.T) {
 	vmtest.Install(t)
 	vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
 	vmtest.FailVerb(t, "machine status", "daemon not reachable")
 	vmtest.FailVerb(t, "machine ls", "daemon not reachable")
-	for _, args := range [][]string{{"down", "--json"}, {"down", "--scope", "sb-0123456789ab", "--json"}, {"stop", "swift-crab", "--json"}, {"rm", "swift-crab", "--json"}} {
+	for _, args := range [][]string{{"down", "--json"}, {"down", "--scope", "sb-0123456789ab", "--json"}, {"stop", "swift-crab", "--json"}, {"rm", "swift-crab", "--json"},
+		{"stop", "--all", "--json"}, {"rm", "--gone", "-y", "--json"}, {"stop", "--stopped", "--json"}} {
 		var r map[string]map[string]any
 		code, out := call(t, &r, args...)
 		if code != 1 || r["error"]["cause"] != "BACKEND_UNAVAILABLE" || !strings.Contains(out, "boxer: ") {
