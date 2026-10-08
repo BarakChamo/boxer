@@ -44,6 +44,13 @@ default ([`require_worktree`](/docs/reference/configuration#require_worktree)); 
 `BOXER_REQUIRE_WORKTREE=off` to silence it. An agent run headless in the job (`claude -p`, `opencode
 run`) reads the hooks you committed, as it does on your machine.
 
+The job's `BOXER_*` variables are yours and need no approval. A committed `boxer.toml` or
+`devcontainer.json` that sets keys reaching the host (`prep`, `mounts`, `network`, `ports` and the
+rest in [security](/docs/concepts/security#repository-configuration-is-executable-input)) is held
+back until someone runs `boxer trust`, which nobody does on a runner. Set `BOXER_TRUST: "1"` in
+`env` to approve it, only for a job whose checkout you would run anyway: a pull request from a
+fork is someone else's configuration.
+
 ## Read the outcome
 
 - `boxer run` exits with the command's own status. boxer's own failure (a sandbox that could not

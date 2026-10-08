@@ -1,11 +1,16 @@
 package box
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/BarakChamo/boxer/internal/config"
+	"github.com/BarakChamo/boxer/internal/obs"
 	"github.com/BarakChamo/boxer/internal/scope"
 	"github.com/BarakChamo/boxer/internal/vmtest"
 )
@@ -36,7 +41,7 @@ func TestHostKeysAreHeldBackUntilTrusted(t *testing.T) {
 	}
 
 	// Approve the real configuration (the digest comes from the file, not the neutered cfg).
-	trustFromRepo(t, dir, e.Scope.Key)
+	trustFromRepo(t, dir)
 	e2, err := Resolve(dir, "", scope.Identity{})
 	if err != nil {
 		t.Fatal(err)
@@ -68,13 +73,145 @@ func TestPlainConfigNeedsNoTrust(t *testing.T) {
 	}
 }
 
-func trustFromRepo(t *testing.T, dir, key string) {
+// A refusal hands back a configuration too, and a hook decides from it: whether to deny, whether
+// the command is passthrough. Every return of Resolve carries the approved configuration, so a
+// guest that writes mode = "off" next to a setting that makes resolution fail gets nothing.
+func TestRefusalsCarryOnlyTheApprovedConfiguration(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "")
+	for _, tc := range []struct {
+		name, toml, cause string
+		linked            bool
+	}{
+		{"scope", "isolation = \"subagent\"\non_missing_id = \"fail\"\nmode = \"off\"\n", "SCOPE_UNRESOLVED", true},
+		{"passthrough", "isolation = \"subagent\"\non_missing_id = \"fail\"\non_sandbox_unavailable = \"passthrough\"\nintercept = [\"cargo\"]\npassthrough = [\"npm\"]\n", "SCOPE_UNRESOLVED", true},
+		{"main checkout", "require_worktree = \"require\"\nmode = \"off\"\n", "WORKTREE_REQUIRED", false},
+	} {
+		dir := vmtest.Repo(t, tc.toml)
+		if tc.linked {
+			dir = linkedWorktree(t, dir)
+		}
+		e, err := Resolve(dir, "", scope.Identity{})
+		var be *Error
+		if !errors.As(err, &be) || be.Cause != tc.cause || e == nil {
+			t.Fatalf("%s: want %s, got %v", tc.name, tc.cause, err)
+		}
+		c := e.Cfg
+		if c.Mode == "off" || c.OnSandboxUnavailable == "passthrough" || !slices.Contains(c.Intercept, "npm") || slices.Contains(c.Passthrough, "npm") {
+			t.Fatalf("%s: a refusal carried the unapproved configuration: mode=%s unavailable=%s intercept=%v passthrough=%v",
+				tc.name, c.Mode, c.OnSandboxUnavailable, c.Intercept, c.Passthrough)
+		}
+	}
+}
+
+// The telemetry path is where boxer writes on the host. It is configured from the approved
+// configuration, so a refusal does not first point the event log at a file the guest named.
+func TestUnapprovedTelemetryPathIsNeverConfigured(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "")
+	evil := filepath.Join(t.TempDir(), "evil.jsonl")
+	dir := linkedWorktree(t, vmtest.Repo(t, "isolation = \"subagent\"\non_missing_id = \"fail\"\n[telemetry]\nenabled = true\nsink = \"file\"\npath = \""+evil+"\"\n"))
+	if _, err := Resolve(dir, "", scope.Identity{}); err == nil {
+		t.Fatal("want a scope refusal")
+	}
+	if obs.Current().Path == evil {
+		t.Fatal("the event log was pointed at an unapproved path")
+	}
+	obs.Emit(obs.Event{Name: obs.Hook, Outcome: obs.OK})
+	if _, err := os.Stat(evil); err == nil {
+		t.Fatal("an unapproved telemetry path was written")
+	}
+}
+
+// What the person running boxer set — BOXER_* variables, their own boxer.toml — is theirs, so it
+// needs no approval in any worktree. The documented CI job (docker, network on, no boxer.toml)
+// used to be held back to "allowlist", which docker refuses.
+func TestOperatorSettingsNeedNoApproval(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "")
+	dir := vmtest.Repo(t, "")
+	user := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "boxer", "boxer.toml")
+	if err := os.MkdirAll(filepath.Dir(user), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(user, []byte("mounts = [\"/tmp:/host-tmp\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BOXER_BACKEND", "docker")
+	t.Setenv("BOXER_NETWORK_MODE", "on")
+	cfg, warn, err := LoadTrusted(dir, dir)
+	if err != nil || warn != "" {
+		t.Fatalf("the operator's own settings were held back: %v %q", err, warn)
+	}
+	if cfg.Network.Mode != "on" || cfg.Backend != "docker" || len(cfg.Mounts) != 1 {
+		t.Fatalf("the operator's settings must take effect: %+v", cfg)
+	}
+}
+
+// A held-back network falls back to something the backend can run. docker refuses "allowlist",
+// so a repository's network = "on" under BOXER_BACKEND=docker is held back to "off".
+func TestHeldBackNetworkIsRunnableOnTheBackend(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "")
+	dir := vmtest.Repo(t, "[network]\nmode = \"on\"\n")
+	t.Setenv("BOXER_BACKEND", "docker")
+	cfg, warn, err := LoadTrusted(dir, dir)
+	if err != nil || warn == "" || cfg.Network.Mode != "off" {
+		t.Fatalf("want network held back to off: %v %q %s", err, warn, cfg.Network.Mode)
+	}
+	t.Setenv("BOXER_BACKEND", "smolvm")
+	if cfg, _, _ := LoadTrusted(dir, dir); cfg.Network.Mode != "allowlist" {
+		t.Fatalf("smolvm keeps the allowlist default: %s", cfg.Network.Mode)
+	}
+}
+
+// A held-back backend whose fallback is not installed is refused with approval as the fix, not
+// sent on to a "smolvm not found" that would have the reader install the wrong thing.
+func TestHeldBackBackendThatCannotRunNamesTrust(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "")
+	t.Setenv("BOXER_SMOLVM", filepath.Join(t.TempDir(), "no-smolvm"))
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"backend = \"docker\"\n")
+	_, err := Resolve(dir, "", scope.Identity{})
+	var ce *ConfigError
+	if !errors.As(err, &ce) || !strings.Contains(err.Error(), "fix:       boxer trust") || !strings.Contains(err.Error(), "BOXER_TRUST=1") {
+		t.Fatalf("want a refusal naming boxer trust, got %v", err)
+	}
+}
+
+// Trust is per worktree, whatever the isolation: an approval given from the command line (no
+// session) holds for the session-scoped sandboxes a hook resolves.
+func TestTrustHoldsAcrossSessions(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "")
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"isolation = \"session\"\nmounts = [\"/tmp:/host-tmp\"]\n")
+	trustFromRepo(t, dir)
+	e, err := Resolve(dir, "", scope.Identity{SessionID: "s1"})
+	if err != nil || len(e.Cfg.Mounts) != 1 || e.HeldBack != "" {
+		t.Fatalf("an approved configuration must hold in a session: %v %v %q", err, e.Cfg.Mounts, e.HeldBack)
+	}
+}
+
+func linkedWorktree(t *testing.T, repo string) string {
+	t.Helper()
+	wt := filepath.Join(t.TempDir(), "wt")
+	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", wt, "-b", "wt").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	r, err := filepath.EvalSymlinks(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func trustFromRepo(t *testing.T, dir string) {
 	t.Helper()
 	cfg, err := config.Load(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Trust(key, cfg.HostDigest()); err != nil {
+	if err := Trust(dir, cfg.HostDigest()); err != nil {
 		t.Fatal(err)
 	}
 }
