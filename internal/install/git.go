@@ -28,27 +28,27 @@ if [ "$3" = "1" ] && command -v boxer >/dev/null 2>&1; then boxer up --detach >/
 // husky 9 points core.hooksPath at .husky/_, a directory it regenerates, whose post-checkout
 // sources `h` — which runs .husky/post-checkout and exits. A block appended to the generated file
 // never ran, and the next `husky` wiped it; .husky/post-checkout is the file the user owns and
-// husky runs, so that is where boxer's block goes.
-func hookPath(repoRoot string) (string, error) {
+// husky runs, so that is where boxer's block goes, and husky reports it.
+func hookPath(repoRoot string) (path string, husky bool, err error) {
 	out, err := exec.Command("git", "-C", repoRoot, "rev-parse", "--git-path", "hooks").Output()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	dir := strings.TrimSpace(string(out))
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(repoRoot, dir)
 	}
 	if filepath.Base(dir) == "_" && (filepath.Base(filepath.Dir(dir)) == ".husky" || exists(filepath.Join(dir, "h"))) {
-		dir = filepath.Dir(dir)
+		dir, husky = filepath.Dir(dir), true
 	}
-	return filepath.Join(dir, "post-checkout"), nil
+	return filepath.Join(dir, "post-checkout"), husky, nil
 }
 
 // Git writes boxer's post-checkout hook into the repository's hooks directory, honouring
 // core.hooksPath, merging into an existing hook file once. Opt-in only: it touches the
 // developer's git configuration, so `boxer install all` leaves it out.
 func Git(repoRoot string) (Result, error) {
-	path, err := hookPath(repoRoot)
+	path, husky, err := hookPath(repoRoot)
 	if err != nil {
 		return Result{}, err
 	}
@@ -58,8 +58,10 @@ func Git(repoRoot string) (Result, error) {
 		block = "#!/bin/sh\n" + block
 	} else if err == nil {
 		// A hook without its executable bit is one git skips, often on purpose. Making it
-		// executable for boxer's block would switch the user's own lines back on with it.
-		if st, err := os.Stat(path); err == nil && st.Mode()&0o111 == 0 {
+		// executable for boxer's block would switch the user's own lines back on with it. husky 9
+		// runs its hook with `sh -e .husky/post-checkout`, so there the bit means nothing and an
+		// ordinary husky hook does not have it.
+		if st, err := os.Stat(path); err == nil && st.Mode()&0o111 == 0 && !husky {
 			return *r, fmt.Errorf("%s exists but is not executable, so git skips it (disabled); boxer will not enable it\nfix: make it executable (chmod +x %s) or remove it, then run `boxer install git` again", path, path)
 		}
 		// boxer's block is shell. Appended to a Python or Node hook it is a syntax error on every
@@ -78,8 +80,8 @@ func Git(repoRoot string) (Result, error) {
 		return *r, err
 	}
 	// Executable, without widening the mode of a hook that already ran: 0744 stays 0744. Only a
-	// hook boxer created can lack the bit here.
-	if st, err := os.Stat(path); err == nil && st.Mode()&0o100 == 0 {
+	// hook boxer created can lack the bit here. husky's hook needs none.
+	if st, err := os.Stat(path); err == nil && st.Mode()&0o100 == 0 && !husky {
 		if !r.changed(path, os.Chmod(path, st.Mode()|0o111)) {
 			return *r, r.finish()
 		}
@@ -125,7 +127,7 @@ func stripBlock(s, start, end string) string {
 
 // GitInstalled reports whether the repository's post-checkout hook carries boxer's block.
 func GitInstalled(repoRoot string) bool {
-	path, err := hookPath(repoRoot)
+	path, _, err := hookPath(repoRoot)
 	if err != nil {
 		return false
 	}

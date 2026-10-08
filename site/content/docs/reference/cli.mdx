@@ -515,9 +515,10 @@ boxer's section in `AGENTS.md` or `GEMINI.md` is found by its heading and releas
 install replaces one an older release wrote, in place. boxer's hook is recognised by the exact
 command it writes, `boxer hook <harness>`, so a hook of yours that mentions boxer is left alone.
 
-Under husky 9, `git` writes to `.husky/post-checkout`, the file husky runs. A `post-checkout` that
-is not executable is one git skips, so `git` refuses it rather than enable your hook along with
-boxer's block: make it executable or remove it, then run the install again.
+Under husky 9, `git` writes to `.husky/post-checkout`, the file husky runs with `sh`, so it needs no
+executable bit and its mode is left as it is. Anywhere else, a `post-checkout` that is not
+executable is one git skips, so `git` refuses it rather than enable your hook along with boxer's
+block: make it executable or remove it, then run the install again.
 
 <Callout>
 `boxer install` takes the integration's name (`claude-code`, `gemini-cli`). `boxer shell` takes the

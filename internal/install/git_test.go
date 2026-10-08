@@ -130,6 +130,26 @@ exit $c
 	}
 }
 
+// husky 9 runs .husky/post-checkout with `sh -e`, so an ordinary husky hook has no executable bit
+// (`npx husky init` writes its hooks 0644). Refusing it as a disabled hook refused every husky repo.
+func TestGitHookUnderHuskyNeedsNoExecutableBit(t *testing.T) {
+	dir := gitRepo(t)
+	os.MkdirAll(filepath.Join(dir, ".husky", "_"), 0o755)
+	exec.Command("git", "-C", dir, "config", "core.hooksPath", ".husky/_").Run()
+	p := filepath.Join(dir, ".husky", "post-checkout")
+	os.WriteFile(p, []byte("echo mine\n"), 0o644)
+	os.Chmod(p, 0o644)
+	if _, err := Git(dir); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); !strings.HasPrefix(string(b), "echo mine\n") || !strings.Contains(string(b), gitBlockStart) {
+		t.Fatalf(".husky/post-checkout: %q", b)
+	}
+	if st, _ := os.Stat(p); st.Mode().Perm() != 0o644 {
+		t.Fatalf("husky's hook was made executable: %v", st.Mode().Perm())
+	}
+}
+
 // An existing hook keeps its mode, and `env -S bash -e` is a bash script.
 func TestGitHookKeepsModeAndReadsEnvOptions(t *testing.T) {
 	dir := gitRepo(t)

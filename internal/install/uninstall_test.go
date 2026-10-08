@@ -136,7 +136,7 @@ func TestUninstallGit(t *testing.T) {
 	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	hook, _ := hookPath(root)
+	hook, _, _ := hookPath(root)
 	if _, err := Git(root); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestGitHookKeepsGitsExitStatus(t *testing.T) {
 	}
 
 	// The user's hook fails: the block must not turn that into success.
-	hook, _ := hookPath(root)
+	hook, _, _ := hookPath(root)
 	UninstallGit(root)
 	os.WriteFile(hook, []byte("#!/bin/sh\nfalse\n"), 0o755)
 	if _, err := Git(root); err != nil {

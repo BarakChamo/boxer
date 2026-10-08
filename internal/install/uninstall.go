@@ -258,7 +258,7 @@ func UninstallUser(harness string) (Result, error) {
 // block was all it held.
 func UninstallGit(repoRoot string) (Result, error) {
 	r := &Result{again: "boxer uninstall git"}
-	path, err := hookPath(repoRoot)
+	path, _, err := hookPath(repoRoot)
 	if err != nil {
 		return *r, err
 	}
