@@ -411,6 +411,10 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		return false, e.backendError(err)
 	}
 	if ok && recreate {
+		// The working sandbox is only given up for one the configuration can actually make.
+		if err := e.refusal(); err != nil {
+			return false, err
+		}
 		if err := e.deleteVM(); err != nil {
 			return false, err
 		}
@@ -522,6 +526,30 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		return created, err
 	}
 	return created, e.waitReady()
+}
+
+// refusal is what create would refuse without asking the backend: a setting this backend cannot
+// honour, or a value that cannot be read. A recreate asks first, because it deletes the working
+// sandbox before creating, and a refusal after the delete left nothing at all.
+func (e *Env) refusal() error {
+	caps := vm.CapsOf(e.VM)
+	var err error
+	switch {
+	case e.Cfg.Network.Mode == "allowlist" && !caps.Allowlist:
+		err = vm.Unsupported(e.VM, `enforce network.mode = "allowlist"`,
+			`use "off" or "on", or set backend = "smolvm" to keep the allowlist`)
+	case e.Cfg.Smolfile != "" && !caps.Packs:
+		err = vm.Unsupported(e.VM, "build from a Smolfile", "set `image` to an OCI reference instead")
+	}
+	if err != nil {
+		return e.fail(&Error{Reason: err.Error(), Cause: "UNSUPPORTED", Scope: e.Scope,
+			Fix: "change the setting it names, or set a backend that supports it"})
+	}
+	if _, err := config.MemoryMiB(e.Cfg.Memory); err != nil {
+		return e.fail(&Error{Reason: err.Error(), Cause: "CONFIG_INVALID", Scope: e.Scope,
+			Fix: "set memory = \"4G\" in boxer.toml"})
+	}
+	return nil
 }
 
 func (e *Env) create() (err error) {

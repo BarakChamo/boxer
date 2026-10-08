@@ -1531,3 +1531,35 @@ func TestBoxersGitRunsNothingTheRepositoryNames(t *testing.T) {
 		t.Fatal("boxer's git status ran a command the repository's config named")
 	}
 }
+
+// noAllowlist is the fake smolvm declaring what docker declares: no per-host egress allowlist.
+type noAllowlist struct{ vm.Client }
+
+func (noAllowlist) Declare() vm.Caps {
+	return vm.Caps{Boundary: "namespace", HostMounts: true, SecretEnv: true, ProvesOwnership: true}
+}
+
+// A recreate into a configuration the backend refuses keeps the working sandbox. It used to
+// delete it first and then refuse, which left the worktree with nothing.
+func TestARefusedRecreateKeepsTheSandbox(t *testing.T) {
+	client, _ := vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	e.VM = noAllowlist{client}
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	e.Cfg.Network.Mode = "allowlist"
+	_, err = e.Ensure(true, true)
+	var be *Error
+	if !errors.As(err, &be) || be.Cause != "UNSUPPORTED" {
+		t.Fatalf("want UNSUPPORTED, got %v", err)
+	}
+	if _, ok, err := client.Status(e.Scope.Key); err != nil || !ok {
+		t.Fatalf("the sandbox was deleted before the refusal: %v %v", ok, err)
+	}
+}
