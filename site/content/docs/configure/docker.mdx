@@ -69,7 +69,8 @@ and `build.dockerfile` (or `dockerFile`) becomes [`build`](#build-your-dockerfil
 `onCreateCommand` to `image_setup`, `postCreateCommand` to `setup` and `postStartCommand` to
 `start`, and reads ports, environment, mounts and `remoteUser`.
 
-It ignores these, with a warning that names them:
+It ignores these. `boxer doctor` names each one under its warnings; other commands run without
+mentioning them:
 
 | devcontainer key | Do this instead |
 | --- | --- |
