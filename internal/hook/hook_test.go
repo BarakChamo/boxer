@@ -212,6 +212,9 @@ func TestUnknownHarnessAndBadJSON(t *testing.T) {
 	if Run("nope", strings.NewReader("{}"), &out, &errb, box.Resolve) != 1 {
 		t.Fatal("unknown harness is exit 1")
 	}
+	if n := names(); !slices.IsSorted(n) || !strings.Contains(errb.String(), strings.Join(n, ", ")) {
+		t.Fatalf("the known harnesses are listed in order: %q", errb.String())
+	}
 	// Exit 0 still: a non-zero exit is a hook error to some harnesses. The refusal is in the output.
 	if Run("claude-code", strings.NewReader("not json"), &out, &errb, box.Resolve) != 0 || !strings.Contains(out.String(), `"deny"`) {
 		t.Fatalf("bad json must be refused, not allowed: %q", out.String())
@@ -447,8 +450,10 @@ func TestBrokenConfigRefusesWhatWouldBeSandboxed(t *testing.T) {
 		return out, code
 	}
 	out, _ := ask("npm test")
-	if hso(out)["permissionDecision"] != "deny" || !strings.Contains(hso(out)["permissionDecisionReason"].(string), "could not be loaded") {
-		t.Fatalf("an intercepted command must be refused, naming the config error: %v", out)
+	if r := hso(out)["permissionDecisionReason"].(string); hso(out)["permissionDecision"] != "deny" || !strings.Contains(r, "could not be loaded") ||
+		strings.Contains(r, "BOXER_MODE") || !strings.Contains(r, "ask the person") {
+		// The hook refuses a line that sets BOXER_MODE, so the fix must not tell the agent to.
+		t.Fatalf("an intercepted command must be refused, naming the config error and the person: %v", out)
 	}
 	if out, _ := ask("git status"); out != nil {
 		t.Fatalf("a passthrough command is still allowed: %v", out)

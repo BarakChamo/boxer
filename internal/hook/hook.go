@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"github.com/BarakChamo/boxer/internal/sh"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -317,7 +319,7 @@ func Run(harness string, stdin io.Reader, stdout, stderr io.Writer, resolve Reso
 					return deny(d, stdout, err.Error(), "ask the person running boxer to run `boxer trust` in this worktree; an agent cannot approve its own configuration")
 				}
 				return deny(d, stdout, "boxer.toml could not be loaded, so this command was not run: "+err.Error(),
-					"fix boxer.toml (boxer doctor shows the error), or set BOXER_MODE=off to run it on the host")
+					"ask the person running boxer to fix boxer.toml (boxer doctor shows the error); an agent cannot switch boxer off")
 			}
 		}
 		// A directory that is not a repository is not boxer's. One that could not be read at all
@@ -328,7 +330,7 @@ func Run(harness string, stdin io.Reader, stdout, stderr io.Writer, resolve Reso
 			def := config.Defaults()
 			if decide.Decide(decide.Input{Command: cmd, Mode: def.Mode, Intercept: def.Intercepted(), Passthrough: def.Passthrough, Opaque: d.foreign(in.ToolName)}).Action != decide.Allow {
 				return deny(d, stdout, "boxer could not tell which repository this is, so this command was not run: "+err.Error(),
-					"check that git works here, or set BOXER_MODE=off to run it on the host")
+					"check that git works here (git status); if it cannot be fixed, ask the person running boxer")
 			}
 		}
 		return 0
@@ -510,10 +512,4 @@ func (t traceWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func names() []string {
-	var out []string
-	for k := range Dialects {
-		out = append(out, k)
-	}
-	return out
-}
+func names() []string { return slices.Sorted(maps.Keys(Dialects)) }
