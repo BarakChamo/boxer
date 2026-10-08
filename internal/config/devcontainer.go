@@ -78,11 +78,13 @@ type devcontainer struct {
 // DevcontainerFiles are the two standard locations, in the order the specification gives them.
 var DevcontainerFiles = []string{".devcontainer/devcontainer.json", ".devcontainer.json"}
 
-// findDevcontainer returns the first devcontainer file under root, or "".
-func findDevcontainer(root string) string {
+// findDevcontainer returns the first devcontainer file under root, or "". Anything at the path
+// counts, so a directory or a FIFO there is refused when it is read, as one at boxer.toml is,
+// rather than skipped without a word.
+func findDevcontainer(root string, read reader) string {
 	for _, rel := range DevcontainerFiles {
 		p := filepath.Join(root, rel)
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+		if _, err := read(p, root); !os.IsNotExist(err) {
 			return p
 		}
 	}
@@ -92,8 +94,8 @@ func findDevcontainer(root string) string {
 // mergeDevcontainer reads path and fills in anything boxer.toml has not already set. It is the
 // lowest layer on purpose: a repository that says both means the boxer file, which is the only
 // way to override a devcontainer value you disagree with.
-func (c *Config) mergeDevcontainer(path, root, workspace string, hostEnv func(string) (string, bool)) error {
-	raw, err := readConfigFile(path, root)
+func (c *Config) mergeDevcontainer(path, root, workspace string, hostEnv func(string) (string, bool), read reader) error {
+	raw, err := read(path, root)
 	if err != nil {
 		return err
 	}

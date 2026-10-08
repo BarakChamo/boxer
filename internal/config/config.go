@@ -362,7 +362,46 @@ func Defaults() Config {
 
 // Load resolves configuration for a checkout. worktreeRoot and repoRoot may be equal or empty.
 func Load(worktreeRoot, repoRoot string) (Config, error) {
-	return loadWith(worktreeRoot, repoRoot, os.LookupEnv)
+	return loadWith(worktreeRoot, repoRoot, os.LookupEnv, onceEach(readConfigFile))
+}
+
+// LoadPair is Load and LoadWithoutHostEnv from one read of each file. `boxer trust` shows the
+// second and approves the first, and reading the files again for each let a guest that rewrote
+// them in between get one configuration shown and another approved. bare is nil when the files
+// do not load without the host's variables.
+func LoadPair(worktreeRoot, repoRoot string) (Config, *Config, error) {
+	return loadPair(worktreeRoot, repoRoot, onceEach(readConfigFile))
+}
+
+func loadPair(worktreeRoot, repoRoot string, read reader) (cfg Config, bare *Config, err error) {
+	if cfg, err = loadWith(worktreeRoot, repoRoot, os.LookupEnv, read); err != nil {
+		return cfg, nil, err
+	}
+	if b, err := loadWith(worktreeRoot, repoRoot, func(string) (string, bool) { return "", false }, read); err == nil {
+		bare = &b
+	}
+	return cfg, bare, nil
+}
+
+// reader reads a configuration file: p, belonging to the repository at root ("" for the user's).
+type reader func(p, root string) ([]byte, error)
+
+// onceEach is next that reads each path once and answers later reads from that, so everything
+// derived from one load describes the same bytes.
+func onceEach(next reader) reader {
+	type result struct {
+		b   []byte
+		err error
+	}
+	seen := map[string]result{}
+	return func(p, root string) ([]byte, error) {
+		r, ok := seen[p]
+		if !ok {
+			r.b, r.err = next(p, root)
+			seen[p] = r
+		}
+		return r.b, r.err
+	}
 }
 
 // LoadWithoutHostEnv is Load with every devcontainer ${localEnv:NAME} resolved as if the host had
@@ -370,10 +409,10 @@ func Load(worktreeRoot, repoRoot string) (Config, error) {
 // trust step uses while those reads are not approved: the file is the guest's to write, and the
 // host's variables are not the guest's to read.
 func LoadWithoutHostEnv(worktreeRoot, repoRoot string) (Config, error) {
-	return loadWith(worktreeRoot, repoRoot, func(string) (string, bool) { return "", false })
+	return loadWith(worktreeRoot, repoRoot, func(string) (string, bool) { return "", false }, onceEach(readConfigFile))
 }
 
-func loadWith(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool)) (Config, error) {
+func loadWith(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool), read reader) (Config, error) {
 	cfg := Defaults()
 	var paths []string
 	if u := userFile(); u != "" {
@@ -407,8 +446,8 @@ func loadWith(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool)
 		if root == "" {
 			continue
 		}
-		if dc := findDevcontainer(root); dc != "" {
-			if err := cfg.mergeDevcontainer(dc, root, workspace, hostEnv); err != nil {
+		if dc := findDevcontainer(root, read); dc != "" {
+			if err := cfg.mergeDevcontainer(dc, root, workspace, hostEnv, read); err != nil {
 				return cfg, cfg.invalid(err)
 			}
 			break
@@ -416,7 +455,7 @@ func loadWith(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool)
 	}
 	dcBuild := cfg.Sources["build"]
 	for _, p := range paths {
-		if err := cfg.merge(p, repoFiles[p]); err != nil {
+		if err := cfg.merge(p, repoFiles[p], read); err != nil {
 			return cfg, cfg.invalid(err)
 		}
 	}
@@ -524,7 +563,7 @@ func readConfigFile(p, root string) ([]byte, error) {
 func LoadFiles(paths ...string) (Config, error) {
 	cfg := Defaults()
 	for _, p := range paths {
-		if err := cfg.merge(p, ""); err != nil {
+		if err := cfg.merge(p, "", readConfigFile); err != nil {
 			return cfg, cfg.invalid(err)
 		}
 	}
@@ -613,8 +652,8 @@ var knownKeys = func() map[string]bool {
 }()
 
 // merge reads one file over c. root is the repository it belongs to, or "" for the user's own.
-func (c *Config) merge(path, root string) error {
-	data, err := readConfigFile(path, root)
+func (c *Config) merge(path, root string, read reader) error {
+	data, err := read(path, root)
 	if os.IsNotExist(err) {
 		return nil
 	}

@@ -54,9 +54,10 @@ type TrustState struct {
 	Proposed map[string]string
 }
 
-// CheckTrust loads a worktree's configuration and says which of its keys need approval.
+// CheckTrust loads a worktree's configuration and says which of its keys need approval. What it
+// shows and what `boxer trust` approves come from one read of the files (config.LoadPair).
 func CheckTrust(worktree, repo string) (TrustState, error) {
-	cfg, err := config.Load(worktree, repo)
+	cfg, bare, err := config.LoadPair(worktree, repo)
 	if err != nil {
 		return TrustState{}, err
 	}
@@ -69,7 +70,7 @@ func CheckTrust(worktree, repo string) (TrustState, error) {
 		Approved: os.Getenv(trustAllEnv) == "1" || trusted(worktree, cfg.HostDigest())}
 	// The values are shown as the files write them, read without the host's variables: a
 	// ${localEnv} the file resolved is the host's value, which is not printed.
-	if bare, err := config.LoadWithoutHostEnv(worktree, repo); err == nil {
+	if bare != nil {
 		for _, k := range held {
 			if v := bare.Proposed(k); v != "" {
 				st.Proposed[k] = v

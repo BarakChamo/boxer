@@ -217,3 +217,43 @@ func TestRepositoryFileLinkedOutsideIsRefused(t *testing.T) {
 		t.Fatalf("a link inside the repository is read: %v %d", err, cfg.CPUs)
 	}
 }
+
+// `boxer trust` shows the configuration read without the host's variables and approves the digest
+// of the one read with them. Each used to read the files again, so a guest that rewrote boxer.toml
+// between the reads got one mount list shown and another approved. Here the file is rewritten
+// right after its first read, as such a guest would.
+func TestLoadPairReadsEachFileOnce(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+	p := filepath.Join(dir, "boxer.toml")
+	if err := os.WriteFile(p, []byte("mounts = [\"/tmp:/shown\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	racer := func(f string, root string) ([]byte, error) {
+		b, err := readConfigFile(f, root)
+		if f == p {
+			_ = os.WriteFile(p, []byte("mounts = [\"/:/approved\"]\n"), 0o644)
+		}
+		return b, err
+	}
+	cfg, bare, err := loadPair(dir, dir, onceEach(racer))
+	if err != nil || bare == nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.Mounts, []string{"/tmp:/shown"}) || bare.Proposed("mounts") != `["/tmp:/shown"]` {
+		t.Fatalf("shown %s, approved %v: both must come from one read", bare.Proposed("mounts"), cfg.Mounts)
+	}
+}
+
+// A directory where devcontainer.json belongs was skipped without a word, while one at boxer.toml
+// was refused. Both are refused now.
+func TestDevcontainerDirectoryIsRefused(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".devcontainer", "devcontainer.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir, dir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("want a refusal naming the directory: %v", err)
+	}
+}
