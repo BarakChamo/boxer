@@ -32,9 +32,11 @@ make test                                              # unit tests, race, cover
 make smoke                                             # real smolvm, no model
 ```
 
-Unit tests use a fake smolvm (`internal/vmtest`) and need only `git` and a POSIX shell. Nothing in
-`go test ./...` touches the network or a real VM. What each layer of testing can and cannot prove:
-[docs/testing.md](docs/testing.md).
+Unit tests use a fake smolvm (`internal/vmtest`) and need only `git` and a POSIX shell. They never
+start a real smolvm VM. The exception is `internal/vm`'s real-daemon tests, which drive docker,
+podman and Apple `container` when one is installed and running, with containers named
+`boxer-test-*` that they delete, and skip by name otherwise. What each layer of testing can and
+cannot prove: [docs/testing.md](docs/testing.md).
 
 ## Evaluations
 
