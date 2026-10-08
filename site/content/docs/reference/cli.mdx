@@ -582,9 +582,11 @@ Writes files on `PATH` that forward to boxer. See [PATH shims](/docs/setup/integ
 `boxer-bash` forces a terminal in the guest only for an interactive shell, one started without
 `-c` or a script, which is how a harness that reads the prompt drives it over pipes.
 `boxer-bash -c '<line>'` gets a terminal only when its own stdin and stdout are terminals. On
-docker and podman, whose `exec -t` refuses or hangs on a stdin that is not a terminal, the guest
-opens the terminal with `script(1)`; an image without it (Alpine) runs the shell without one and
-prints a `boxer: warning:`.
+docker, podman and Apple `container`, whose `exec -t` refuses or hangs on a stdin that is not a
+terminal, the guest opens the terminal with `script(1)`; an image without one that keeps the exit
+status (Alpine has none, and busybox's has no `-e`) runs the shell without a terminal and prints a
+`boxer: warning:`. When boxer's own stdin is a terminal, the runtime attaches it directly. An
+image without bash runs the same arguments in `sh`, with a `boxer: warning:` saying so.
 
 boxer removes its own shim directories from `PATH` when it starts, so it never calls itself
 through a shim.
