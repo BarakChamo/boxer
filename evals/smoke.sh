@@ -11,6 +11,13 @@
 # the fork cell skips, one of the two is lying.
 set -euo pipefail
 
+# The record is appended at the end, after the cells have moved the shell into their own
+# repositories: a relative path (the documented docs/smoke-results.jsonl) no longer named the file.
+if [ -n "${BOXER_SMOKE_RECORD:-}" ]; then
+  case $BOXER_SMOKE_RECORD in /*) ;; *) BOXER_SMOKE_RECORD="$PWD/$BOXER_SMOKE_RECORD" ;; esac
+  export BOXER_SMOKE_RECORD
+fi
+
 BOXER=${1:-"$(cd "$(dirname "$0")/.." && pwd)/bin/boxer"}
 export PATH="$(dirname "$BOXER"):$HOME/.local/bin:$PATH"
 export XDG_CONFIG_HOME
