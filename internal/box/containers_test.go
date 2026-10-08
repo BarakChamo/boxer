@@ -44,6 +44,26 @@ func TestStartBackendNamesTheInstalledRuntime(t *testing.T) {
 	if got := StartBackend("docker", "darwin"); got != "orb start" {
 		t.Errorf("OrbStack: %q", got)
 	}
+	// A context someone chose is not started by starting the runtime: `docker context use nope`
+	// and DOCKER_CONTEXT=nope were both told to `orb start`.
+	context := filepath.Join(bin, "docker")
+	if err := os.WriteFile(context, []byte("#!/bin/sh\necho orbstack\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := StartBackend("docker", "darwin"); got != "orb start" {
+		t.Errorf("the runtime's own context: %q", got)
+	}
+	if err := os.WriteFile(context, []byte("#!/bin/sh\necho nope\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := StartBackend("docker", "darwin"); !strings.HasPrefix(got, "docker context use orbstack ") || !strings.Contains(got, "nope") {
+		t.Errorf("docker context use nope: %q", got)
+	}
+	t.Setenv("DOCKER_CONTEXT", "nope")
+	if got := StartBackend("docker", "darwin"); !strings.Contains(got, "unset DOCKER_CONTEXT") || !strings.Contains(got, "nope") {
+		t.Errorf("DOCKER_CONTEXT: %q", got)
+	}
+	t.Setenv("DOCKER_CONTEXT", "")
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
 	if got := StartBackend("docker", "darwin"); !strings.Contains(got, "unset DOCKER_HOST") || !strings.Contains(got, "unix:///nonexistent") {
 		t.Errorf("DOCKER_HOST: %q", got)

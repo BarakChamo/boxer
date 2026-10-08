@@ -218,6 +218,13 @@ func StartBackend(backend, goos string) string {
 	if v := map[string]string{"docker": "DOCKER_HOST", "podman": "CONTAINER_HOST"}[backend]; v != "" && os.Getenv(v) != "" {
 		return "unset " + v + " (it points " + backend + " at " + os.Getenv(v) + "), or start what it points at"
 	}
+	// So does a docker context other than the runtime's own: `DOCKER_CONTEXT=x` or `docker context
+	// use x` aimed at a socket nothing serves was told to `orb start`, which started nothing new.
+	if backend == "docker" {
+		if fix := dockerContextFix(goos); fix != "" {
+			return fix
+		}
+	}
 	switch {
 	case backend == "podman" && goos == "darwin":
 		return "podman machine start"
@@ -295,6 +302,34 @@ func startDockerDarwin() string {
 	}
 	return "start your docker daemon (docker info to check)"
 }
+
+// dockerContextFix is the fix for a docker that is not answering through a context someone chose,
+// and empty when the context is the one a runtime installs, whose fix is to start that runtime.
+func dockerContextFix(goos string) string {
+	ctx := os.Getenv("DOCKER_CONTEXT")
+	if ctx != "" && !runtimeContext[ctx] {
+		return "unset DOCKER_CONTEXT (it points docker at context " + ctx + "), or start what that context points at"
+	}
+	if ctx == "" {
+		c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(c, "docker", "context", "show").Output()
+		if ctx = strings.TrimSpace(string(out)); err != nil || ctx == "" || runtimeContext[ctx] {
+			return ""
+		}
+	}
+	home := "default"
+	if goos == "darwin" {
+		home = map[string]string{"orb start": "orbstack", "open -a Docker": "desktop-linux", "colima start": "colima"}[startDockerDarwin()]
+		if home == "" {
+			home = "default"
+		}
+	}
+	return "docker context use " + home + " (the current context, " + ctx + ", is not answering; docker context ls shows where each points), or start what " + ctx + " points at"
+}
+
+// runtimeContext names the docker contexts a runtime creates for itself.
+var runtimeContext = map[string]bool{"default": true, "orbstack": true, "desktop-linux": true, "colima": true, "rancher-desktop": true}
 
 // event records one event for this Env; the scope and harness are always the same two fields.
 func (e *Env) event(name, outcome string, d time.Duration, payload map[string]any) {

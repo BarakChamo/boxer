@@ -199,7 +199,8 @@ boxer handles these itself:
   --recreate` checks first and keeps the sandbox it has.
 - **Starting the runtime.** When docker does not answer, the fix names what this machine has:
   `orb start`, `open -a Docker` or `colima start`. A `DOCKER_HOST`, or `CONTAINER_HOST` for
-  podman, that points elsewhere is named first.
+  podman, that points elsewhere is named first, and so is a docker context other than the runtime's own
+  (`DOCKER_CONTEXT`, or one chosen with `docker context use`), with the command that switches back.
 
 ## Not supported
 
