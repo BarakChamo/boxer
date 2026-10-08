@@ -35,6 +35,8 @@ if [ -f "$fail" ]; then
   # smolvm writes a pack in place, so one that fails partway leaves a truncated file behind.
   if [ "$verb" = "pack create" ]; then
     prev=""; for a in "$@"; do [ "$prev" = "-o" ] && printf 'fake-pa' > "$a.smolmachine"; prev="$a"; done
+    # And its staging directory, empty, beside the machines.
+    [ -n "$FAKE_PACK_VMS" ] && mkdir -p "$(dirname "$FAKE_PACK_VMS")/pack-staging-$$"
   fi
   echo "Error: $(cat "$fail")" >&2; exit 1
 fi
@@ -93,6 +95,13 @@ case "$verb" in
       esac; shift
     done
     [ -f "$dir/$name" ] && { echo "Error: config operation failed: create machine: machine '$name' already exists or is being created" >&2; exit 1; }
+    # smolvm makes the machine's directory before it records the machine, so a create ended
+    # partway leaves one nothing lists. FAKE_PACK_VMS is where it goes; FAKE_CREATE_SLEEP holds
+    # the create open to interrupt.
+    if [ -n "$FAKE_PACK_VMS" ]; then
+      mkdir -p "$FAKE_PACK_VMS/m-$name"; echo "$name" > "$FAKE_PACK_VMS/m-$name/name"
+    fi
+    [ -n "$FAKE_CREATE_SLEEP" ] && sleep "$FAKE_CREATE_SLEEP" >/dev/null 2>&1
     # smolvm reads the pack's footer, so a file that is not a whole pack fails here and nowhere
     # earlier: the same shape as a truncated pack on a real host.
     if [ -n "$pack" ] && [ -f "$pack" ] && [ "$(head -n 1 "$pack")" != "fake-pack" ]; then
@@ -155,6 +164,9 @@ case "$verb" in
     name=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in -n|--name) name="$2"; shift;; esac; shift; done
     # --cascade takes the children branched from it, as the real one does.
+    # Its directory goes only with a machine smolvm recorded: one a killed create left is not
+    # smolvm's to find.
+    [ -f "$dir/$name" ] && [ -n "$FAKE_PACK_VMS" ] && rm -rf "$FAKE_PACK_VMS/m-$name"
     rm -f "$dir/$name" "$dir/$name".* ;;
   "machine branch")
     shift 2; from=""; child=""; batch=""

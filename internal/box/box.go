@@ -869,6 +869,10 @@ func (e *Env) create() (err error) {
 	}
 	releasePack()
 	if err != nil {
+		var intr *vm.Interrupted
+		if errors.As(err, &intr) {
+			return err // the backend removed what it had made; there is nothing to diagnose
+		}
 		if vm.IsAlreadyExists(err) {
 			// Another boxer (a hook, a detached warm-up, an MCP server) is creating this scope
 			// under a different lock directory (a harness that strips XDG_STATE_HOME from its

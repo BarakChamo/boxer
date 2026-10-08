@@ -327,8 +327,48 @@ func (c Client) Create(s CreateSpec) error {
 	if s.Smolfile == "" {
 		args = append(args, "--", "sh", "-c", idleWorkload)
 	}
-	_, err := c.retryWhileLocked(func() (string, error) { return c.output(args...) })
+	//
+	// An interrupt is caught: smolvm ended mid-create left the machine's directory, hundreds of
+	// megabytes, for a machine `machine ls` did not list, and the next create of the same name
+	// booted from it. The half-made machine is deleted and the caller gets *Interrupted.
+	_, err := c.retryWhileLocked(func() (string, error) {
+		out, _, sig, err := c.interruptible(args)
+		if sig != 0 {
+			_ = c.Delete(s.Name)
+			return "", &Interrupted{Signal: sig}
+		}
+		return out, err
+	})
 	return err
+}
+
+// interruptible runs smolvm with args, and on SIGINT or SIGTERM passes the signal on, waits for
+// smolvm to end, and reports the signal and smolvm's pid. The caller decides what an interrupted
+// verb leaves behind.
+func (c Client) interruptible(args []string) (out string, pid int, sig syscall.Signal, err error) {
+	c.log(args)
+	cmd := c.command(args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	if err := cmd.Start(); err != nil {
+		return "", 0, 0, c.wrap(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err := c.failure(args, err, stdout.String(), stderr.String()); err != nil {
+			return "", cmd.Process.Pid, 0, err
+		}
+		return stdout.String(), cmd.Process.Pid, 0, nil
+	case s := <-sigs:
+		_ = cmd.Process.Signal(s)
+		<-done
+		return "", cmd.Process.Pid, s.(syscall.Signal), nil
+	}
 }
 
 // retryWhileLocked calls f until it stops reporting smolvm's store as locked, backing off between
@@ -362,6 +402,8 @@ func (c Client) retryWhileLocked(f func() (string, error)) (string, error) {
 // interrupt already caught: the caller holds the pack lock by then, and a Ctrl-C that killed
 // boxer during the sweep left that lock and the scope's state behind.
 func (c Client) Pack(image, stub string) (string, error) {
+	// Caught before the sweep and kept until the pack is in place: the caller holds the pack lock,
+	// and a Ctrl-C that killed boxer here left that lock and the scope's state behind.
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigs)
@@ -371,26 +413,20 @@ func (c Client) Pack(image, stub string) (string, error) {
 		return "", &Interrupted{Signal: s.(syscall.Signal)}
 	default:
 	}
+	staging := packStaging()
 	return packAside(stub, func(tmp string) error {
-		args := []string{"pack", "create", "-I", image, "-o", tmp, "--no-sign"}
-		c.log(args)
-		cmd := c.command(args...)
-		var out, errb bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &errb
-		if err := cmd.Start(); err != nil {
-			return c.wrap(err)
+		_, pid, sig, err := c.interruptible([]string{"pack", "create", "-I", image, "-o", tmp, "--no-sign"})
+		if sig == 0 && err == nil {
+			return nil
 		}
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
-		select {
-		case err := <-done:
-			return c.failure(args, err, out.String(), errb.String())
-		case s := <-sigs:
-			_ = cmd.Process.Signal(s)
-			<-done
-			c.reclaimPackMachines(false, func(pid int) bool { return pid == cmd.Process.Pid })
-			return &Interrupted{Signal: s.(syscall.Signal)}
+		// smolvm stages the image in a directory of its own, and one it was stopped in, or that
+		// failed, was left behind empty, one per attempt.
+		removeEmptyStaging(newEntries(staging, packStaging()))
+		if sig != 0 {
+			c.reclaimPackMachines(false, func(p int) bool { return p == pid })
+			return &Interrupted{Signal: sig}
 		}
+		return err
 	})
 }
 
@@ -405,6 +441,10 @@ func (i *Interrupted) Error() string { return "boxer: interrupted (" + i.Signal.
 // set it only names them, for `gc --dry-run`.
 func (c Client) ReclaimPackMachines(dry bool) []string {
 	out := c.reclaimPackMachines(dry, func(pid int) bool { return syscall.Kill(pid, 0) == syscall.ESRCH })
+	out = append(out, c.reclaimUnlistedMachines(time.Now(), dry)...)
+	if !dry {
+		removeEmptyStaging(olderThan(packStaging(), time.Hour))
+	}
 	return append(out, reclaimHeadlessBootVMs(smolvmMachinesDir(), dry)...)
 }
 
@@ -602,7 +642,10 @@ func (c Client) Delete(name string) error {
 	// Absence is not an error (the Backend contract): a fork child deleted by its parent's
 	// cascade is gone by the time a bulk delete reaches it, and that is success.
 	if IsNotFound(err) {
-		return nil
+		err = nil
+	}
+	if err == nil {
+		removeMachineDir(smolvmMachinesDir(), name)
 	}
 	return err
 }
