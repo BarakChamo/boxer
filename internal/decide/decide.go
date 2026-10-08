@@ -172,6 +172,9 @@ type Input struct {
 	Mode        string // rewrite | tool | off
 	Intercept   []string
 	Passthrough []string
+	// Opaque marks a command in a language the reader does not speak (PowerShell). It is
+	// sandboxed whole, as an unreadable line is.
+	Opaque bool
 }
 
 // Decision is the outcome. Command is set only for Rewrite.
@@ -198,7 +201,7 @@ func Decide(in Input) Decision {
 			Fix:    "run the command without the BOXER_ setting",
 		}
 	}
-	if !needsSandbox(cmd, in.Intercept, in.Passthrough) {
+	if in.Opaque && len(in.Intercept) == 0 || !in.Opaque && !needsSandbox(cmd, in.Intercept, in.Passthrough) {
 		return Decision{Action: Allow}
 	}
 	wrapped := "boxer run -c " + sh.Quote(cmd)
