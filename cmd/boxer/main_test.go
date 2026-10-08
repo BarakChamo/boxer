@@ -345,7 +345,7 @@ func TestShimPackageAndInsideUsage(t *testing.T) {
 	if code, out := call(t, nil, "shim", "install", "--harness", "claude-code,gemini-cli", dir); code != 0 || !strings.Contains(out, "2 harness shims") {
 		t.Fatalf("shim install takes the install names every other command uses: %d %s", code, out)
 	}
-	if code, out := call(t, nil, "shim", "install", "--harness", "nope", dir); code != 2 || !strings.Contains(out, "unknown harness") {
+	if code, out := call(t, nil, "shim", "install", "--harness", "nope", dir); code != 2 || !strings.Contains(out, "unknown harness") || !strings.Contains(out, "claude-code") || !strings.Contains(out, "gemini-cli") {
 		t.Fatalf("an unknown harness must name the known ones: %d %s", code, out)
 	}
 	if code, out := call(t, nil, "shim", "install", dir); code != 0 || !strings.Contains(out, "shims to") {

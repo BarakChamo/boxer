@@ -95,7 +95,8 @@ Run and configure
   boxer hook <harness>             harness hook entry point (reads JSON on stdin)
   boxer mcp                        MCP server exposing boxer_run and boxer_status
   boxer package plugin|skills|<harness>|all  render the Agent Plugins package (dist/boxer), the
-                                   published skill and its .well-known index, one client's view, or all
+                                   published skill and its .well-known index (under the current
+                                   directory, not --out), one client's view, or all
   boxer install <harness>|all      write project-level hooks/tool/instruction into this repo
   boxer uninstall <harness>|all|git|conductor [--user]   remove what install wrote, and only that
                                    (the layer orchestrators like T3 Code and Paperclip also load)
@@ -1276,7 +1277,13 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 				def, ok = inside.Harnesses[harnessCLIs[h]]
 			}
 			if !ok {
-				fmt.Fprintf(stderr, "unknown harness %q; known: %s\n", h, strings.Join(inside.Names(), ", "))
+				known := inside.Names()
+				for _, name := range sortedKeys(harnessCLIs) {
+					if _, ok := inside.Harnesses[harnessCLIs[name]]; ok && !slices.Contains(known, name) {
+						known = append(known, name)
+					}
+				}
+				fmt.Fprintf(stderr, "unknown harness %q; known: %s\n", h, strings.Join(known, ", "))
 				return 2
 			}
 			bins = append(bins, def.Bin)
@@ -1317,7 +1324,7 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 
 func packageCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("package", flag.ContinueOnError)
-	out := fs.String("out", "dist", "output directory")
+	out := fs.String("out", "dist", "output directory; skills/ and site/public/.well-known/ always go under the current directory")
 	// Accept flags before or after the positional: `boxer package all --out dist`.
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
@@ -1332,7 +1339,7 @@ func packageCmd(args []string, stdout, stderr io.Writer) int {
 		pos = append(pos, args[i])
 	}
 	if err := fs.Parse(flags); err != nil || len(pos) != 1 {
-		fmt.Fprintln(stderr, "usage: boxer package plugin|skills|<harness>|all [--out dir]")
+		fmt.Fprintln(stderr, "usage: boxer package plugin|skills|<harness>|all [--out dir]   (skills and all also write skills/ and site/public/.well-known/ under the current directory, whatever --out says)")
 		return 2
 	}
 	target := pos[0]
@@ -1371,7 +1378,7 @@ func packageCmd(args []string, stdout, stderr io.Writer) int {
 
 func installCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
-	user := fs.Bool("user", false, "write the user-level layer (~/.claude/settings.json, ~/.codex/config.toml) instead of the project layer")
+	user := fs.Bool("user", false, "write the user-level layer (~/.claude/settings.json, ~/.codex/config.toml, ~/.copilot hooks, skill and MCP entry) instead of the project layer")
 	fs.SetOutput(stderr)
 	var flags, pos []string
 	for _, a := range args {
