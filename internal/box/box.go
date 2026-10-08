@@ -208,19 +208,43 @@ func (e *Env) backendError(err error) error {
 // StartBackend is the command that starts a backend's runtime, which is what a backend that is not
 // answering usually needs. smolvm has no daemon to start, so doctor is the next step for it.
 func StartBackend(backend, goos string) string {
+	// A CLI the environment points somewhere else asks that place, and starting the local runtime
+	// would not change its answer.
+	if v := map[string]string{"docker": "DOCKER_HOST", "podman": "CONTAINER_HOST"}[backend]; v != "" && os.Getenv(v) != "" {
+		return "unset " + v + " (it points " + backend + " at " + os.Getenv(v) + "), or start what it points at"
+	}
 	switch {
 	case backend == "podman" && goos == "darwin":
 		return "podman machine start"
 	case backend == "podman":
 		return "systemctl --user start podman.socket"
 	case backend == "docker" && goos == "darwin":
-		return "open -a Docker"
+		return startDockerDarwin()
 	case backend == "docker":
 		return "sudo systemctl start docker"
 	case backend == "container":
 		return "container system start"
 	}
 	return "boxer doctor"
+}
+
+// dockerApps is where the macOS docker runtimes install; a test points it at a directory of its own.
+var dockerApps = "/Applications"
+
+// startDockerDarwin is the command that starts the docker runtime this Mac has. It was `open -a
+// Docker` on every Mac, which on one running OrbStack or colima only fails.
+func startDockerDarwin() string {
+	app := func(name string) bool { _, err := os.Stat(filepath.Join(dockerApps, name)); return err == nil }
+	bin := func(name string) bool { _, err := exec.LookPath(name); return err == nil }
+	switch {
+	case app("OrbStack.app") || bin("orb"):
+		return "orb start"
+	case app("Docker.app"):
+		return "open -a Docker"
+	case bin("colima"):
+		return "colima start"
+	}
+	return "start your docker daemon (docker info to check)"
 }
 
 // event records one event for this Env; the scope and harness are always the same two fields.
