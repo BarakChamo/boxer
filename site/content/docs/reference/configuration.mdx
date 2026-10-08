@@ -284,13 +284,15 @@ build take a second, and a file the Dockerfile copies can change without the Doc
 
 | Backend | Built by | Boots |
 | --- | --- | --- |
-| `docker`, `podman` | `docker build`, `podman build` | the tag `boxer-<hash>` |
-| `container` | `container build` | the tag `boxer-<hash>` |
+| `docker`, `podman` | `docker build`, `podman build` | the tag `boxer-<hash>-<scope>` |
+| `container` | `container build` | the tag `boxer-<hash>-<scope>` |
 | `smolvm` | the host's `docker build`, then `docker save` | the archive, under boxer's state directory |
 
 On smolvm, docker must be installed on the host even though the sandbox is a microVM. The last two
-archives per Dockerfile are kept. The tag hashes the Dockerfile's content, so every worktree of a
-repository shares one image. Build arguments are not passed. Cannot be set with `smolfile`. Fails
+archives per Dockerfile are kept. The tag is the Dockerfile's content hash and the scope, so two
+worktrees building at once never re-point each other's tag, and they share layers through the
+builder's cache. The tag is removed when its sandbox is, by `down`, `--recreate` and
+`--rebuild`. Build arguments are not passed. Cannot be set with `smolfile`. Fails
 with cause `BUILD_FAILED` when the build does.
 
 ```toml
