@@ -344,11 +344,19 @@ func applyCapsuleConfig(cfg *config.Config, c capsuleConfig) (notes []string) {
 		cfg.Network.Mode = c.NetworkMode
 	}
 	if len(c.AllowHosts) > 0 {
+		// The capsule records the hosts with the presets expanded, so it is compared with this
+		// repository's hosts expanded the same way: a capsule from this repository allows nothing
+		// it does not.
+		allowed := cfg.Network.AllowedHosts()
+		var extra []string
 		for _, h := range c.AllowHosts {
-			if !slices.Contains(cfg.Network.AllowHosts, h) {
-				notes = append(notes, "the capsule's allow_hosts name hosts this repository does not allow, and are not applied")
-				return notes
+			if !slices.Contains(allowed, h) {
+				extra = append(extra, h)
 			}
+		}
+		if len(extra) > 0 {
+			notes = append(notes, "the capsule's allow_hosts name hosts this repository does not allow, and are not applied: "+strings.Join(extra, ", "))
+			return notes
 		}
 		cfg.Network.AllowHosts = c.AllowHosts
 	}

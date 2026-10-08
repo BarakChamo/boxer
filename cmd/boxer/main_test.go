@@ -1044,6 +1044,25 @@ func TestCapsuleConfigCannotWidenTheSandbox(t *testing.T) {
 	}
 }
 
+// A capsule records its hosts with the presets expanded. Replayed in the repository it came from,
+// it allows nothing the repository does not, so it warns of nothing; one that does is told which.
+func TestCapsuleHostsAreComparedWithThePresetsExpanded(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Network.Mode = "allowlist"
+	cfg.Network.AllowHosts = []string{"api.example.com"}
+	cfg.Network.AllowPresets = []string{"npm"}
+	recorded := cfg.Network.AllowedHosts()
+	replayed := cfg
+	if notes := applyCapsuleConfig(&replayed, capsuleConfig{AllowHosts: recorded}); len(notes) != 0 {
+		t.Fatalf("a capsule from this repository warned: %v", notes)
+	}
+	replayed = cfg
+	notes := applyCapsuleConfig(&replayed, capsuleConfig{AllowHosts: append(slices.Clone(recorded), "evil.example")})
+	if len(notes) != 1 || !strings.HasSuffix(notes[0], ": evil.example") {
+		t.Fatalf("the extra host must be named: %v", notes)
+	}
+}
+
 // A flag's value is not the operand: `pack save --harness claude base` names the pack base.
 func TestFirstOperandSkipsFlagValues(t *testing.T) {
 	if name, rest := firstOperand([]string{"--harness", "claude", "base"}); name != "base" || strings.Join(rest, " ") != "--harness claude" {
