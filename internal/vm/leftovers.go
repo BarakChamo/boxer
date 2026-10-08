@@ -138,14 +138,19 @@ func olderThan(paths []string, age time.Duration) []string {
 // create` is running anywhere on the host: a live one stages its image there. One that is not
 // running left them for good, empty or holding a half-pulled image (71 MB, on a host where an
 // image cache was interrupted before boxer stopped the pack properly).
-func removeStaging(dirs []string) {
+// It returns what it removed, or with dry set would remove, for gc to report.
+func removeStaging(dirs []string, dry bool) []string {
 	if len(dirs) == 0 {
-		return
+		return nil
 	}
 	if ps, err := listProcesses(); err != nil || strings.Contains(string(ps), " pack create ") {
-		return
+		return nil
 	}
+	var out []string
 	for _, d := range dirs {
-		_ = os.RemoveAll(d)
+		if dry || os.RemoveAll(d) == nil {
+			out = append(out, filepath.Base(d)+" (a pack staging directory no pack create is using)")
+		}
 	}
+	return out
 }

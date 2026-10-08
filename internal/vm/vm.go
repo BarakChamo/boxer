@@ -421,7 +421,7 @@ func (c Client) Pack(image, stub string) (string, error) {
 		}
 		// smolvm stages the image in a directory of its own, and one it was stopped in, or that
 		// failed, was left behind empty, one per attempt.
-		removeStaging(newEntries(staging, packStaging()))
+		removeStaging(newEntries(staging, packStaging()), false)
 		if sig != 0 {
 			c.reclaimPackMachines(false, func(p int) bool { return p == pid })
 			return &Interrupted{Signal: sig}
@@ -442,9 +442,7 @@ func (i *Interrupted) Error() string { return "boxer: interrupted (" + i.Signal.
 func (c Client) ReclaimPackMachines(dry bool) []string {
 	out := c.reclaimPackMachines(dry, func(pid int) bool { return syscall.Kill(pid, 0) == syscall.ESRCH })
 	out = append(out, c.reclaimUnlistedMachines(time.Now(), dry)...)
-	if !dry {
-		removeStaging(olderThan(packStaging(), time.Hour))
-	}
+	out = append(out, removeStaging(olderThan(packStaging(), time.Hour), dry)...)
 	return append(out, reclaimHeadlessBootVMs(smolvmMachinesDir(), dry)...)
 }
 

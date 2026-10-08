@@ -175,7 +175,12 @@ func TestPackStagingIsRemoved(t *testing.T) {
 		t.Fatal("a staging directory was removed while a pack create was running")
 	}
 	ps = ""
-	c.ReclaimPackMachines(false)
+	if dry := strings.Join(c.ReclaimPackMachines(true), "\n"); !strings.Contains(dry, "pack-staging-old") {
+		t.Fatalf("gc --dry-run must name the stale staging directory: %q", dry)
+	}
+	if got := strings.Join(c.ReclaimPackMachines(false), "\n"); !strings.Contains(got, "pack-staging-full") {
+		t.Fatalf("gc must say what it removed: %q", got)
+	}
 	// A stale one holding a half-pulled image goes too: no pack create is running to finish it.
 	for d, keep := range map[string]bool{stale: false, fresh: true, full: false} {
 		if _, err := os.Stat(d); (err == nil) != keep {
