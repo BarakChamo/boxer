@@ -49,13 +49,57 @@ func TransportFailure(output string) bool {
 // a test run is the guest's.
 func smolvmFailure(stderr string) string {
 	lines := strings.Split(strings.TrimSpace(stderr), "\n")
-	line := strings.TrimSpace(lines[len(lines)-1])
+	line := ""
+	// Its narration after the error does not hide it.
+	for i := len(lines) - 1; i >= 0 && line == ""; i-- {
+		if l := strings.TrimSpace(lines[i]); !progress(l) {
+			line = l
+		}
+	}
 	if strings.HasPrefix(line, "Error: vm not found") || strings.HasPrefix(line, "Error: agent operation failed") ||
 		strings.HasPrefix(line, "Error: machine") && strings.Contains(line, "is not running") ||
 		strings.HasPrefix(line, "Error: ") && TransportFailure(line) {
 		return line
 	}
 	return ""
+}
+
+// smolvmMessage is what smolvm said about a failure, out of everything it printed. Its "Error:"
+// lines, all of them, when it printed any; otherwise its last line that is not progress. smolvm
+// narrates as it goes ("Extracting .smolmachine assets..."), and taking the last line whole once
+// recorded a failed create as that narration, with the real error lost above it. stderr is
+// preferred to stdout for the last line, as it always was.
+func smolvmMessage(stderr, stdout string) string {
+	var errs []string
+	last := map[string]string{}
+	for _, out := range []string{stderr, stdout} {
+		for _, l := range strings.Split(out, "\n") {
+			l = strings.TrimSpace(l)
+			switch {
+			case l == "":
+			case strings.HasPrefix(l, "Error:"):
+				errs = append(errs, l)
+			case !progress(l):
+				last[out] = l
+			}
+		}
+	}
+	switch {
+	case len(errs) > 0:
+		return strings.Join(errs, "; ")
+	case last[stderr] != "":
+		return last[stderr]
+	case last[stdout] != "":
+		return last[stdout]
+	case strings.TrimSpace(stderr) != "":
+		return strings.TrimSpace(stderr) // only progress: better than nothing
+	}
+	return strings.TrimSpace(stdout)
+}
+
+// progress is one of smolvm's narrating lines, which all end in an ellipsis.
+func progress(line string) bool {
+	return strings.HasSuffix(line, "...") || strings.HasSuffix(line, "…")
 }
 
 // tailBuffer keeps the last max bytes written to it.
@@ -631,9 +675,9 @@ func (c Client) failure(args []string, err error, stdout, stderr string) error {
 	if err == nil {
 		return nil
 	}
-	msg := strings.TrimSpace(stderr)
-	if msg == "" {
-		msg = strings.TrimSpace(stdout)
+	msg := smolvmMessage(stderr, stdout)
+	if c.Log != nil {
+		fmt.Fprintf(c.Log, "smolvm said:\n%s\n%s\n", strings.TrimSpace(stderr), strings.TrimSpace(stdout))
 	}
 	code := -1
 	var ee *exec.ExitError

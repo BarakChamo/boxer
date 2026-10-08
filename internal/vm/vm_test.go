@@ -381,6 +381,20 @@ func TestOnlySmolvmsLastLineIsItsOwn(t *testing.T) {
 	}
 }
 
+// A failed smolvm verb is reported by its "Error:" lines, not by the progress line it printed
+// last: a failed create was once recorded as "Extracting .smolmachine assets...".
+func TestSmolvmsErrorIsNotItsNarration(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	vmtest.FailVerb(t, "machine create", "bad volume spec\nExtracting .smolmachine assets...")
+	err := c.Create(vm.CreateSpec{Name: "sb-n", Image: "alpine"})
+	if err == nil || !strings.Contains(err.Error(), "Error: bad volume spec") || strings.Contains(err.Error(), "Extracting") {
+		t.Fatalf("got %v", err)
+	}
+	if got := vm.SmolvmFailureForTest("out\nError: agent operation failed: connection closed\nCleaning up...\n"); !strings.HasPrefix(got, "Error: agent") {
+		t.Fatalf("exec failure behind narration: %q", got)
+	}
+}
+
 // packMachines points the user cache directory, where smolvm keeps machine disks, at a temporary
 // one and returns smolvm's machine directory inside it.
 func packMachines(t *testing.T) string {
