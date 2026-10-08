@@ -117,15 +117,19 @@ func TestReclaimDetachedIsOptIn(t *testing.T) {
 	cfg.ReclaimEvery = "1h"
 	e := &Env{Cfg: cfg, Stderr: io.Discard}
 
-	ran := func() bool {
-		for i := 0; i < 100; i++ {
-			if _, err := os.Stat(marker); err == nil {
+	// ran waits for the detached boxer to write its argv. A sweep that must not happen gets two
+	// seconds to show up; one that must is given thirty, because a loaded host running the suite
+	// under -race took longer than two to start it. The shell creates the file before it writes,
+	// so an empty one is not an answer yet.
+	wait := func(d time.Duration) bool {
+		for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if b, err := os.ReadFile(marker); err == nil && len(b) > 0 {
 				return true
 			}
-			time.Sleep(20 * time.Millisecond)
 		}
 		return false
 	}
+	ran := func() bool { return wait(2 * time.Second) }
 
 	e.ReclaimDetached() // ReclaimAllowed is false: the library must never do this
 	if ran() {
@@ -142,7 +146,7 @@ func TestReclaimDetachedIsOptIn(t *testing.T) {
 
 	t.Setenv("BOXER_NO_RECLAIM", "")
 	e.ReclaimDetached()
-	if !ran() {
+	if !wait(30 * time.Second) {
 		t.Fatal("the command must sweep")
 	}
 	b, _ := os.ReadFile(marker)

@@ -40,7 +40,9 @@ func TestLifecycleSignals(t *testing.T) {
 	t.Cleanup(func() { box.Executable = os.Executable })
 	before := time.Now().Add(-time.Second)
 	serve(t, initialize)
-	deadline := time.Now().Add(5 * time.Second)
+	// Generous: the spawn is a detached process, and a loaded host running the whole suite under
+	// -race took more than five seconds to start it.
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		// The shell creates the file before it writes argv, so an empty read is not an answer yet.
 		if b, err := os.ReadFile(spawned); err == nil && len(b) > 0 {
