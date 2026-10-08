@@ -42,7 +42,8 @@ func TestLifecycleSignals(t *testing.T) {
 	serve(t, initialize)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if b, err := os.ReadFile(spawned); err == nil {
+		// The shell creates the file before it writes argv, so an empty read is not an answer yet.
+		if b, err := os.ReadFile(spawned); err == nil && len(b) > 0 {
 			if !strings.HasPrefix(string(b), "up") {
 				t.Fatalf("initialize must spawn boxer up, got %q", b)
 			}
