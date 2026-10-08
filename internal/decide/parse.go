@@ -649,8 +649,12 @@ var runners = map[string]string{
 	"nvm": "exec run", "poetry": "shell", "pipenv": "shell", "hatch": "run shell", "pixi": "shell", "devbox": "shell",
 	"unshare": "", "runuser": "", "nsenter": "", "ltrace": "", "dtruss": "", "firejail": "",
 	"bwrap": "", "systemd-run": "", "fakeroot": "", "faketime": "", "proxychains": "", "proxychains4": "", "torsocks": "",
-	"pkexec": "", "pwsh": "", "powershell": "", "nu": "", "xonsh": "", "elvish": "",
+	"pkexec": "", "pwsh": "", "powershell": "", "nu": "", "xonsh": "", "elvish": "", "proot": "",
 }
+
+// foreignShells are the runners that are shells: given nothing, each reads its commands from
+// stdin, as `echo 'npm i' | bash` does, so a bare one is no more readable than one with arguments.
+var foreignShells = map[string]bool{"pwsh": true, "powershell": true, "nu": true, "xonsh": true, "elvish": true}
 
 // execRunner is a runner whose program can be found: after its subcommand (none when sub is
 // empty), past the options it is known to take, as a wrapper's is, or, with dash, after the `--`
@@ -933,7 +937,7 @@ func command(words []string, depth int) ([]string, bool) {
 		return append([]string{raw}, set...), true
 	case runners[name] != "" && slices.ContainsFunc(rest, func(a string) bool { return slices.Contains(strings.Fields(runners[name]), a) }):
 		return nil, false
-	case runners[name] == "" && len(rest) > 0 && hasKey(runners, name):
+	case runners[name] == "" && (len(rest) > 0 || foreignShells[name]) && hasKey(runners, name):
 		return nil, false
 	case hasKey(execRunners, name):
 		p, ok := runnerPrograms(name, execRunners[name], rest, depth)
