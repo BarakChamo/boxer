@@ -160,6 +160,9 @@ func DefaultDir() string {
 // `boxer-bash script.sh` are how most harnesses call a shell, they print no prompt, and a forced
 // terminal there echoed piped input back into the output and turned every newline into CRLF;
 // `boxer run` still gives them one when the caller's own stdin and stdout are terminals.
+//
+// An image without bash (Alpine's busybox has none) gets sh, with a line saying so, rather than
+// env's bare "can't execute 'bash'" and status 127: `-c` and a script file mean the same to sh.
 const shellTemplate = `#!/bin/sh
 # boxer shell wrapper: the sandbox's bash, for harnesses with a configurable shell path.
 export PATH
@@ -170,7 +173,9 @@ done
 exec boxer run $tty -- env \
   ${PROMPT_COMMAND+PROMPT_COMMAND="$PROMPT_COMMAND"} ${TERM+TERM="$TERM"} \
   ${GIT_PAGER+GIT_PAGER="$GIT_PAGER"} ${PAGER+PAGER="$PAGER"} \
-  bash --noediting --norc "$@"
+  sh -c 'command -v bash >/dev/null 2>&1 && exec bash --noediting --norc "$@"
+echo "boxer: warning: the sandbox image has no bash, so this runs in sh" >&2
+exec sh "$@"' boxer-bash "$@"
 `
 
 // InstallShell writes dir/boxer-bash and returns its path.

@@ -66,7 +66,7 @@ func TestShellWrapperExecsBashInTheSandbox(t *testing.T) {
 	cmd.Env = append(os.Environ(), "PATH="+bindir+":/usr/bin:/bin", "PROMPT_COMMAND=export PS1=[MARK]", "TERM=xterm")
 	out, err := cmd.Output()
 	got := strings.TrimSpace(string(out))
-	for _, want := range []string{"boxer run --tty --", "PROMPT_COMMAND=export PS1=[MARK]", "TERM=xterm", "bash --noediting --norc -i"} {
+	for _, want := range []string{"boxer run --tty --", "PROMPT_COMMAND=export PS1=[MARK]", "TERM=xterm", "exec bash --noediting --norc \"$@\"", "boxer-bash -i"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("the shell wrapper does not carry %q: %q %v", want, got, err)
 		}
@@ -205,5 +205,35 @@ func TestHarnessShimsHaveTheirOwnMarker(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, Marker)); err == nil {
 		t.Fatal("a directory of harness shims is not the program shims")
+	}
+}
+
+// An image without bash got env's bare "can't execute 'bash'" and status 127 from every
+// boxer-bash call. It now runs the same arguments in sh and says why.
+func TestShellWrapperFallsBackToShWithoutBash(t *testing.T) {
+	path, err := InstallShell(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The guest: a PATH with sh and env but no bash. The fake boxer runs what follows "--" there.
+	guest, bindir := t.TempDir(), t.TempDir()
+	for _, p := range []string{"sh", "env"} {
+		real, err := exec.LookPath(p)
+		if err != nil {
+			t.Skip(p, "not found")
+		}
+		if err := os.Symlink(real, filepath.Join(guest, p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := "#!/bin/sh\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done\nshift\nPATH=" + guest + " exec \"$@\"\n"
+	os.WriteFile(filepath.Join(bindir, "boxer"), []byte(fake), 0o755)
+	cmd := exec.Command(path, "-c", "echo ran in $0; exit 3")
+	cmd.Env = []string{"PATH=" + bindir + ":/usr/bin:/bin"}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if cmd.ProcessState.ExitCode() != 3 || strings.TrimSpace(string(out)) != "ran in sh" || !strings.Contains(stderr.String(), "boxer: warning: the sandbox image has no bash") {
+		t.Fatalf("%v stdout %q stderr %q", err, out, stderr.String())
 	}
 }
