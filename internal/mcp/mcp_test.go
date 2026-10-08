@@ -36,8 +36,9 @@ func TestLifecycleSignals(t *testing.T) {
 	spawned := filepath.Join(t.TempDir(), "spawned")
 	script := filepath.Join(t.TempDir(), "boxer")
 	os.WriteFile(script, []byte("#!/bin/sh\necho \"$@\" > "+spawned+"\n"), 0o755)
+	prev := box.Executable
 	box.Executable = func() (string, error) { return script, nil }
-	t.Cleanup(func() { box.Executable = os.Executable })
+	t.Cleanup(func() { box.Executable = prev })
 	before := time.Now().Add(-time.Second)
 	serve(t, initialize)
 	// Generous: the spawn is a detached process, and a loaded host running the whole suite under
