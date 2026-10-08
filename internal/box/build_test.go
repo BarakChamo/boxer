@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/BarakChamo/boxer/internal/scope"
+	"github.com/BarakChamo/boxer/internal/vm"
 	"github.com/BarakChamo/boxer/internal/vmtest"
 )
 
@@ -87,6 +88,37 @@ func TestBuildBootsTheSavedArchiveOnSmolvm(t *testing.T) {
 	}
 	if n := strings.Count(string(b), "build "); n != 2 {
 		t.Fatalf("the build runs at every create, since only docker knows what changed: %d", n)
+	}
+}
+
+// After the Dockerfile changes, a plain `up` named the tag the new Dockerfile would build, which
+// nothing had built, and a run recorded it; the sandbox still ran the old image. What it runs is
+// what is reported, and the change is said with the command that picks it up.
+func TestAnExistingSandboxReportsTheImageItRuns(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM alpine\n"), 0o644)
+	var warn strings.Builder
+	e := &Env{Scope: scope.Scope{Root: dir, Key: "sb-0123456789ab"}, Stderr: &warn}
+	e.Cfg.Build = "Dockerfile"
+	current := e.scopeTag()
+	e.adoptRunningImage(vm.Machine{Image: "localhost/" + current + ":latest"})
+	if img, _ := e.Image(); img != current || warn.Len() != 0 {
+		t.Fatalf("unchanged: %q %q", img, warn.String())
+	}
+	_ = os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM debian\n"), 0o644)
+	e = &Env{Scope: e.Scope, Stderr: &warn, Cfg: e.Cfg}
+	e.adoptRunningImage(vm.Machine{Image: current})
+	if img, _ := e.Image(); img != current {
+		t.Fatalf("reported %q, but the sandbox runs %q", img, current)
+	}
+	if !strings.Contains(warn.String(), "Dockerfile changed") || !strings.Contains(warn.String(), "fix: boxer up --rebuild") {
+		t.Fatalf("the change is not said: %q", warn.String())
+	}
+	// A sandbox from an image boxer did not build is not boxer's to describe.
+	e = &Env{Scope: e.Scope, Stderr: &warn, Cfg: e.Cfg}
+	e.adoptRunningImage(vm.Machine{Image: "alpine:3"})
+	if img, _ := e.Image(); img != e.buildTag() {
+		t.Fatalf("a foreign image was adopted: %q", img)
 	}
 }
 

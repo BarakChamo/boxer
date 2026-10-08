@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/BarakChamo/boxer/internal/vm"
 )
 
 // BuildBin is the host builder smolvm uses for `build`; tests point it at a script.
@@ -153,6 +155,21 @@ func (e *Env) scopeTag() string {
 		return e.buildTag() + "-" + k
 	}
 	return e.buildTag()
+}
+
+// adoptRunningImage notes the image the existing sandbox m was created from. That, not the tag
+// this configuration would build, is what `up` reports and a run records: after an edit to the
+// Dockerfile the new tag is not built until the sandbox is recreated, and naming it described an
+// image that did not exist. The edit itself is said, as drift is.
+func (e *Env) adoptRunningImage(m vm.Machine) {
+	running := plainTag(m.Image)
+	if e.Cfg.Build == "" || e.built != "" || !strings.HasPrefix(filepath.Base(running), "boxer-") {
+		return
+	}
+	e.running = running
+	if !strings.HasPrefix(filepath.Base(running), e.buildTag()+"-") && filepath.Base(running) != e.buildTag() {
+		fmt.Fprintln(e.Stderr, "boxer: warning: the Dockerfile changed since this sandbox was created, and the sandbox still runs the image built before; fix: boxer up --rebuild")
+	}
 }
 
 // plainTag is an image reference as boxer tagged it, without the registry and the :latest a

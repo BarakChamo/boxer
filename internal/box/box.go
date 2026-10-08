@@ -91,6 +91,8 @@ type Env struct {
 	// built is what buildImage produced this command: the tag, or on smolvm the archive, which
 	// only exists once the build has run and so cannot be predicted by Image beforehand.
 	built string
+	// running is the built image an existing sandbox was created from (see adoptRunningImage).
+	running string
 	// retry provisions a running sandbox again when its setup failed or its services did not
 	// come up last time. See RetryFailedSetup.
 	retry bool
@@ -343,6 +345,9 @@ var InsideHooks struct {
 func (e *Env) Image() (string, string) {
 	if e.built != "" {
 		return e.built, "built from " + e.Cfg.Build
+	}
+	if e.running != "" {
+		return e.running, "built from " + e.Cfg.Build
 	}
 	if e.Cfg.Build != "" {
 		return e.buildTag(), "built from " + e.Cfg.Build
@@ -607,6 +612,7 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	absent = !ok
 	if ok {
 		e.warnDrift(m)
+		e.adoptRunningImage(m)
 	}
 	if !ok {
 		if !allowCreate {
@@ -2930,7 +2936,7 @@ func (e *Env) execError(err error) error {
 // someone ships off the host, while this is a 0600 file beside the worktree it describes.
 func (e *Env) recordRun(o RunOpts, argv []string, code int, took time.Duration, so, se *tail, g gitInfo) {
 	image, _ := e.Image()
-	if e.built == "" && e.Cfg.Build != "" {
+	if e.built == "" && e.running == "" && e.Cfg.Build != "" {
 		// Image is the Dockerfile's shared base name, which is no image anyone can run: the build
 		// is tagged per scope.
 		image = e.scopeTag()
