@@ -147,13 +147,30 @@ The numbers and method are in [Benchmarks](/docs/evals/benchmarks).
 A `boxer.toml`, a skill or a plugin in a repository is code you are about to run.
 
 The worktree is mounted read-write, so code in the sandbox — the agent, or an npm postinstall it
-triggers — can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. The keys
-that reach the host (`prep`, `mounts`, `build`, `mode`, `enforcement`, `passthrough`, `intercept`,
-`secrets`, `env_passthrough`, `network`, `on_sandbox_unavailable`, `telemetry.path` and
-`[harness.*]`) are held back until a person approves the configuration with
-[`boxer trust`](/docs/reference/cli#boxer-trust). Until then the sandbox runs with boxer's defaults
-for those keys, so a configuration the guest planted cannot run a host command or widen the sandbox
-on its own. A change to any of those keys has to be approved again. boxer's own `git` is also run
+triggers — can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. So a
+repository's files are not trusted to set the keys that reach the host or loosen the sandbox:
+
+- `prep`, `mounts`, `build`, `smolfile`, `cache` and `network.ports`, which run host commands, hand
+  the sandbox host paths or publish its ports on the host
+- `mode = "off"`, `enforcement = "audit"`, `on_sandbox_unavailable = "passthrough"`, a narrower
+  `intercept`, an added `passthrough`, a wider `network` (mode, `allow_hosts`, `allow_presets`),
+  `secrets`, `env_passthrough`, a container `backend`, `isolation = "repo"` and `[harness.*]`
+- `telemetry.path`, `telemetry.endpoint` and turning on `[urls]`, which say where boxer writes and
+  sends, and start a proxy on the host
+
+Each is held back until a person approves the configuration with
+[`boxer trust`](/docs/reference/cli#boxer-trust). That includes the first configuration in a fresh
+clone: a repository you have not looked at is exactly the case. Until then the key keeps your own
+value, so a configuration the guest planted cannot run a host command or widen the sandbox on its
+own, and the sandbox still runs. A change to any of those keys has to be approved again. A file that
+only tightens the sandbox (intercepts more, a narrower network, smolvm over a container) is never
+held back.
+
+Your own settings are never held back: boxer's defaults, your `~/.config/boxer/boxer.toml` and
+`BOXER_*` variables are outside every sandbox, and a held-back key falls back to them. When the
+fallback cannot run (a held-back `backend` whose fallback is not installed), boxer refuses with
+`boxer trust` as the fix rather than starting something else. `BOXER_TRUST=1` approves every
+configuration, for CI. boxer's own `git` is also run
 with `core.fsmonitor`, hooks, the pager and external diff turned off, so a `.git/config` the guest
 writes cannot run a command when boxer reads the worktree's git state.
 

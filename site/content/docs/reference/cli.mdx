@@ -351,19 +351,27 @@ boxer trust --show
 
 Approves this worktree's host-affecting configuration. The worktree is mounted read-write, so code
 in the sandbox can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. The
-keys that reach the host — `prep`, `mounts`, `build`, `mode`, `enforcement`, `passthrough`,
-`intercept`, `secrets`, `env_passthrough`, `network`, `on_sandbox_unavailable`, `telemetry.path`
-and `[harness.*]` overrides — are held back until a person who has seen the configuration runs this.
-Until then the sandbox still runs, with boxer's defaults for those keys; everything else (`image`,
-`cpus`, `tasks`, `ready`) takes effect without approval.
+keys that reach the host or loosen the sandbox — `prep`, `mounts`, `build`, `smolfile`, `cache`,
+`network.ports`, `mode`, `enforcement`, `on_sandbox_unavailable`, `intercept`, `passthrough`,
+`secrets`, `env_passthrough`, `network`, `backend`, `isolation`, `telemetry.path`,
+`telemetry.endpoint`, `[urls]` and `[harness.*]` overrides — are held back, when a repository file
+sets them to something your own settings do not, until a person who has seen the configuration
+runs this. That includes the first configuration in a fresh clone. Until then the sandbox still
+runs, with your own values for those keys (boxer's defaults, `~/.config/boxer/boxer.toml`,
+`BOXER_*` variables), which are never held back. A value that only tightens the sandbox, and
+everything else (`image`, `cpus`, `tasks`, `ready`), takes effect without approval.
+[Security](/docs/concepts/security#repository-configuration-is-executable-input) says what each key
+reaches.
 
-`--show` lists the host-affecting keys and exits without approving. Trust is per worktree, and a
-changed set of those keys has to be approved again. `BOXER_TRUST=1` approves every configuration
-without a prompt, for CI and other places the repository is yours to begin with.
+`--show` lists the keys that need approval, says whether this configuration is already approved,
+and exits without approving. Trust is per worktree, whatever the isolation, and a changed set of
+those keys has to be approved again. `up` and `run` print a warning naming the keys while they are
+held back. `BOXER_TRUST=1` approves every configuration without a prompt, for CI and other places
+the repository is yours to begin with.
 
 | Flag | Default | |
 | --- | --- | --- |
-| `--show` | `false` | List the host-affecting keys without approving them |
+| `--show` | `false` | List the keys that need approval and whether they have it, without approving |
 
 ## `boxer pack`
 
