@@ -155,9 +155,9 @@ scope already had that many.
 { "scope": "sb-7e1852e4a3c3", "removed": true }
 ```
 
-`down` prints one object. `removed` is `false` when there was no sandbox. `down --all`,
+`down` prints one object. `removed` is `false` when there was no sandbox. With `--volumes`, `volumes_removed` counts the named volumes deleted, sandbox or not. `down --all`,
 `down --scope`, `stop` and `rm` print an array, one per sandbox acted on, and `[]` when a filter
-(`--all`, `--gone`, `--stopped`) matched nothing. A name that matches no sandbox is an error, not
+(`--all`, `--gone`, `--stopped`) matched nothing. A name that matches no sandbox, or a backend that does not answer, is an error, not
 `[]`: it exits 1. `down --scope` prints an [error](#errors) object; `stop` and `rm` may print only
 the text error on stderr, so check the exit code before reading stdout. `stop` rows have `removed: false`. A sandbox that failed has `error`. An `rm --volumes`
 row can have both `removed: true` and `error` when the sandbox went but its volumes did not.
