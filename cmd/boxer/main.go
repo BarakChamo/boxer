@@ -141,6 +141,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// BOXER_TRACE turns the file sink on before any configuration is resolved; box.Resolve
 	// reconfigures from the repository's [telemetry] table as soon as it has one.
 	obs.Configure(obs.Config{})
+	// Most commands read BOXER_OUTPUT only through emit, which knows "json" and nothing else, so a
+	// misspelt value is named here, once, for every command.
+	cli.Detect(stdout, os.Getenv)
 	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "version", "--version", "-v":

@@ -46,6 +46,21 @@ func TestDetect(t *testing.T) {
 	}
 }
 
+// A misspelt BOXER_OUTPUT falls back to the guess, so it has to say so, and only once.
+func TestDetectWarnsOnceAboutBadOutput(t *testing.T) {
+	var warned bytes.Buffer
+	warnTo = &warned
+	defer func() { warnTo = os.Stderr }()
+	for range 3 {
+		if Detect(&bytes.Buffer{}, env("BOXER_OUTPUT", "bogus")) != Agent {
+			t.Fatal("an unknown value must fall back to the detected mode")
+		}
+	}
+	if n := strings.Count(warned.String(), "BOXER_OUTPUT=\"bogus\""); n != 1 {
+		t.Errorf("warned %d times, want once: %q", n, warned.String())
+	}
+}
+
 // Colour must not move a column: widths are measured on what is printed.
 func TestTableAlignsColouredCells(t *testing.T) {
 	var buf bytes.Buffer
