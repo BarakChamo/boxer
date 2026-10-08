@@ -460,6 +460,9 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		if err := e.refusal(); err != nil {
 			return false, err
 		}
+		if err := e.obtainImage(); err != nil {
+			return false, err
+		}
 		if err := e.deleteVM(); err != nil {
 			return false, err
 		}
@@ -686,6 +689,43 @@ func (e *Env) refusal() error {
 	return nil
 }
 
+// obtainImage gets what the next create boots, before a recreate deletes the sandbox that works
+// for it: a misspelt image used to cost the sandbox, and the create after the delete failed with
+// nothing in its place. On smolvm that is the pack the create then boots from; on a container
+// runtime, a pull; for `build`, the build, whose result create reuses.
+func (e *Env) obtainImage() error {
+	if e.FromPack != "" || e.Cfg.Smolfile != "" {
+		return nil // a named pack was checked already, and a Smolfile is built by the create itself
+	}
+	if e.Cfg.Build != "" {
+		built, err := e.buildImage()
+		if err != nil {
+			return err
+		}
+		e.built = built
+		return nil
+	}
+	image, _ := e.Image()
+	if image == "" || IsLocalImage(image) {
+		return nil
+	}
+	var err error
+	switch b := e.VM.(type) {
+	case vm.Puller:
+		err = b.Pull(image)
+	case vm.Packer:
+		if e.envPack(image) == "" && e.harnessPack(image) == "" {
+			_, err = e.packed(image)
+		}
+	}
+	var intr *vm.Interrupted
+	if err == nil || errors.As(err, &intr) {
+		return err
+	}
+	return e.fail(&Error{Reason: fmt.Sprintf("the image %s could not be obtained, so the sandbox was kept: %v", image, err),
+		Cause: "CREATE_FAILED", Scope: e.Scope, Fix: "check `image` in boxer.toml, then: boxer up --recreate"})
+}
+
 func (e *Env) create() (err error) {
 	e.seen = nil // the machine is about to change; a memoised one would describe the old one
 	// A new machine is in use now. Recreating deletes the old one, and with it the stamp the
@@ -695,7 +735,7 @@ func (e *Env) create() (err error) {
 			touchLastUsed(e.Scope.Key)
 		}
 	}()
-	if e.Cfg.Build != "" {
+	if e.Cfg.Build != "" && e.built == "" { // a recreate built it before deleting anything
 		built, err := e.buildImage()
 		if err != nil {
 			return err
@@ -793,7 +833,11 @@ func (e *Env) create() (err error) {
 		if from = e.envPack(image); from == "" {
 			if from = e.harnessPack(image); from == "" {
 				if from, err = e.packed(image); err != nil {
-					return err
+					var intr *vm.Interrupted
+					if errors.As(err, &intr) {
+						return err
+					}
+					fmt.Fprintf(e.Stderr, "boxer: image cache failed, pulling directly: %v\n", err)
 				}
 			}
 		}
@@ -1351,9 +1395,9 @@ func StalePacks(ms []vm.Machine, idle time.Duration, keepLast int) []string {
 
 // packed returns the cached .smolmachine for image, packing it on first use under a per-image
 // lock. smolvm pulls a registry image again for every machine, and that pull is the slow, flaky
-// step (rate limits, stalled blobs); packing moves it to once per image per host. Any failure
-// falls back to a direct pull so a pack problem never blocks a sandbox. `boxer gc` prunes packs.
-// The error is only ever *vm.Interrupted: the person asked boxer to stop, not to pull instead.
+// step (rate limits, stalled blobs); packing moves it to once per image per host. `boxer gc`
+// prunes packs. The error is the pack's: create falls back to a direct pull on any but
+// *vm.Interrupted, so a pack problem never blocks a sandbox, and a recreate refuses on it.
 func (e *Env) packed(image string) (string, error) {
 	// First, before the lock, the disk check and the "caching…" line. A backend with no pack
 	// store does none of this, and announcing a cache it will not write is its own small lie.
@@ -1399,10 +1443,8 @@ func (e *Env) packed(image string) (string, error) {
 			unlock()
 			unlock = func() {}
 			removeUnheldLock(stub + ".lock")
-			return "", err
 		}
-		fmt.Fprintf(e.Stderr, "boxer: image cache failed, pulling directly: %v\n", err)
-		return "", nil
+		return "", err
 	}
 	e.event(obs.Pack, obs.OK, time.Since(start), map[string]any{"kind": "image", "image": image, "path": side})
 	return side, nil

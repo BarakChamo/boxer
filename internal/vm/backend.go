@@ -56,6 +56,12 @@ type Packer interface {
 	PackFromVM(name, stub string) (ref string, err error)
 }
 
+// Puller fetches an image ahead of a create, so that a recreate learns the image cannot be had
+// before it deletes the sandbox that works. A Packer obtains its image by packing it instead.
+type Puller interface {
+	Pull(image string) error
+}
+
 // Brancher forks a running machine copy-on-write. Nothing outside a hypervisor can do this.
 type Brancher interface {
 	StartBranchable(name string) error

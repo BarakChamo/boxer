@@ -42,6 +42,7 @@ func NewDocker(bin string) Docker {
 var (
 	_ Backend  = Docker{}
 	_ Declarer = Docker{}
+	_ Puller   = Docker{}
 )
 
 func (d Docker) Name() string { return d.Bin }
@@ -270,6 +271,15 @@ func (d Docker) Stop(name string) error {
 	if IsNotRunning(err) {
 		return nil
 	}
+	return err
+}
+
+// Pull makes image present, asking the registry only when it is not here already.
+func (d Docker) Pull(image string) error {
+	if _, err := d.output("image", "inspect", image); err == nil {
+		return nil
+	}
+	_, err := d.output("pull", image)
 	return err
 }
 

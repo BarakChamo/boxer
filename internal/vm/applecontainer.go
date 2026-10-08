@@ -34,6 +34,7 @@ func NewApple() Apple { return Apple{Bin: "container"} }
 var (
 	_ Backend  = Apple{}
 	_ Declarer = Apple{}
+	_ Puller   = Apple{}
 )
 
 func (a Apple) Name() string { return "container" }
@@ -208,6 +209,15 @@ func (a Apple) Stop(name string) error {
 	if IsNotRunning(err) || IsNotFound(err) {
 		return nil
 	}
+	return err
+}
+
+// Pull makes image present, asking the registry only when it is not here already.
+func (a Apple) Pull(image string) error {
+	if _, err := a.output("image", "inspect", image); err == nil {
+		return nil
+	}
+	_, err := a.output("image", "pull", image)
 	return err
 }
 

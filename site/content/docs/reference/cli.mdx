@@ -69,7 +69,10 @@ boxer up [--detach | --recreate | --rebuild]
 ```
 
 Creates this scope's sandbox if it does not exist, starts it, runs `setup` and `start`, and waits
-for `ready`. It prints the name, the image and why it was chosen, and the mount.
+for `ready`. It prints the name, the image and why it was chosen, and the mount. On a running
+sandbox whose `setup` failed or whose `ready` did not pass last time, it tries again rather than
+reporting it up. `--recreate` and `--rebuild` get the new image (pull, build or cache it) before
+deleting anything, so an image that cannot be had leaves the old sandbox as it was.
 
 | Flag | Default | |
 | --- | --- | --- |
