@@ -288,7 +288,7 @@ network.mode = "on"
 `string`, default `""`. Env `BOXER_IMAGE`.
 
 The guest image: an OCI reference, or a local `docker save` archive or rootfs directory given as a
-path starting `./`, `../`, `/` or `~/`, or `-` for stdin. A local image is not pulled. When empty, boxer
+path starting `./`, `../`, `/` or `~/`, or `-` for stdin, with no whitespace. A local image is not pulled. When empty, boxer
 picks the image from the first lockfile found in the worktree.
 
 | Lockfile | Image |
@@ -397,8 +397,8 @@ mount_at = "/src"
 
 `[]string`, default `[]`.
 
-Extra host directories, as `host:guest` or `host:guest:ro`. A leading `~/` in the host half is
-expanded. The worktree is always mounted.
+Extra host directories, as `host:guest` or `host:guest:ro`, the guest path absolute. A leading `~/`
+in the host half is expanded. The worktree is always mounted.
 
 ```toml
 mounts = ["~/.m2:/root/.m2:ro"]
@@ -724,7 +724,7 @@ ports = ["auto:3000", "5432:5432"]
 `string`, default `""`.
 
 The guest resolver on smolvm. Empty uses the host's caching resolver, `off` uses smolvm's default
-public resolvers, and an address is used as given.
+public resolvers, and an IP address is used as given. Anything else is an error.
 
 ```toml
 [network]
@@ -790,7 +790,9 @@ names = { "3000" = "web", "8080" = "api" }
 
 A named command line, run with `boxer run --task <name>`, or with the `boxer_run` MCP tool's `task`
 argument. The table form takes `cmd` (required), `description`, `junit` (paths or globs), `timeout`
-(a Go duration) and `env`. Any other key is an error. An empty `cmd` or a bad `timeout` is an error.
+(a positive Go duration) and `env`. Any other key is an error. An empty `cmd`, a `timeout` that is
+not a positive duration, or a name other than letters, digits, `.`, `_`, `:` and `-` (starting with
+a letter or digit) is an error.
 A task is replaced whole by a later file, not merged key by key: a later file that sets only
 `description` for a task drops its `cmd`. See [tasks](/docs/configure/tasks).
 

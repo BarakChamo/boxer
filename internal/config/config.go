@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 )
@@ -999,13 +1000,34 @@ func (c Config) Validate() error {
 	}
 	for _, name := range c.TaskNames() {
 		t := c.Tasks[name]
+		// The name is typed on a command line and shown in tables; a space or a quote in it is a
+		// typo, not a name anyone can pass to --task comfortably.
+		if !taskName.MatchString(name) {
+			return fmt.Errorf("tasks.%q: a task name is letters, digits, '.', '_', ':' and '-', starting with a letter or digit", name)
+		}
 		if strings.TrimSpace(t.Cmd) == "" {
 			return fmt.Errorf("tasks.%s is empty; give it a command line", name)
 		}
 		if t.Timeout != "" {
-			if _, err := time.ParseDuration(t.Timeout); err != nil {
-				return fmt.Errorf("tasks.%s.timeout = %q: %w", name, t.Timeout, err)
+			// Zero or negative loaded and then ran with no deadline at all.
+			if d, err := time.ParseDuration(t.Timeout); err != nil || d <= 0 {
+				return fmt.Errorf("tasks.%s.timeout = %q: want a positive Go duration such as \"10m\"", name, t.Timeout)
 			}
+		}
+	}
+	// The resolver is passed to the backend as given; anything but an address failed only when the
+	// sandbox started, or not at all.
+	if d := c.Network.DNS; d != "" && d != "off" && net.ParseIP(d) == nil {
+		return fmt.Errorf("network.dns = %q; want an IP address, \"off\", or nothing for the host's resolver", d)
+	}
+	// An image reference never holds whitespace; one that does reached the backend's command line
+	// as two words.
+	if strings.ContainsFunc(c.Image, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return fmt.Errorf("image = %q; an image reference or path cannot hold spaces or control characters", c.Image)
+	}
+	for _, m := range c.Mounts {
+		if _, guest, ok := strings.Cut(m, ":"); !ok || !strings.HasPrefix(guest, "/") {
+			return fmt.Errorf("mounts entry %q: want host:/guest/path or host:/guest/path:ro, the guest path absolute", m)
 		}
 	}
 	if _, err := SplitAllow(c.Network.AllowHosts); err != nil {
@@ -1083,8 +1105,12 @@ func (c Config) Validate() error {
 			}
 		}
 	}
-	if c.MinFreeGB < 0 || c.PacksKeepLast < 0 {
-		return fmt.Errorf("min_free_gb and packs_keep_last cannot be negative")
+	// Each starts with its key, so the error names the file that set it.
+	if c.MinFreeGB < 0 {
+		return fmt.Errorf("min_free_gb = %v; it cannot be negative", c.MinFreeGB)
+	}
+	if c.PacksKeepLast < 0 {
+		return fmt.Errorf("packs_keep_last = %d; it cannot be negative (0 keeps every pack)", c.PacksKeepLast)
 	}
 	if d, err := time.ParseDuration(c.ReclaimEvery); c.ReclaimEvery != "" && err == nil && d <= 0 {
 		return fmt.Errorf("reclaim_every = %q; want a positive duration such as \"6h\"", c.ReclaimEvery)
@@ -1106,6 +1132,8 @@ func mountable(p string) bool { return mountPath.MatchString(p) && path.Clean(p)
 var userName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$`)
 
 var volumeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+var taskName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
 
 // cacheManagers are the names cache.managers takes; box.managerOf maps lockfiles onto them.
 var cacheManagers = []string{"auto", "npm", "pnpm", "yarn", "bun", "uv", "poetry", "cargo", "go"}

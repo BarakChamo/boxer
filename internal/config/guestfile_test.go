@@ -100,3 +100,34 @@ func TestOpenedFileMustBeTheOneInsideTheRoot(t *testing.T) {
 		t.Fatalf("a missing file is os.IsNotExist: %v", err)
 	}
 }
+
+// Each of these loaded without complaint and failed later, or never: a task with no deadline, a
+// resolver or image the backend choked on, a mount at a relative guest path, a task name no one can
+// type. packs_keep_last = -1 was refused without naming the file it came from.
+func TestValuesThatLoadedAndFailedLaterAreRefused(t *testing.T) {
+	for body, want := range map[string]string{
+		"[tasks.t]\ncmd = \"true\"\ntimeout = \"-1s\"\n": "tasks.t.timeout",
+		"[tasks.t]\ncmd = \"true\"\ntimeout = \"0s\"\n":  "tasks.t.timeout",
+		"[tasks.\"bad name\"]\ncmd = \"true\"\n":         "task name",
+		"[network]\ndns = \"not an ip\"\n":               "network.dns",
+		"mounts = [\"/tmp:relative\"]\n":                 "mounts entry",
+		"image = \"has space\"\n":                        "image =",
+		"packs_keep_last = -1\n":                         "packs_keep_last = -1",
+	} {
+		_, err := load(t, body)
+		var cerr *Error
+		if !errors.As(err, &cerr) || !strings.Contains(err.Error(), want) || !strings.Contains(cerr.Reason, "boxer.toml") {
+			t.Errorf("%q: want a refusal naming the file and %q, got %v", body, want, err)
+		}
+	}
+	for _, ok := range []string{
+		"[tasks.\"test:unit\"]\ncmd = \"true\"\ntimeout = \"1m\"\n",
+		"[network]\ndns = \"off\"\n",
+		"[network]\ndns = \"10.0.0.2\"\n",
+		"mounts = [\"~/.m2:/root/.m2:ro\"]\n",
+	} {
+		if _, err := load(t, ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+}
