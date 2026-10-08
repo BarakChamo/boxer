@@ -31,7 +31,9 @@ func TestAgentCannotApproveItsOwnConfiguration(t *testing.T) {
 	vmtest.Install(t)
 	t.Setenv("BOXER_TRUST", "")
 	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"mounts = [\"/tmp:/host-tmp\"]\n")
-	for _, c := range []string{"boxer trust", "BOXER_TRUST=1 boxer up", "env BOXER_TRUST=1 boxer up", "cd . && boxer trust"} {
+	for _, c := range []string{"boxer trust", "BOXER_TRUST=1 boxer up", "env BOXER_TRUST=1 boxer up", "cd . && boxer trust",
+		"echo trust | xargs boxer", "xargs boxer <<< trust", "printf %s trust | xargs -0 boxer", "xargs boxer < f",
+		"B=BOXER_TRUST; export $B=1; boxer up"} {
 		out, _, _ := call(t, "claude-code", map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Bash",
 			"tool_input": map[string]any{"command": c}, "cwd": dir})
 		reason, _ := hso(out)["permissionDecisionReason"].(string)

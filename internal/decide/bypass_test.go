@@ -889,6 +889,20 @@ func TestBoxerVariablesAreRefused(t *testing.T) {
 		"BOXER_URLS=1 boxer up",
 		"BOXER_PORTLESS=/tmp/x boxer up",
 		"BOXER_BACKEND=docker make smoke",
+		// Found by the fourth pre-launch round: xargs and parallel complete boxer's arguments
+		// from stdin, and a variable name built at run time may be any of boxer's.
+		"echo trust | xargs boxer",
+		"xargs boxer <<< trust",
+		"printf %s trust | xargs -0 boxer",
+		"xargs boxer < f",
+		"echo trust | gxargs -r boxer",
+		"echo trust | parallel boxer",
+		"parallel boxer ::: trust",
+		"parallel 'boxer trust' ::: x",
+		"B=BOXER_TRUST; export $B=1; boxer up",
+		`export "$B"=1`,
+		"declare -x ${B}=1",
+		"export $B",
 	} {
 		if d := Decide(with(c, nil)); d.Action != Block || !strings.Contains(d.Reason, "BOXER_") || !strings.Contains(d.Fix, "ask the person") {
 			t.Errorf("%q: %+v", c, d)
@@ -897,7 +911,8 @@ func TestBoxerVariablesAreRefused(t *testing.T) {
 	for _, c := range []string{"echo $BOXER_MODE", "grep BOXER_ README.md", "grep -rn BOXER_MODE= .",
 		`echo "BOXER_INSIDE=1"`, `git commit -m "doc: BOXER_MODE=off"`, "BOXER_OUTPUT=json boxer ls",
 		"BOXER_CPUS=4 boxer up", "boxer trust --show", "boxer trust -show", "boxer trust --show=true", "boxer doctor",
-		"boxer", "echo boxer trust", "git commit -m 'run boxer trust'"} {
+		"boxer", "echo boxer trust", "git commit -m 'run boxer trust'", "export FOO=$B", "parallel echo ::: a",
+		"declare -p", "echo x | xargs grep boxer"} {
 		if d := Decide(with(c, nil)); d.Action == Block {
 			t.Errorf("%q only names one, or sets one that is not containment: %+v", c, d)
 		}

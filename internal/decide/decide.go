@@ -97,7 +97,7 @@ func varName(w string) string {
 }
 
 func overridesIn(words []string, depth int) bool {
-	k := 0
+	k, fromStdin := 0, false
 	for k < len(words) {
 		w := words[k]
 		switch {
@@ -121,6 +121,7 @@ func overridesIn(words []string, depth int) bool {
 					return true
 				}
 			}
+			fromStdin = fromStdin || strings.HasSuffix(baseName(w), "xargs")
 			k += 1 + j
 			continue
 		}
@@ -136,7 +137,15 @@ func overridesIn(words []string, depth int) bool {
 	}
 	switch name {
 	case "boxer":
-		return approves(args)
+		// xargs completes boxer's arguments from what it reads, and that can be `trust`.
+		return fromStdin || approves(args)
+	case "parallel", "sem":
+		// parallel, like xargs, appends what it reads to the command it is given.
+		for _, a := range args {
+			if f := strings.Fields(a); len(f) > 0 && baseName(f[0]) == "boxer" || overridesBoxer(a, depth+1) {
+				return true
+			}
+		}
 	case "export", "declare", "typeset", "readonly", "local":
 		nameref, printing := slices.Contains(args, "-n"), slices.Contains(args, "-p")
 		for _, a := range args {
@@ -149,6 +158,9 @@ func overridesIn(words []string, depth int) bool {
 			name, val, assigns := strings.Cut(a, "=")
 			switch {
 			case printing:
+			case !isAssignment(varName(name) + "=x"):
+				// A name built when the line runs (`export $B=1`) may be any of boxer's.
+				return true
 			case containment[varName(name)] && (assigns || words[k] == "export"):
 				return true
 			case nameref && containment[val]:
