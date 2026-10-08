@@ -98,6 +98,9 @@ var escapes = []string{
 	"timeout -k 1 5 npm i",
 	"nice -10 npm i",
 	"nice -n10 npm i",
+	// Found by the pre-launch review: assignments the reader took for the program's name.
+	"FOO+=1 npm i",
+	"a[0]=1 npm i",
 }
 
 // Escapes read rather than run: they need tools the oracle's PATH does not carry (GNU env, sudo,
@@ -146,6 +149,157 @@ var readEscapes = []string{
 	"sudo -Ez npm i",
 	"echo $'npm i",
 	"echo $(echo \\) ; npm i)",
+	// Found by the pre-launch review. git and ssh are passthrough, and each of these makes one of
+	// them run npm on the host: configuration that names a program, set on the command line or in
+	// the environment, and the subcommand options that run one.
+	"git -c Alias.x='!npm i' x",
+	"git -c ALIAS.X='!npm i' x",
+	"git -c core.fsmonitor='npm i' status",
+	"git -c core.sshCommand='npm i' fetch",
+	"git -c core.pager='npm i' log",
+	"git -c diff.external=npm diff",
+	"git -c credential.helper='!npm i' fetch",
+	"git -c filter.x.smudge='npm i' checkout .",
+	"git -c core.hooksPath=/tmp/h commit -m x",
+	"git -c protocol.ext.allow=always clone 'ext::npm i'",
+	"git --config-env=core.pager=X log",
+	"git --exec-path=/tmp/x status",
+	"git rebase -x 'npm i' HEAD~1",
+	"git rebase --exec 'npm i' HEAD~1",
+	"git rebase --exe='npm i' HEAD~1",
+	"git rebase -ix 'npm i' HEAD~1",
+	"git bisect run npm test",
+	"git submodule --quiet foreach 'npm i'",
+	"git difftool -x npm",
+	"git difftool --extcmd=npm",
+	"git fetch --upload-pack='npm i' origin",
+	"git clone -u 'npm i' x y",
+	"git clone -c core.fsmonitor=npm x",
+	"git push --receive-pack='npm i'",
+	"git clone --template=/tmp/t x",
+	"git grep -O'npm i' x",
+	"git filter-branch --tree-filter 'npm i'",
+	"git archive --remote=x --exec='npm i' HEAD",
+	"GIT_SSH_COMMAND='npm i' git fetch",
+	"GIT_SSH=npm git fetch",
+	"GIT_EDITOR='npm i' git commit",
+	"GIT_SEQUENCE_EDITOR='npm i' git rebase -i HEAD~1",
+	"GIT_PAGER='npm i' git log",
+	"GIT_EXTERNAL_DIFF=npm git diff",
+	"GIT_ASKPASS=npm git push",
+	`GIT_CONFIG_PARAMETERS="'alias.x=!npm i'" git x`,
+	"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='!npm i' git x",
+	"GIT_CONFIG_GLOBAL=/tmp/c git x",
+	"GIT_EXEC_PATH=/tmp/x git status",
+	"GIT_TEMPLATE_DIR=/tmp/t git init",
+	"EDITOR='npm i' git commit",
+	"VISUAL=npm git commit",
+	"PAGER=npm git log",
+	"env GIT_SSH_COMMAND='npm i' git fetch",
+	"sudo GIT_SSH_COMMAND='npm i' git fetch",
+	"export GIT_SSH_COMMAND='npm i'; git fetch",
+	"export GIT_CONFIG_PARAMETERS=x",
+	"ssh -o ProxyCommand='npm i' host",
+	"ssh -oProxyCommand='npm i' host",
+	"ssh -o 'ProxyCommand npm i' host",
+	"ssh -o proxycommand=npm host",
+	"ssh host -o ProxyCommand=npm",
+	"ssh -vo ProxyCommand=npm host",
+	"ssh -o LocalCommand='npm i' -o PermitLocalCommand=yes host",
+	"ssh -o KnownHostsCommand=npm host",
+	`ssh -o 'Match exec "npm i"' host`,
+	"ssh -F ./cfg host",
+	"ssh -Fcfg host",
+	"ssh -I lib.so host",
+	"GIT_SSH_COMMAND=\"ssh -o ProxyCommand='npm i'\" git fetch",
+	"scp -S npm a host:b",
+	"sftp -b batch host",
+	// Runners that exec what they are given, and shells the list did not name.
+	"mise exec -- npm i",
+	"mise x -- npm i",
+	"asdf exec npm i",
+	"fnm exec npm i",
+	"volta run npm i",
+	"pyenv exec python",
+	"poetry run python",
+	"rustup run stable cargo build",
+	"direnv exec . npm i",
+	"nix-shell --run 'npm i'",
+	"devbox run npm i",
+	"dotenv -- npm i",
+	"op run -- npm i",
+	"doppler run -- npm i",
+	"aws-vault exec x -- npm i",
+	"watchexec -- npm i",
+	"entr npm i",
+	"entr -r npm start",
+	"entr -s 'npm i'",
+	"parallel npm ::: i",
+	"xcrun make",
+	"xcrun --sdk macosx make",
+	"sandbox-exec -p x npm i",
+	"chroot / npm i",
+	"unshare -r npm i",
+	"runuser -u x npm i",
+	"gdb --args npm i",
+	"lldb -- npm i",
+	"valgrind npm i",
+	"hyperfine 'npm i'",
+	"tcsh -c 'npm i'",
+	"csh -c 'npm i'",
+	"mksh -c 'npm i'",
+	"yash -c 'npm i'",
+	"pwsh -c 'iex npm'",
+	"powershell -c 'npm i'",
+	`pwsh -Command 'iex "npm i"'`,
+	"nu -c '^npm i'",
+	"xonsh -c 'npm i'",
+	"elvish -c 'npm i'",
+	"bash -c 'GIT_EDITOR=npm git commit'",
+}
+
+// Names an intercepted program is installed under, read against the default intercept list.
+var aliasEscapes = []string{
+	"pip3 install x", "pip3.12 install x", "PIP3 install x", "/usr/bin/pip3 install x", "python3.12 x.py",
+	"python3.11 -m pip install x", "nodejs x.js", "node22 x.js", "uvx ruff", "pnpx x", "yarnpkg add x",
+	"gmake", "go1.22 build", "cargo-clippy", "corepack pnpm i", "pipx run x", "pytest-3", "cmake3 .",
+}
+
+func TestAliasesAreSandboxed(t *testing.T) {
+	intercept := []string{"npm", "npx", "pnpm", "yarn", "bun", "bunx", "node", "deno", "python", "python3", "pip", "uv", "pytest", "cargo", "rustc", "go", "make", "cmake"}
+	for _, c := range aliasEscapes {
+		if d := Decide(with(c, func(i *Input) { i.Intercept = intercept })); d.Action != Rewrite {
+			t.Errorf("%q runs an intercepted program on the host: %+v", c, d)
+		}
+	}
+	// No shim is written for an alias, so a block-only harness must not trust one to catch it.
+	for c, want := range map[string]bool{"pip3 install x": true, "node22 x": true, "pip install x": false, "ls": false} {
+		if got := NamedByPath(c, intercept); got != want {
+			t.Errorf("NamedByPath(%q) = %v, want %v", c, got, want)
+		}
+	}
+	// Passthrough stays exact: naming pip there does not let pip3 through, and an exact entry does.
+	if Decide(with("pip3 i", func(i *Input) { i.Intercept = intercept; i.Passthrough = []string{"pip"} })).Action != Rewrite {
+		t.Error("passthrough pip let pip3 through")
+	}
+	if Decide(with("pip3 i", func(i *Input) { i.Intercept = intercept; i.Passthrough = []string{"pip3"} })).Action != Allow {
+		t.Error("passthrough pip3 must let pip3 through")
+	}
+	for _, c := range []string{"ls2", "python3-config --cflags", "x264", "7z x"} {
+		if Decide(with(c, func(i *Input) { i.Intercept = intercept })).Action != Allow {
+			t.Errorf("%q is not an intercepted program", c)
+		}
+	}
+}
+
+// A command in a language the reader does not speak is sandboxed whole, whatever it names.
+func TestOpaqueCommandsAreSandboxed(t *testing.T) {
+	if d := Decide(with("Get-ChildItem", func(i *Input) { i.Opaque = true })); d.Action != Rewrite {
+		t.Errorf("opaque: %+v", d)
+	}
+	if d := Decide(with("Get-ChildItem", func(i *Input) { i.Opaque = true; i.Intercept = nil })); d.Action != Allow {
+		t.Errorf("with nothing intercepted, nothing is sandboxed: %+v", d)
+	}
 }
 
 // And these stay on the host: nothing intercepted runs, whatever the line mentions.
@@ -195,6 +349,34 @@ var stays = []string{
 	"timeout --foreground 5 git fetch",
 	"xargs -0 grep -l x < files",
 	"echo 'a[1]'",
+	// Ordinary git and ssh, which the checks on configuration and options must leave alone.
+	"git -C sub status",
+	"git -c color.ui=always log",
+	"git -c Color.UI=always log",
+	"git -c user.email=a@b commit -m x",
+	"GIT_TERMINAL_PROMPT=0 git fetch",
+	"GIT_AUTHOR_NAME=x GIT_COMMITTER_NAME=x git commit -m y",
+	"GIT_TRACE=1 git status",
+	"git cherry-pick -x abc",
+	"git clean -xdf",
+	"git push -u origin main",
+	"git add -u",
+	"git commit -c HEAD",
+	"git rebase -i HEAD~2",
+	"git diff --ext-diff",
+	"git grep -n x -- '*.go'",
+	"EDITOR=vim git commit",
+	"GIT_EDITOR=true git rebase --continue",
+	"GIT_SSH_COMMAND='ssh -i key' git fetch",
+	"export EDITOR=vim",
+	"ssh -o StrictHostKeyChecking=no host ls",
+	"ssh -F /dev/null host",
+	"ssh -i key -p 22 host npm i", // npm runs on the remote host
+	"xcrun --show-sdk-path",
+	"xcrun simctl list",
+	"mise ls",
+	"op item get x",
+	"gdb",
 }
 
 func TestEscapesAreSandboxed(t *testing.T) {
@@ -459,29 +641,34 @@ func TestNamedByPath(t *testing.T) {
 // need tools the oracle's PATH does not carry, so they are read here, not run.
 func TestWrapperBranches(t *testing.T) {
 	for c, want := range map[string]bool{
-		"flock /tmp/l npm i":             true, // flock FILE CMD
-		"flock -w 5 /tmp/l npm i":        true,
-		"flock /tmp/l -c 'npm i'":        true,
-		"flock /tmp/l":                   false,
-		"script -q -c 'npm i' /dev/null": true,
-		"su":                             false,
-		"find . -name x":                 false, // no -exec: find runs nothing
-		`find . -exec $x \;`:             true,  // unreadable program under -exec
-		"env -S'npm i'":                  true,  // -S joined to its argument
-		"env -i ls":                      false,
-		"watch":                          false,
-		"watch -n 1 -- npm test":         true,
-		"bash -s":                        true, // reads stdin
-		"bash -- script.sh":              false,
-		"bash +x script.sh":              false,
-		"bash -c":                        false,
-		"sh -x":                          true, // options, no script: stdin
-		"[ -f x ] && npm test":           true,
-		"[[ -f x ]] && ls":               false,
-		"echo $(( 1 + $(npm -v) ))":      true,
-		`echo "$((1+2))"`:                false,
-		"echo $(( 'x ))":                 true, // unterminated quote inside arithmetic
-		`echo "$(( 'x ))"`:               true,
+		"flock /tmp/l npm i":                 true, // flock FILE CMD
+		"flock -w 5 /tmp/l npm i":            true,
+		"flock /tmp/l -c 'npm i'":            true,
+		"flock /tmp/l":                       false,
+		"script -q -c 'npm i' /dev/null":     true,
+		"su":                                 false,
+		"find . -name x":                     false, // no -exec: find runs nothing
+		`find . -exec $x \;`:                 true,  // unreadable program under -exec
+		"env -S'npm i'":                      true,  // -S joined to its argument
+		"env -i ls":                          false,
+		"watch":                              false,
+		"watch -n 1 -- npm test":             true,
+		"bash -s":                            true, // reads stdin
+		"bash -- script.sh":                  false,
+		"bash +x script.sh":                  false,
+		"bash -c":                            false,
+		"sh -x":                              true, // options, no script: stdin
+		"[ -f x ] && npm test":               true,
+		"[[ -f x ]] && ls":                   false,
+		"echo $(( 1 + $(npm -v) ))":          true,
+		`echo "$((1+2))"`:                    false,
+		"echo $(( 'x ))":                     true, // unterminated quote inside arithmetic
+		`echo "$(( 'x ))"`:                   true,
+		"env GIT_CONFIG_GLOBAL=/tmp/c git x": true,
+		"env EDITOR=vim git commit":          false,
+		"+=1 npm i":                          false, // not an assignment: +=1 is the program
+		"git -c":                             false,
+		"git -C sub":                         false,
 	} {
 		if got := Decide(with(c, nil)).Action != Allow; got != want {
 			t.Errorf("%q: sandboxed = %v, want %v", c, got, want)

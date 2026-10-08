@@ -98,7 +98,11 @@ func setsInWords(words []string, depth int) bool {
 		return false
 	}
 	args := words[k+1:]
-	switch path.Base(words[k]) {
+	name := path.Base(words[k])
+	if shells[name] {
+		name = "sh"
+	}
+	switch name {
 	case "export", "declare", "typeset", "readonly", "local":
 		nameref, printing := slices.Contains(args, "-n"), slices.Contains(args, "-p")
 		for _, a := range args {
@@ -143,7 +147,7 @@ func setsInWords(words []string, depth int) bool {
 				return true
 			}
 		}
-	case "sh", "bash", "zsh", "dash", "ksh", "ash", "eval", "trap", "watch", "su", "script":
+	case "sh", "eval", "trap", "watch", "su", "script":
 		for _, a := range args {
 			if !strings.HasPrefix(a, "-") && setsBoxerEnv(a, depth+1) {
 				return true
@@ -234,7 +238,7 @@ func needsSandbox(cmd string, intercept, passthrough []string) bool {
 		if prog == "" || prog == "." || prog == "boxer" || containsFold(passthrough, prog) {
 			continue
 		}
-		if all || containsFold(intercept, prog) {
+		if all || intercepted(intercept, prog) {
 			return true
 		}
 	}
@@ -245,8 +249,33 @@ func containsFold(list []string, s string) bool {
 	return slices.ContainsFunc(list, func(x string) bool { return strings.EqualFold(x, s) })
 }
 
+// aliases are other names an intercepted program is installed or run under. corepack runs npm,
+// pnpm and yarn, so it goes where npm goes.
+var aliases = map[string]string{"nodejs": "node", "uvx": "uv", "pnpx": "pnpm", "yarnpkg": "yarn", "gmake": "make",
+	"pipx": "pip", "py.test": "pytest", "corepack": "npm"}
+
+// canonical is the program a name stands for: its alias, cargo for a cargo-* subcommand, or the
+// name without a version suffix (pip3.12 and pip3 are pip, node22 is node, go1.22 is go).
+func canonical(prog string) string {
+	if a, ok := aliases[prog]; ok {
+		return a
+	}
+	if strings.HasPrefix(prog, "cargo-") {
+		return "cargo"
+	}
+	return strings.TrimSuffix(strings.TrimRight(prog, "0123456789."), "-")
+}
+
+// intercepted reports whether prog, a basename, is in intercept by its own name or by the program
+// it stands for. pip3 is the only pip on a stock macOS, and matching names exactly ran it on the host.
+func intercepted(intercept []string, prog string) bool {
+	return containsFold(intercept, prog) || containsFold(intercept, canonical(strings.ToLower(prog)))
+}
+
 // NamedByPath reports whether the line runs an intercepted program by a path rather than by name
-// (`/opt/homebrew/bin/npm i`, `./node_modules/.bin/node x`), which a PATH shim never sees. It looks
+// (`/opt/homebrew/bin/npm i`, `./node_modules/.bin/node x`), or by a name it has no shim under
+// (`pip3`, `node22`: shims are written for the intercept list's own names), which a PATH shim
+// never sees. It looks
 // at the program positions the reader found, including inside `sh -c` and substitutions; a path
 // elsewhere in the line (`cd packages/node && npm test`) does not count. A line it cannot read
 // counts, so a block-only harness refuses it rather than trust a shim.
@@ -257,7 +286,8 @@ func NamedByPath(cmd string, intercept []string) bool {
 	}
 	all := len(intercept) == 1 && intercept[0] == "*"
 	for _, raw := range progs {
-		if strings.Contains(raw, "/") && (all || containsFold(intercept, path.Base(raw))) {
+		base := path.Base(raw)
+		if strings.Contains(raw, "/") && (all || intercepted(intercept, base)) || !all && !containsFold(intercept, base) && intercepted(intercept, base) {
 			return true
 		}
 	}
