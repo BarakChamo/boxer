@@ -270,7 +270,7 @@ func TestUninstallLeavesWhatItCannotRead(t *testing.T) {
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, ".claude"), 0o755)
 	os.WriteFile(filepath.Join(root, ".claude", "settings.json"), []byte("{not json"), 0o644)
-	if _, err := Uninstall("claude-code", root); err == nil || !strings.Contains(err.Error(), "not a JSON object") {
+	if _, err := Uninstall("claude-code", root); err == nil || !strings.Contains(err.Error(), "not plain JSON") {
 		t.Fatalf("got %v", err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(root, ".claude", "settings.json")); string(b) != "{not json" {
@@ -283,7 +283,7 @@ func TestUninstallLeavesWhatItCannotRead(t *testing.T) {
 	}
 	agents := filepath.Join(root, "GEMINI.md")
 	b, _ := os.ReadFile(agents)
-	edited := strings.Replace(string(b), sectionMarker+"\n", sectionMarker+"\nA line someone added by hand.\n", 1)
+	edited := strings.Replace(string(b), "# boxer sandbox\n", "# boxer sandbox\nA line someone added by hand.\n", 1)
 	if edited == string(b) {
 		t.Fatal("the test did not edit the section")
 	}
@@ -383,7 +383,7 @@ func TestReplaceBlockAtEndOfFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.toml")
 	os.WriteFile(p, []byte("a = 1\n"+blockStart+"\nold\n"+blockEnd), 0o644)
 	r := &Result{}
-	if err := r.replaceBlock(p, blockStart, blockEnd, blockStart+"\nnew\n"+blockEnd+"\n"); err != nil {
+	if err := r.replaceBlock(p, blockStart, blockEnd, blockStart+"\nnew\n"+blockEnd+"\n"); err != nil || r.commit() != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(p); string(b) != "a = 1\n"+blockStart+"\nnew\n"+blockEnd+"\n" {
@@ -391,7 +391,7 @@ func TestReplaceBlockAtEndOfFile(t *testing.T) {
 	}
 	q := filepath.Join(t.TempDir(), "settings.json")
 	os.WriteFile(q, []byte("{}"), 0o644)
-	if err := r.mergeJSON(q, func(m map[string]any) { m["a"] = "x && <y>" }); err != nil {
+	if err := r.mergeJSON(q, func(m map[string]any) { m["a"] = "x && <y>" }); err != nil || r.commit() != nil {
 		t.Fatalf("{} is a JSON object: %v", err)
 	}
 	if b, _ := os.ReadFile(q); !strings.Contains(string(b), "x && <y>") {

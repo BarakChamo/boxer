@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -470,5 +471,147 @@ func TestInstallReplacesAnOlderBoxerHook(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "./my-check.sh") || !strings.Contains(string(b), `"Bash|Monitor"`) {
 		t.Fatalf("the user's hook stays and the new matcher is in:\n%s", b)
+	}
+}
+
+// An install refused part-way writes nothing: every file is read and accepted before any is
+// written. A malformed .mcp.json left Claude Code's hooks in .claude/settings.json, and a JSONC
+// opencode.json left the OpenCode plugin in place.
+func TestARefusedInstallWritesNothing(t *testing.T) {
+	for _, tc := range []struct{ harness, file, body string }{
+		{"claude-code", ".mcp.json", "{not json"},
+		{"opencode", "opencode.json", "{\n  // mine\n  \"a\": 1\n}\n"},
+		{"grok", ".mcp.json", "[]"},
+	} {
+		root := t.TempDir()
+		os.WriteFile(filepath.Join(root, tc.file), []byte(tc.body), 0o644)
+		before := tree(t, root)
+		if _, err := Install(tc.harness, config.Defaults(), "t", root); err == nil {
+			t.Fatalf("%s: must refuse", tc.harness)
+		}
+		if got := tree(t, root); !reflect.DeepEqual(got, before) {
+			t.Errorf("%s: a refused install wrote %v", tc.harness, keys(got))
+		}
+	}
+}
+
+// Status reads boxer's own entries per harness: a file another harness shares, or a hand-written
+// AGENTS.md that mentions boxer, does not make a harness look installed.
+func TestStatusCountsOnlyAHarnesssOwnEntries(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# notes\n\n## boxer sandbox tips\nRun boxer up first.\n"), 0o644)
+	if _, err := Install("grok", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"grok": "installed", "claude-code": "no", "codex": "no", "kimi": "no", "dsh": "no", "opencode": "no", "pi": "no", "gemini-cli": "no", "copilot": "n/a"}
+	for h, w := range want {
+		if got := Status(h, root); got != w {
+			t.Errorf("%s: %s, want %s", h, got, w)
+		}
+	}
+	// A user heading that starts like boxer's is not boxer's section.
+	if _, err := Install("pi", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "AGENTS.md")); !strings.Contains(string(b), sectionMarker) {
+		t.Fatalf("the section was skipped:\n%s", b)
+	}
+	if Status("pi", root) != "installed" || Status("opencode", root) != "no" {
+		t.Errorf("pi %s, opencode %s", Status("pi", root), Status("opencode", root))
+	}
+	os.Remove(filepath.Join(root, ".agents", "skills", "boxer", "SKILL.md"))
+	if Status("grok", root) != "partial" {
+		t.Errorf("grok without its skill: %s", Status("grok", root))
+	}
+}
+
+// boxer's [[hooks.<Event>]] tables cannot join a user's own hooks table, and an install that would
+// leave config.toml unparseable is refused instead of reported as done. So is a block whose start
+// marker was deleted, which appended a second block.
+func TestCodexUserInstallKeepsConfigValid(t *testing.T) {
+	for _, body := range []string{
+		"model = \"o3\"\nhooks = {}\n",
+		"[hooks.PreToolUse]\nmatcher = \"x\"\n",
+		"model = \"o3\"\nold = 1\n" + blockEnd + "\n",
+	} {
+		home := t.TempDir()
+		t.Setenv("CODEX_HOME", home)
+		p := filepath.Join(home, "config.toml")
+		os.WriteFile(p, []byte(body), 0o644)
+		_, err := User("codex", config.Defaults(), "t")
+		if err == nil || !strings.Contains(err.Error(), "\nfix: ") {
+			t.Fatalf("%q: want a refusal with a fix line, got %v", body, err)
+		}
+		if b, _ := os.ReadFile(p); string(b) != body {
+			t.Errorf("config.toml changed:\n%s", b)
+		}
+	}
+}
+
+// A symlinked settings file is edited where it points, and uninstall leaves the link.
+func TestSymlinkedSettingsAreEditedThroughTheLink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "shared-settings.json")
+	os.WriteFile(target, []byte("{}\n"), 0o644)
+	link := filepath.Join(root, ".claude", "settings.json")
+	os.MkdirAll(filepath.Dir(link), 0o755)
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install("claude-code", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	if !hasBoxerHook(target) {
+		t.Fatal("install must edit the link's target")
+	}
+	if _, err := Uninstall("claude-code", root); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was removed: %v", err)
+	}
+	if hasBoxerHook(target) {
+		t.Fatal("boxer's hooks were left in the target")
+	}
+}
+
+// Every boxer group goes, not only those on the events this release hooks: an older DSH install
+// hooked SessionStart and SessionEnd, and those groups outlived the upgrade.
+func TestInstallDropsBoxerGroupsFromEventsNoLongerHooked(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, ".dsh", "hooks.json")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	old := `{"hooks":{"RetiredEvent":[{"hooks":[{"type":"command","command":"boxer hook dsh"}]}],"Mine":[{"hooks":[{"type":"command","command":"mine"}]}]}}`
+	os.WriteFile(p, []byte(old), 0o644)
+	if _, err := Install("dsh", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	h := readJSONT(t, p)["hooks"].(map[string]any)
+	if _, ok := h["RetiredEvent"]; ok || h["Mine"] == nil {
+		t.Fatalf("hooks after install: %v", h)
+	}
+}
+
+// An opencode.jsonc is the config OpenCode reads; boxer edits it rather than adding an
+// opencode.json beside it.
+func TestOpenCodeUsesAnExistingJSONC(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "opencode.jsonc")
+	body := "{\n  \"model\": \"x\"\n}\n"
+	os.WriteFile(p, []byte(body), 0o644)
+	if _, err := Install("opencode", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "opencode.json")); !os.IsNotExist(err) {
+		t.Fatal("a second config file was created")
+	}
+	if Status("opencode", root) != "installed" {
+		t.Fatalf("status %s", Status("opencode", root))
+	}
+	if _, err := Uninstall("opencode", root); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != body {
+		t.Fatalf("not restored: %q", b)
 	}
 }

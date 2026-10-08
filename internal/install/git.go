@@ -23,10 +23,12 @@ if [ "$3" = "1" ] && command -v boxer >/dev/null 2>&1; then boxer up --detach >/
 (exit $boxer_rc)`
 )
 
-// Git writes boxer's post-checkout hook into the repository's hooks directory, honouring
-// core.hooksPath, merging into an existing hook file once. Opt-in only: it touches the
-// developer's git configuration, so `boxer install all` leaves it out.
 // hookPath is the post-checkout hook git runs for repoRoot, honouring core.hooksPath.
+//
+// husky 9 points core.hooksPath at .husky/_, a directory it regenerates, whose post-checkout
+// sources `h` — which runs .husky/post-checkout and exits. A block appended to the generated file
+// never ran, and the next `husky` wiped it; .husky/post-checkout is the file the user owns and
+// husky runs, so that is where boxer's block goes.
 func hookPath(repoRoot string) (string, error) {
 	out, err := exec.Command("git", "-C", repoRoot, "rev-parse", "--git-path", "hooks").Output()
 	if err != nil {
@@ -36,9 +38,15 @@ func hookPath(repoRoot string) (string, error) {
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(repoRoot, dir)
 	}
+	if filepath.Base(dir) == "_" && (filepath.Base(filepath.Dir(dir)) == ".husky" || exists(filepath.Join(dir, "h"))) {
+		dir = filepath.Dir(dir)
+	}
 	return filepath.Join(dir, "post-checkout"), nil
 }
 
+// Git writes boxer's post-checkout hook into the repository's hooks directory, honouring
+// core.hooksPath, merging into an existing hook file once. Opt-in only: it touches the
+// developer's git configuration, so `boxer install all` leaves it out.
 func Git(repoRoot string) (Result, error) {
 	path, err := hookPath(repoRoot)
 	if err != nil {
@@ -52,7 +60,7 @@ func Git(repoRoot string) (Result, error) {
 		// boxer's block is shell. Appended to a Python or Node hook it is a syntax error on every
 		// checkout, so a hook in another language is left alone and the line handed over instead.
 		if interp := shebang(string(b)); interp != "" && !shellInterp[interp] {
-			return *r, fmt.Errorf("%s is a %s script, not a shell one; add this to it yourself: boxer up --detach (when the checkout flag, $3, is 1)", path, interp)
+			return *r, fmt.Errorf("%s is a %s script, not a shell one; not touching it\nfix: add this to it yourself: boxer up --detach (when the checkout flag, $3, is 1)", path, interp)
 		}
 		if strings.Contains(stripBlock(string(b), gitBlockStart, gitBlockEnd), "\nexit") {
 			r.Notes = append(r.Notes, path+" calls exit before its end, so boxer's block, appended last, may never run.")
@@ -61,8 +69,14 @@ func Git(repoRoot string) (Result, error) {
 	if err := r.replaceBlock(path, gitBlockStart, gitBlockEnd, block); err != nil {
 		return *r, err
 	}
-	if err := os.Chmod(path, 0o755); err != nil {
+	if err := r.commit(); err != nil {
 		return *r, err
+	}
+	// Executable, without widening the mode of a hook that already ran: 0744 stays 0744.
+	if st, err := os.Stat(path); err == nil && st.Mode()&0o100 == 0 {
+		if err := os.Chmod(path, st.Mode()|0o111); err != nil {
+			return *r, err
+		}
 	}
 	r.Notes = append(r.Notes, "post-checkout runs `boxer up --detach` in every worktree `git worktree add` creates; boxer must be on PATH where git runs.")
 	return *r, nil
@@ -82,8 +96,13 @@ func shebang(s string) string {
 		return ""
 	}
 	name := filepath.Base(f[0])
-	if name == "env" && len(f) > 1 {
-		name = filepath.Base(f[len(f)-1])
+	if name == "env" {
+		// The first word after env's own options: `env -S bash -e` runs bash.
+		for _, w := range f[1:] {
+			if !strings.HasPrefix(w, "-") {
+				return filepath.Base(w)
+			}
+		}
 	}
 	return name
 }
@@ -100,14 +119,10 @@ func stripBlock(s, start, end string) string {
 
 // GitInstalled reports whether the repository's post-checkout hook carries boxer's block.
 func GitInstalled(repoRoot string) bool {
-	out, err := exec.Command("git", "-C", repoRoot, "rev-parse", "--git-path", "hooks").Output()
+	path, err := hookPath(repoRoot)
 	if err != nil {
 		return false
 	}
-	dir := strings.TrimSpace(string(out))
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(repoRoot, dir)
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "post-checkout"))
+	b, err := os.ReadFile(path)
 	return err == nil && strings.Contains(string(b), gitBlockStart)
 }

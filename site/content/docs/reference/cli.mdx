@@ -279,7 +279,8 @@ Alias `boxer harnesses`. It lists:
 - the orchestrators `conductor` and `git-hook`
 - the tools `portless`, `gh` and `npx`
 
-Files written by another boxer release are marked stale.
+Files written by another boxer release are marked stale. It only reads: a harness counts as
+installed by its own entries, in this worktree, not by a file it shares with another harness.
 
 `add` installs one integration. A harness name, `all`, `git` or `conductor` runs
 [`boxer install`](#boxer-install). `skill` runs `npx skills add <source> --skill boxer`, and
@@ -470,6 +471,13 @@ the harness takes them, an MCP entry, an instruction file and the skill. Each ha
 | Flag | Default | |
 | --- | --- | --- |
 | `--user` | `false` | Write the user files instead: `~/.claude/settings.json`, `~/.codex/config.toml`, or `~/.copilot`. `claude-code`, `codex` and `copilot` only. `all --user` is those three |
+
+A JSON file boxer merges into keeps its layout: key order, indent, line endings and numbers stay
+as written and only boxer's entries change, so `boxer uninstall` gives the same bytes back. A file
+with comments or trailing commas (JSONC) is refused rather than rewritten without them, and so is a
+`config.toml` that boxer's hooks tables would make invalid. Every file is checked before any is
+written, so a refused install leaves nothing behind. Under husky 9, `git` writes to
+`.husky/post-checkout`, the file husky runs.
 
 <Callout>
 `boxer install` takes the integration's name (`claude-code`, `gemini-cli`). `boxer shell` takes the

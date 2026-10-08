@@ -789,14 +789,10 @@ func integrationsCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 		return 2
 	}
 	out := cli.New(stdout, *asJSON)
+	// The worktree, because that is where `boxer install` writes; in a linked worktree the main
+	// repository's files say nothing about this one.
 	wt, repo := cwdRoot()
-	root := firstNonBlank(repo, wt)
-	cfg := config.Defaults()
-	if root != "" {
-		if c, err := config.Load(wt, repo); err == nil {
-			cfg = c
-		}
-	}
+	root := firstNonBlank(wt, repo)
 	var rows []integrationJSON
 	names := make([]string, 0, len(harnessCLIs))
 	for h := range harnessCLIs {
@@ -808,14 +804,14 @@ func integrationsCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 		if p, err := exec.LookPath(harnessCLIs[h]); err == nil {
 			r.CLI = p
 		}
+		// Read-only checks of boxer's own entries. This used to dry-run the installer with HOME
+		// pointed at a temporary directory, and with CLAUDE_CONFIG_DIR, CODEX_HOME or COPILOT_HOME
+		// set the dry run wrote boxer's hooks into the user's real configuration.
 		if root != "" {
-			r.Project = installState(func(tmp string) (install.Result, error) { return install.Install(h, cfg, version(), tmp) }, root)
+			r.Project = install.Status(h, root)
 		}
 		if userHarnesses[h] {
-			home, _ := os.UserHomeDir()
-			r.User = installState(func(tmp string) (install.Result, error) {
-				return withHome(tmp, func() (install.Result, error) { return install.User(h, cfg, version()) })
-			}, home)
+			r.User = install.UserStatus(h)
 		}
 		r.Skill = skillState(root)
 		if r.CLI != "" && r.Project != "installed" && r.User != "installed" {
@@ -873,54 +869,6 @@ func integrationsCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 	return 0
 }
 
-// installState dry-runs an install into a temporary root to learn which files it writes, then
-// asks whether each of those is present, with boxer in it, under the real root. Asking the
-// installer rather than keeping a second list is what stops this check and the installer from
-// disagreeing about what "installed" means.
-func installState(render func(tmp string) (install.Result, error), root string) string {
-	tmp, err := os.MkdirTemp("", "boxer-integrations-")
-	if err != nil {
-		return "no"
-	}
-	defer os.RemoveAll(tmp) //nolint:errcheck // a temporary
-	res, err := render(tmp)
-	if err != nil || len(res.Written) == 0 {
-		return "n/a"
-	}
-	have := 0
-	for _, w := range res.Written {
-		rel, err := filepath.Rel(tmp, w)
-		if err != nil || strings.HasPrefix(rel, "..") {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(root, rel))
-		if err == nil && (strings.Contains(string(b), "boxer") || strings.Contains(rel, "boxer")) {
-			have++
-		}
-	}
-	switch {
-	case have == 0:
-		return "no"
-	case have < len(res.Written):
-		return "partial"
-	}
-	return "installed"
-}
-
-// withHome runs f with HOME pointed at dir, for the user-level installer's dry run.
-func withHome(dir string, f func() (install.Result, error)) (install.Result, error) {
-	old, had := os.LookupEnv("HOME")
-	_ = os.Setenv("HOME", dir)
-	defer func() {
-		if had {
-			_ = os.Setenv("HOME", old)
-		} else {
-			_ = os.Unsetenv("HOME")
-		}
-	}()
-	return f()
-}
-
 // skillState reports whether the boxer skill is where an agent would find it: in this repository,
 // or installed for the user by `npx skills` or a harness's own skills directory.
 func skillState(root string) string {
@@ -944,16 +892,17 @@ func skillState(root string) string {
 // orchestratorStates reports the integrations that are a file in the repository rather than a
 // harness: Conductor's settings, and the git hook that warms a sandbox for every new worktree.
 func orchestratorStates(root string) []integrationJSON {
-	has := func(p string) string {
-		if b, err := os.ReadFile(p); err == nil && strings.Contains(string(b), "boxer") {
+	// boxer's own markers, where the installer puts them: the hook git actually runs (core.hooksPath,
+	// husky) rather than .git/hooks, and not any file that mentions "boxer".
+	state := func(ok bool) string {
+		if ok {
 			return "installed"
 		}
 		return "no"
 	}
-	gitHook := filepath.Join(root, ".git", "hooks", "post-checkout")
 	rows := []integrationJSON{
-		{Name: "conductor", Kind: "orchestrator", Project: has(filepath.Join(root, ".conductor", "settings.toml")), User: "n/a", Skill: "no"},
-		{Name: "git-hook", Kind: "orchestrator", Project: has(gitHook), User: "n/a", Skill: "no"},
+		{Name: "conductor", Kind: "orchestrator", Project: state(install.ConductorInstalled(root)), User: "n/a", Skill: "no"},
+		{Name: "git-hook", Kind: "orchestrator", Project: state(install.GitInstalled(root)), User: "n/a", Skill: "no"},
 	}
 	for i := range rows {
 		if rows[i].Project == "no" {
