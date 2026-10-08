@@ -667,7 +667,7 @@ recorded, else `dev`.
 | `3` | For `status`, the sandbox exists and is stopped |
 | `4` | For `status`, `url` and `open`, this scope has no sandbox |
 | *n* | For `run`, the command's own exit code |
-| `130`, `143` | For `run`, boxer was interrupted (`SIGINT`, `SIGTERM`). It sends the same signal to the command and everything it started in the sandbox, and kills what is left three seconds later |
+| `130`, `143` | For `run`, boxer was interrupted (`SIGINT`, `SIGTERM`). It sends the same signal to the command and everything it started in the sandbox, and kills what is left three seconds later. The same for `run` and `up` interrupted during `setup` or `image_setup`, with cause `INTERRUPTED`; the step runs again on the next command |
 
 A refusal prints `boxer: <reason>` on stderr with `scope`, `worktree`, `cause` and `fix` lines. The
 causes are listed under [errors](/docs/reference/json#errors). With

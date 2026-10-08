@@ -295,9 +295,11 @@ type Error struct {
 }
 
 func (e *Error) Error() string
+func (e *Error) Unwrap() error
 ```
 
 The error boxer returns when it refuses. `Error()` returns the same multi-line text the CLI prints.
+`Unwrap()` is nil except for cause `INTERRUPTED`, a run or `up` that was sent SIGINT or SIGTERM.
 
 ```go
 var be *boxer.Error

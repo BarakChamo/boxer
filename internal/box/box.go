@@ -37,7 +37,12 @@ type Error struct {
 	Cause  string
 	Fix    string
 	Scope  scope.Scope
+	// err is what the refusal stands for, when it stands for something callers test with
+	// errors.As: an interruption, which sets the exit status.
+	err error
 }
+
+func (e *Error) Unwrap() error { return e.err }
 
 func (e *Error) Error() string {
 	fix := e.Fix
@@ -563,6 +568,10 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		return created, err
 	}
 	if err := e.setup(); err != nil {
+		var intr *vm.Interrupted
+		if errors.As(err, &intr) {
+			return created, err // left unstamped, so the next command provisions again
+		}
 		// Concluded, not interrupted: the sandbox stays usable, because the agent needs it to
 		// find out why, and repeating a failing setup before every command would stop it doing
 		// anything else. `boxer up` tries again.
@@ -1799,9 +1808,13 @@ func (e *Env) setup() error {
 	for _, cmd := range e.Cfg.Setup {
 		fmt.Fprintf(e.Stderr, "boxer: setup: %s\n", cmd)
 		stepStart := time.Now()
-		code, err := e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), Env: e.GuestEnv(),
+		code, sig, serr, err := e.guestExec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), Env: e.GuestEnv(),
 			SecretEnv: e.HostSecrets(), User: e.Cfg.User,
-			Stdin: strings.NewReader(""), Stdout: e.Stderr, Stderr: e.Stderr}, guestShell(cmd)...)
+			Stdin: strings.NewReader(""), Stdout: e.Stderr, Stderr: e.Stderr}, guestShell(cmd))
+		if sig != 0 {
+			// Not a failure: nothing records it, so the next command runs setup again.
+			return e.interrupted("setup", sig, serr)
+		}
 		if err != nil || code != 0 {
 			// The VM stays: the guest is fine and the next attempt should not pay for a new one.
 			// An image-setup failure is the opposite — a half-built guest is worth throwing away.
@@ -2067,9 +2080,13 @@ func (e *Env) imageSetup() (ran bool, err error) {
 		// token or a proxy setting needs it while installing, not only when running.
 		// As root, whatever the image's USER: image_setup installs system packages, and an image that
 		// ends in `USER node` would otherwise fail on the first apt-get.
-		code, err := e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: "0", Env: e.GuestEnv(),
+		code, sig, serr, err := e.guestExec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: "0", Env: e.GuestEnv(),
 			SecretEnv: e.HostSecrets(),
-			Stdin:     strings.NewReader(""), Stdout: e.Stderr, Stderr: e.Stderr}, guestShell(cmd)...)
+			Stdin:     strings.NewReader(""), Stdout: e.Stderr, Stderr: e.Stderr}, guestShell(cmd))
+		if sig != 0 {
+			// The guest keeps no marker, so the next command runs image_setup again.
+			return false, e.interrupted("image_setup", sig, serr)
+		}
 		if err != nil || code != 0 {
 			_ = e.deleteVM()
 			return false, e.fail(e.setupError("image setup", "`image_setup`", code, cmd, stepStart))
@@ -2168,7 +2185,8 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 		o.Stderr = io.Discard
 	}
 	if _, err := e.Ensure(config.Has(e.Cfg.CreateOn, "run"), false); err != nil {
-		if e.Cfg.OnSandboxUnavailable == "passthrough" {
+		var intr *vm.Interrupted
+		if e.Cfg.OnSandboxUnavailable == "passthrough" && !errors.As(err, &intr) { // stopping is not unavailable
 			fmt.Fprintf(o.Stderr, "boxer: sandbox unavailable, running on host (on_sandbox_unavailable = passthrough)\n")
 			return -1, &HostFallback{Err: err}
 		}
@@ -2201,21 +2219,14 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	} else {
 		stderr = io.MultiWriter(o.Stderr, se)
 	}
-	// Interrupting boxer ends the runtime CLI, and no runtime's exec ends the guest command with it:
-	// it kept running in the sandbox with nothing left to stop it. Every process the command starts
-	// inherits this marker, which is how they are found and signalled afterwards.
-	runID := fmt.Sprintf("%d-%d", os.Getpid(), start.UnixNano())
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sigs)
-	code, err := e.VM.Exec(vm.ExecOpts{
-		Name: e.Scope.Key, Workdir: e.GuestWorkdir(), Env: append(e.GuestEnv(), runMarker+"="+runID), SecretEnv: e.HostSecrets(),
+	code, sig, serr, err := e.guestExec(vm.ExecOpts{
+		Name: e.Scope.Key, Workdir: e.GuestWorkdir(), Env: e.GuestEnv(), SecretEnv: e.HostSecrets(),
 		Timeout: o.Timeout, TTY: o.TTY, User: e.Cfg.User,
 		Stdin: o.Stdin, Stdout: stdout, Stderr: stderr,
-	}, argv...)
-	if sig := caught(sigs, errors.Is(err, vm.ErrSignalled)); sig != 0 {
+	}, argv)
+	if sig != 0 {
 		<-git
-		if serr := e.stopRun(runID, sig); serr != nil {
+		if serr != nil {
 			fmt.Fprintf(o.Stderr, "boxer: interrupted, but the command may still be running in the sandbox: %v\n", serr)
 		} else {
 			fmt.Fprintf(o.Stderr, "boxer: interrupted; stopped the command in the sandbox\n")
@@ -2291,6 +2302,58 @@ func caught(sigs chan os.Signal, failed bool) syscall.Signal {
 		return sig
 	}
 	return 0
+}
+
+// guestExec runs argv in the guest and, when boxer is sent SIGINT or SIGTERM meanwhile, stops it
+// there and reports the signal. Interrupting boxer ends the runtime CLI, and no runtime's exec ends
+// the guest command with it: it kept running in the sandbox with nothing left to stop it. Every
+// process the command starts inherits a marker, which is how they are found and signalled.
+//
+// The stop is sent when the signal arrives, not when the exec returns: smolvm 1.16's exec does
+// nothing with a SIGINT sent to it alone, not even end, so the guest command ran to its end and
+// the interrupt was lost — a `setup` finished and the command after it ran, exit 0.
+func (e *Env) guestExec(o vm.ExecOpts, argv []string) (code int, sig syscall.Signal, stopErr, err error) {
+	id := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	o.Env = append(slices.Clip(o.Env), runMarker+"="+id)
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	type result struct {
+		code int
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		c, err := e.VM.Exec(o, argv...)
+		done <- result{c, err}
+	}()
+	var r result
+	select {
+	case r = <-done:
+		if sig = caught(sigs, errors.Is(r.err, vm.ErrSignalled)); sig == 0 {
+			return r.code, 0, nil, r.err
+		}
+	case s := <-sigs:
+		sig, _ = s.(syscall.Signal)
+	}
+	stopErr = e.stopRun(id, sig)
+	// The exec ends with its command. One that does not is abandoned, not waited on for ever.
+	select {
+	case r = <-done:
+	case <-time.After(5 * time.Second):
+	}
+	return r.code, sig, stopErr, r.err
+}
+
+// interrupted is the refusal for provisioning that boxer was signalled out of, during what. It
+// unwraps to *vm.Interrupted, which sets the exit status: 128 plus the signal, as a shell's.
+func (e *Env) interrupted(what string, sig syscall.Signal, stopErr error) error {
+	reason := "interrupted during " + what + "; stopped it in the sandbox"
+	if stopErr != nil {
+		reason = "interrupted during " + what + ", but it may still be running in the sandbox: " + stopErr.Error()
+	}
+	return e.fail(&Error{Reason: reason, Cause: "INTERRUPTED", Scope: e.Scope,
+		Fix: "boxer up (the interrupted " + what + " runs again)", err: &vm.Interrupted{Signal: sig}})
 }
 
 // stopRun sends sig to every guest process that carries run id's marker, which is the command
