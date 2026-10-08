@@ -201,8 +201,8 @@ An array, one object per integration:
 | `kind` | `harness`, `orchestrator` or `tool` |
 | `cli` | Its path, when on `PATH` |
 | `project`, `user` | `installed`, `partial`, `no` or `n/a` |
-| `skill` | `yes` or `no` |
-| `stale` | Installed files written by another boxer release |
+| `skill` | `yes` or `no`: whether the boxer skill is where this harness reads skills. `n/a` for OpenCode, pi and Gemini CLI, which get the section in `AGENTS.md` or `GEMINI.md` instead |
+| `stale` | Files this harness's install writes that came from another boxer release |
 | `fix` | The command that wires it in, for a harness on `PATH` installed nowhere |
 
 `installed` is decided by asking boxer's own installer which files it would write, so this and

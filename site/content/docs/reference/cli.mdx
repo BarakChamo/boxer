@@ -284,7 +284,9 @@ Alias `boxer harnesses`. It lists:
 - the orchestrators `conductor` and `git-hook`
 - the tools `portless`, `gh` and `npx`
 
-Files written by another boxer release are marked stale. It only reads: a harness counts as
+A harness whose installed files came from another boxer release is marked stale, and
+`boxer install <harness>` refreshes them. The skill column is per harness: the skill where that
+harness reads skills, in the repository or for the user. It only reads: a harness counts as
 installed by its own entries, in this worktree, not by a file it shares with another harness.
 
 `add` installs one integration. A harness name, `all`, `git` or `conductor` runs
@@ -477,14 +479,24 @@ the harness takes them, an MCP entry, an instruction file and the skill. Each ha
 
 | Flag | Default | |
 | --- | --- | --- |
-| `--user` | `false` | Write the user files instead: `~/.claude/settings.json`, `~/.codex/config.toml`, or `~/.copilot`. `claude-code`, `codex` and `copilot` only. `all --user` is those three |
+| `--user` | `false` | Write the user files instead: `~/.claude/settings.json`, `~/.codex/config.toml`, or `~/.copilot` (hooks, skill and MCP entry). `claude-code`, `codex` and `copilot` only. `all --user` is those three |
 
 A JSON file boxer merges into keeps its layout: key order, indent, line endings and numbers stay
 as written and only boxer's entries change, so `boxer uninstall` gives the same bytes back. A file
 with comments or trailing commas (JSONC) is refused rather than rewritten without them, and so is a
 `config.toml` that boxer's hooks tables would make invalid. Every file is checked before any is
-written, so a refused install leaves nothing behind. Under husky 9, `git` writes to
-`.husky/post-checkout`, the file husky runs.
+written, and a write that fails puts back the files already written, so a refused or failed
+install leaves every file as it was. That holds across harnesses: when one of `all`, or of
+`claude-code codex`, is refused, none is installed. The error names the file and the command to
+run again.
+
+boxer's section in `AGENTS.md` or `GEMINI.md` is found by its heading and release line, so an
+install replaces one an older release wrote, in place. boxer's hook is recognised by the exact
+command it writes, `boxer hook <harness>`, so a hook of yours that mentions boxer is left alone.
+
+Under husky 9, `git` writes to `.husky/post-checkout`, the file husky runs. A `post-checkout` that
+is not executable is one git skips, so `git` refuses it rather than enable your hook along with
+boxer's block: make it executable or remove it, then run the install again.
 
 <Callout>
 `boxer install` takes the integration's name (`claude-code`, `gemini-cli`). `boxer shell` takes the
@@ -503,7 +515,16 @@ boxer uninstall conductor
 Removes what the same `boxer install` wrote, and only that. Files boxer created go. In files it
 merged into (`.claude/settings.json`, `.mcp.json`, `AGENTS.md`, `opencode.json`), only boxer's
 entries go and the rest of the file is kept, including your own hooks in a group boxer's hook
-shares. Directories left empty are removed. Running it twice is harmless.
+shares, and a group or event you left empty. A merged file left empty is deleted, unless git
+tracks it: then it is kept, and named in the output. Directories left empty are removed. A
+boxer section in `AGENTS.md` or `GEMINI.md` from any release comes out. Conductor's settings come
+back byte for byte. Running it twice is harmless, and a refusal part-way, such as a malformed
+`.mcp.json`, puts back everything it had already removed.
+
+boxer keeps no record of what a file held before install, so two things cannot be told apart and
+are not restored exactly: a `hooks` table or event that was empty before boxer added to it is
+removed with boxer's entries, and a file without a final newline that boxer appended a block to
+(`config.toml`, a git hook) keeps the newline.
 
 Some files serve several harnesses: `.mcp.json`'s `boxer` server (Claude Code, Grok), the skill in
 `.agents/skills/boxer` (Codex, Grok, Kimi, DSH) and the `AGENTS.md` section (OpenCode, pi). Each
@@ -533,6 +554,16 @@ Writes files on `PATH` that forward to boxer. See [PATH shims](/docs/setup/integ
 | `--harness LIST` | | Comma-separated [inside harnesses](#boxer-shell-and-boxer-acp). Shims named after their programs, each running `boxer shell` |
 | `--shell` | `false` | `boxer-bash`, a bash whose every command runs in the sandbox, for a harness with a configurable shell path |
 | `dir` | `$XDG_DATA_HOME/boxer/shims`, else `~/.local/share/boxer/shims` | Where to write |
+
+`--harness` takes the program names (`claude`, `gemini`) or the install names (`claude-code`,
+`gemini-cli`).
+
+`boxer-bash` forces a terminal in the guest only for an interactive shell, one started without
+`-c` or a script, which is how a harness that reads the prompt drives it over pipes.
+`boxer-bash -c '<line>'` gets a terminal only when its own stdin and stdout are terminals. On
+docker and podman, whose `exec -t` refuses or hangs on a stdin that is not a terminal, the guest
+opens the terminal with `script(1)`; an image without it (Alpine) runs the shell without one and
+prints a `boxer: warning:`.
 
 boxer removes its own shim directories from `PATH` when it starts, so it never calls itself
 through a shim.
