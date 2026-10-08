@@ -463,7 +463,7 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		// `ls` and `gc` can still tell this machine apart from one boxer did not create.
 		vm.RecordOwned(e.VM, e.Scope.Key)
 		created = true
-	} else if m.Running() && provisioned(e.Scope.Key) != "" {
+	} else if m.Running() && provisioned(e.Scope.Key) != "" && provisionedSetup(e.Scope.Key, setupHash(e.Cfg)) {
 		// A running sandbox's routes are registered, but the proxy serving them may not be: it
 		// does not survive a reboot or a crash. Checking is a pid-file read; starting it is paid
 		// only when it is actually down.
@@ -539,12 +539,12 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		// Concluded, not interrupted: the sandbox stays usable, because the agent needs it to
 		// find out why, and repeating a failing setup before every command would stop it doing
 		// anything else. `boxer up` tries again.
-		setProvisioned(e.Scope.Key, "failed")
+		setProvisioned(e.Scope.Key, "failed "+setupHash(e.Cfg))
 		return created, err
 	}
 	// Not after `ready`: a service that never comes up is something an agent needs to run
 	// commands to debug, and holding every command for ready_timeout would stop it.
-	setProvisioned(e.Scope.Key, "ok")
+	setProvisioned(e.Scope.Key, "ok "+setupHash(e.Cfg))
 	// Services come after the snapshot: a pack should carry what is installed, not a process that
 	// was running when it was taken.
 	if err := e.startServices(); err != nil {
@@ -1906,8 +1906,13 @@ func (e *Env) setupError(what, key string, code int, cmd string, since time.Time
 // path, which is what an orchestrator does with a task name it reuses, inherited a marker saying
 // "set up" and no node_modules. The git directory goes with the worktree, so the record does too.
 func setupMarkerPath(root, scopeKey string, cfg config.Config) string {
+	return filepath.Join(worktreeMarkerDir(root), "setup-"+scopeKey+"-"+setupHash(cfg))
+}
+
+// setupHash names one setup list.
+func setupHash(cfg config.Config) string {
 	h := sha256.Sum256([]byte(strings.Join(cfg.Setup, "\x00")))
-	return filepath.Join(worktreeMarkerDir(root), "setup-"+scopeKey+"-"+hex.EncodeToString(h[:4]))
+	return hex.EncodeToString(h[:4])
 }
 
 // worktreeMarkerDir is boxer's directory inside a worktree's git directory: <root>/.git/boxer for

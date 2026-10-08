@@ -473,8 +473,9 @@ image_setup = ["apt-get update && apt-get install -y build-essential"]
 Commands that prepare this worktree, run in the guest as `user`, once per worktree and again when
 the list changes or on `boxer up --rebuild`. A pack never skips them, because the worktree is
 mounted from the host. They must write into the worktree: a recreated sandbox does not run them
-again, so anything installed elsewhere is lost. A failure is `SETUP_FAILED`, and the next command
-in that sandbox runs `setup` again rather than taking a running sandbox as ready.
+again, so anything installed elsewhere is lost. A changed list runs on the next `up` or `run`. A
+failure is `SETUP_FAILED`. The sandbox stays usable, so you can find out why, and `boxer up` runs
+`setup` again. A `setup` that was interrupted runs again on the next command.
 
 ```toml
 setup = ["npm ci"]

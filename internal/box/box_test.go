@@ -1666,6 +1666,30 @@ func TestAnInterruptedFirstUpLeavesNothing(t *testing.T) {
 	}
 }
 
+// A setup list changed under a running sandbox runs on the next command, as documented. The
+// running sandbox used to be taken as ready without setup being looked at.
+func TestAChangedSetupListRunsOnARunningSandbox(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, "setup = [\"echo one\"]\n"+vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	e.Stderr = &errb
+	if _, err := e.Ensure(true, false); err != nil || !strings.Contains(errb.String(), "setup: echo one") {
+		t.Fatalf("first setup: %v\n%s", err, errb.String())
+	}
+	errb.Reset()
+	if _, err := e.Ensure(true, false); err != nil || strings.Contains(errb.String(), "setup:") {
+		t.Fatalf("an unchanged list ran again: %v\n%s", err, errb.String())
+	}
+	e.Cfg.Setup = []string{"echo two"}
+	if _, err := e.Ensure(true, false); err != nil || !strings.Contains(errb.String(), "setup: echo two") {
+		t.Fatalf("the changed list did not run: %v\n%s", err, errb.String())
+	}
+}
+
 // noAllowlist is the fake smolvm declaring what docker declares: no per-host egress allowlist.
 type noAllowlist struct{ vm.Client }
 
