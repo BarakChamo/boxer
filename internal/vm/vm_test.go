@@ -477,6 +477,31 @@ func TestOrphanedPackMachinesAreReclaimed(t *testing.T) {
 	}
 }
 
+// A smolvm boot process left running after its machine directory was deleted is ended; one whose
+// machine still exists, one with a live parent, and anything else on the host are not.
+func TestHeadlessBootProcessesAreEnded(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	vms := packMachines(t)
+	if err := os.MkdirAll(filepath.Join(vms, "alive"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := func(dir string) string { return filepath.Join(vms, dir, "boot-config.json") }
+	ps := strings.Join([]string{
+		"101 1 /x/smolvm-bin _boot-vm " + cfg("gone"),
+		"102 1 /x/smolvm-bin _boot-vm " + cfg("alive"),
+		"103 77 /x/smolvm-bin _boot-vm " + cfg("gone2"),
+		"104 1 /x/smolvm-bin _boot-vm /elsewhere/gone/boot-config.json",
+		"105 1 /usr/bin/something " + cfg("gone"),
+	}, "\n")
+	var ended []int
+	defer vm.SwapProcessesForTest(func() ([]byte, error) { return []byte(ps), nil },
+		func(pid int) error { ended = append(ended, pid); return nil })()
+	got := c.ReclaimPackMachines()
+	if len(ended) != 1 || ended[0] != 101 || len(got) != 1 {
+		t.Fatalf("ended %v, reported %v", ended, got)
+	}
+}
+
 // smolvm's `exec -i` spins forever on a /dev/null stdin, which is what an agent's shell gives
 // every command. The guest gets an empty pipe instead; real input still arrives as it was.
 func TestExecNeverHandsSmolvmDevNull(t *testing.T) {

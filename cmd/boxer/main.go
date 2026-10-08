@@ -1017,11 +1017,12 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		box.PruneURLs(live, box.PruneURLsAfter)
 		box.SweepState(live, time.Now())
-		// The throwaway machine of a `pack create` that was killed, which no listing shows.
+		// The throwaway machine of a `pack create` that was killed, and a boot process smolvm left
+		// running for a deleted machine: neither shows in any listing.
 		if c, ok := client.(vm.Client); ok {
 			for _, name := range c.ReclaimPackMachines() {
 				if !*asJSON {
-					fmt.Fprintf(stdout, "deleted %s (left by an interrupted pack create)\n", name)
+					fmt.Fprintf(stdout, "deleted %s (left running with no machine smolvm lists)\n", name)
 				}
 			}
 		}

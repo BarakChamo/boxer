@@ -52,7 +52,9 @@ each finding reproduced and covered by a test that fails without the fix.
 - `boxer run` no longer hangs on smolvm when stdin is `/dev/null`, as it is under most agents.
 - Interrupting `boxer run` stops the command in the sandbox and exits 130 or 143. Interrupting
   `boxer up` while it caches an image no longer leaves an orphaned `pack-*` VM, its directory and
-  a pack lock; orphans left by earlier releases are reclaimed before every image cache and by `gc`.
+  a pack lock; orphans left by earlier releases are reclaimed before every image cache and by `gc`,
+  and so is a smolvm `_boot-vm` process left running after its machine was deleted, which a host
+  had ten of, up to twelve days old.
 - `up --recreate` refuses a configuration the backend cannot make before deleting the sandbox.
 - `up`, `run` and `status` warn when `boxer.toml` changes a setting fixed at create time, such as
   the network, and `status --json` reports it as `drift`. A changed `setup` list runs on the next

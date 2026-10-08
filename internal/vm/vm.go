@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -396,7 +397,52 @@ func (i *Interrupted) Error() string { return "boxer: interrupted (" + i.Signal.
 // longer running, and returns their names. A pid that is alive may be another process by now,
 // and its machine is left alone: a leak is recoverable, and stopping a live pack is not.
 func (c Client) ReclaimPackMachines() []string {
-	return c.reclaimPackMachines(func(pid int) bool { return syscall.Kill(pid, 0) == syscall.ESRCH })
+	out := c.reclaimPackMachines(func(pid int) bool { return syscall.Kill(pid, 0) == syscall.ESRCH })
+	return append(out, reclaimHeadlessBootVMs(smolvmMachinesDir())...)
+}
+
+// listProcesses and endProcess are the process table and kill, swapped out by tests.
+var (
+	listProcesses = func() ([]byte, error) { return exec.Command("ps", "-axo", "pid=,ppid=,command=").Output() }
+	endProcess    = func(pid int) error { return syscall.Kill(pid, syscall.SIGTERM) }
+)
+
+// reclaimHeadlessBootVMs ends smolvm `_boot-vm` processes whose machine directory is gone. smolvm
+// now and then leaves one running after the machine it boots was deleted, reparented to init and
+// listed nowhere, holding its guest's memory; a host was found with ten, up to twelve days old.
+// Only an orphan (parent 1) whose boot-config lies under base and whose directory no longer
+// exists is touched: nothing can start, stop or reach that machine any more.
+func reclaimHeadlessBootVMs(base string) []string {
+	if base == "" {
+		return nil
+	}
+	ps, err := listProcesses()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(string(ps), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[1] != "1" || !slices.Contains(f[2:], "_boot-vm") {
+			continue
+		}
+		cfg := f[len(f)-1]
+		dir := filepath.Dir(cfg)
+		if filepath.Base(cfg) != "boot-config.json" || filepath.Dir(dir) != filepath.Clean(base) {
+			continue
+		}
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		pid, err := strconv.Atoi(f[0])
+		if err != nil || pid <= 1 {
+			continue
+		}
+		if endProcess(pid) == nil {
+			out = append(out, "smolvm boot process "+f[0])
+		}
+	}
+	return out
 }
 
 func (c Client) reclaimPackMachines(gone func(pid int) bool) []string {

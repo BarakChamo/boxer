@@ -24,3 +24,10 @@ func DockerStateForTest(s string) string {
 	in.State.Status = s
 	return in.machine().State
 }
+
+// SwapProcessesForTest replaces the process table and kill used by the boot-process sweep.
+func SwapProcessesForTest(list func() ([]byte, error), end func(int) error) (restore func()) {
+	l, e := listProcesses, endProcess
+	listProcesses, endProcess = list, end
+	return func() { listProcesses, endProcess = l, e }
+}
