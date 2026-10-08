@@ -571,7 +571,7 @@ func TestJUnitSummaryAndFailOnTestFailures(t *testing.T) {
 	}
 	// A path out of the worktree is never read, and says so even when nothing is there to read.
 	if code, out := call(t, nil, "run", "--junit", "../escape.xml", "-c", "true"); code != 0 ||
-		!strings.Contains(out, "not reading test report ../escape.xml: it is outside the worktree") {
+		!strings.Contains(out, `pattern "../escape.xml": it reaches outside the worktree`) {
 		t.Fatalf("an escaping path must be named: %d %s", code, out)
 	}
 }
