@@ -416,6 +416,13 @@ func tracked(path string) bool {
 	return exec.Command("git", "-C", filepath.Dir(path), "ls-files", "--error-unmatch", "--", filepath.Base(path)).Run() == nil
 }
 
+// isLink reports whether path is a symlink. One that boxer's removal empties is written through
+// and kept: deleting the link left boxer's section or block in the file it names.
+func isLink(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode()&os.ModeSymlink != 0
+}
+
 // removeSection takes boxer's instruction section back out of an AGENTS.md or GEMINI.md, with the
 // blank-line separator appendSection put before it, and deletes the file if that section was all
 // of it and git does not track it. The section is found by its own markers, so one from any
@@ -445,7 +452,7 @@ func (r *Result) removeSection(root, path string) {
 		start = i - 2
 	}
 	s = s[:start] + s[end:]
-	if strings.TrimSpace(s) == "" && !tracked(path) {
+	if strings.TrimSpace(s) == "" && !isLink(path) && !tracked(path) {
 		if r.removeOne(path) {
 			r.Written = append(r.Written, path)
 		}
@@ -501,7 +508,7 @@ func (r *Result) removeBlock(path, start, end string) {
 		return
 	}
 	ok := false
-	if strings.TrimSpace(s) == "" {
+	if strings.TrimSpace(s) == "" && !isLink(path) {
 		ok = r.removeOne(path)
 	} else {
 		ok = r.writeFile(path, []byte(s), 0o644)

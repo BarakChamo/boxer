@@ -821,3 +821,58 @@ func TestConductorKeepsTheUsersBytes(t *testing.T) {
 		}
 	}
 }
+
+// A rollback through a symlinked AGENTS.md gives the file it names back its own bytes and mode,
+// and a link uninstall removed comes back as the link. It used to chmod the target to the link's
+// mode, and write a regular file where a link had been.
+func TestRollbackKeepsSymlinksAndTheirTargets(t *testing.T) {
+	root := t.TempDir()
+	claude := filepath.Join(root, "CLAUDE.md")
+	os.WriteFile(claude, []byte("# mine\n"), 0o600)
+	agents := filepath.Join(root, "AGENTS.md")
+	if err := os.Symlink("CLAUDE.md", agents); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when, want string) {
+		t.Helper()
+		if fi, err := os.Lstat(agents); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s: AGENTS.md is no longer a link: %v", when, err)
+		}
+		if b := mustRead(t, claude); string(b) != want {
+			t.Fatalf("%s: CLAUDE.md is %q", when, b)
+		}
+		if st, _ := os.Stat(claude); st.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: CLAUDE.md's mode is %v", when, st.Mode().Perm())
+		}
+	}
+	// Install, then a later harness refused: `boxer install pi opencode` rolls pi back.
+	r, err := Install("pi", config.Defaults(), "t", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Rollback()
+	check("install rolled back", "# mine\n")
+
+	// Uninstall, rolled back the same way, with the section all CLAUDE.md holds and the
+	// extension itself a link.
+	os.WriteFile(claude, nil, 0o600)
+	if _, err := Install("pi", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	section := string(mustRead(t, claude))
+	ext := filepath.Join(root, ".pi", "extensions", "boxer.ts")
+	os.Rename(ext, filepath.Join(root, "boxer.ts"))
+	if err := os.Symlink(filepath.Join(root, "boxer.ts"), ext); err != nil {
+		t.Fatal(err)
+	}
+	r, err = Uninstall("pi", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("uninstalled", "")
+	r.Rollback()
+	check("uninstall rolled back", section)
+	if fi, err := os.Lstat(ext); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the extension link was not put back as a link: %v", err)
+	}
+}

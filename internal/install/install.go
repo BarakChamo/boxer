@@ -78,12 +78,13 @@ type write struct {
 }
 
 // saved is a file as it was before this Result first changed it, and the directories that change
-// created.
+// created. link is where path pointed when it was a symlink: data and mode are then the target's.
 type saved struct {
 	path    string
 	data    []byte
 	mode    os.FileMode
 	existed bool
+	link    string
 	dirs    []string
 }
 
@@ -122,7 +123,12 @@ func (r *Result) save(path string) {
 		}
 	}
 	s := saved{path: path}
-	if fi, err := os.Lstat(path); err == nil {
+	// The mode of the file a symlink names, not the link's own: rollback chmods through the link,
+	// and gave a linked AGENTS.md's target the link's 0755.
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		s.link, _ = os.Readlink(path)
+	}
+	if fi, err := os.Stat(path); err == nil {
 		s.existed, s.mode = true, fi.Mode().Perm()
 		s.data, _ = os.ReadFile(path)
 	}
@@ -172,11 +178,17 @@ func (r *Result) retry() string {
 func (r *Result) Rollback() {
 	for i := len(r.undo) - 1; i >= 0; i-- {
 		s := r.undo[i]
+		// A removed link comes back as the link, not as a copy of its target in its place.
+		if fi, err := os.Lstat(s.path); s.link != "" && (err != nil || fi.Mode()&os.ModeSymlink == 0) {
+			_ = os.Remove(s.path)
+			_ = os.MkdirAll(filepath.Dir(s.path), 0o755)
+			_ = os.Symlink(s.link, s.path)
+		}
 		if s.existed {
 			_ = os.MkdirAll(filepath.Dir(s.path), 0o755)
 			_ = os.WriteFile(s.path, s.data, s.mode)
 			_ = os.Chmod(s.path, s.mode) // WriteFile keeps the mode of a file that is there
-		} else {
+		} else if s.link == "" {
 			_ = os.Remove(s.path)
 		}
 		for _, d := range s.dirs {
