@@ -5,7 +5,9 @@ package config
 import (
 	"fmt"
 	"maps"
+	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -380,7 +382,7 @@ func Load(worktreeRoot, repoRoot string) (Config, error) {
 		}
 		if dc := findDevcontainer(root); dc != "" {
 			if err := cfg.mergeDevcontainer(dc, workspace); err != nil {
-				return cfg, err
+				return cfg, cfg.invalid(err)
 			}
 			break
 		}
@@ -388,7 +390,7 @@ func Load(worktreeRoot, repoRoot string) (Config, error) {
 	dcBuild := cfg.Sources["build"]
 	for _, p := range paths {
 		if err := cfg.merge(p); err != nil {
-			return cfg, err
+			return cfg, cfg.invalid(err)
 		}
 	}
 	// A build the devcontainer set gives way to an image or a Smolfile a boxer.toml names: the
@@ -400,10 +402,11 @@ func Load(worktreeRoot, repoRoot string) (Config, error) {
 		delete(cfg.Sources, "build_context")
 	}
 	if err := cfg.applyEnv(); err != nil {
-		return cfg, err
+		return cfg, cfg.invalid(err)
 	}
 	cfg.dropBadProgramNames()
-	return cfg, cfg.Validate()
+	cfg.warnUnused()
+	return cfg, cfg.invalid(cfg.Validate())
 }
 
 // LoadFiles is Load with explicit files, for tests and `doctor --config`.
@@ -411,14 +414,50 @@ func LoadFiles(paths ...string) (Config, error) {
 	cfg := Defaults()
 	for _, p := range paths {
 		if err := cfg.merge(p); err != nil {
-			return cfg, err
+			return cfg, cfg.invalid(err)
 		}
 	}
 	if err := cfg.applyEnv(); err != nil {
-		return cfg, err
+		return cfg, cfg.invalid(err)
 	}
 	cfg.dropBadProgramNames()
-	return cfg, cfg.Validate()
+	cfg.warnUnused()
+	return cfg, cfg.invalid(cfg.Validate())
+}
+
+// Error is a configuration that cannot be used. It is printed the way every refusal is, so an
+// agent reading it gets the `boxer:` line, the cause and a next step, and `--json` commands report
+// it with cause CONFIG_INVALID. Reason names the file (or BOXER_* variable) and the key.
+type Error struct {
+	Reason string
+	Fix    string
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("boxer: %s\n  cause:     CONFIG_INVALID\n  fix:       %s", e.Reason, e.Fix)
+}
+
+// invalid turns a load or validation error into an Error naming where the bad value came from.
+// A validation message starts with its key ("memory = ...", "network.ports entry ...",
+// "[env] name ..."), and Sources says which layer set that key last.
+func (c *Config) invalid(err error) error {
+	if err == nil {
+		return nil
+	}
+	reason := err.Error()
+	first := strings.FieldsFunc(reason+" ", func(r rune) bool { return r == ' ' || r == '=' })[0]
+	name := strings.Trim(first, "[]:")
+	top, _, _ := strings.Cut(name, ".")
+	src := c.Sources[top]
+	switch {
+	case strings.HasPrefix(first, "BOXER_"): // a value applyEnv could not parse
+		return &Error{Reason: reason, Fix: "correct or unset " + first + ", then run `boxer doctor`"}
+	case strings.HasPrefix(src, "BOXER_"):
+		return &Error{Reason: src + ": " + reason, Fix: "correct or unset " + src + ", then run `boxer doctor`"}
+	case src != "":
+		return &Error{Reason: src + ": " + reason, Fix: "correct " + name + " in " + src + ", then run `boxer doctor`"}
+	}
+	return &Error{Reason: reason, Fix: "correct the file named above, then run `boxer doctor`"}
 }
 
 func userFile() string {
@@ -882,9 +921,14 @@ func (c Config) Validate() error {
 			continue
 		}
 		// A duration that did not parse was not an error until the moment it was used: a bad
-		// reclaim_every switched the sweep off, a bad ready_timeout fell back to a minute.
-		if _, err := time.ParseDuration(d); err != nil {
+		// reclaim_every switched the sweep off, a bad ready_timeout fell back to a minute. A
+		// negative one did the same silently, and so did a ready_timeout of zero.
+		v, err := time.ParseDuration(d)
+		if err != nil {
 			return fmt.Errorf("%s = %q: want a Go duration such as \"2h\" or \"90s\"", key, d)
+		}
+		if v < 0 || v == 0 && key == "ready_timeout" {
+			return fmt.Errorf("%s = %q: want a positive duration such as \"2h\" or \"90s\"", key, d)
 		}
 	}
 	if t := c.Prep.Target; t != "" && t != "auto" && t != "none" && strings.Count(t, "/") != 2 {
@@ -895,10 +939,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("cache.managers contains %q; allowed: %s", m, strings.Join(cacheManagers, " | "))
 		}
 	}
-	for _, p := range c.Network.Ports {
-		if !portSpec.MatchString(p) {
-			return fmt.Errorf("network.ports entry %q: want \"auto:3000\", \"8080:3000\" or \"127.0.0.1:8080:3000\"", p)
-		}
+	if err := checkPorts(c.Network.Ports); err != nil {
+		return err
 	}
 	if c.Build != "" && c.Smolfile != "" {
 		return fmt.Errorf("build and smolfile both describe the image; keep one")
@@ -910,15 +952,10 @@ func (c Config) Validate() error {
 	if c.User != "" && !userName.MatchString(c.User) {
 		return fmt.Errorf("user = %q; want a user name or uid, optionally with :group", c.User)
 	}
-	for _, p := range c.Network.Ports {
-		for _, n := range portNumber.FindAllString(strings.SplitN(p, "/", 2)[0], -1) {
-			if v, _ := strconv.Atoi(n); (v == 0 || v > 65535) && !strings.Contains(p, n+".") && !strings.Contains(p, "."+n) {
-				return fmt.Errorf("network.ports entry %q: %s is not a port (1-65535)", p, n)
-			}
-		}
-	}
-	if !strings.HasPrefix(c.MountAt, "/") {
-		return fmt.Errorf("mount_at = %q; want an absolute guest path such as /workspace", c.MountAt)
+	// The path reaches the guest's shell unquoted, and `/` or a `..` would mount the worktree
+	// over the guest's own files.
+	if !mountable(c.MountAt) {
+		return fmt.Errorf("mount_at = %q; want an absolute guest path below / made of letters, digits, '.', '_', '-' and '/', such as /workspace", c.MountAt)
 	}
 	for k := range c.Env {
 		if !envName.MatchString(k) {
@@ -944,9 +981,13 @@ func (c Config) Validate() error {
 var (
 	programName = regexp.MustCompile(`^[A-Za-z0-9_+][A-Za-z0-9._+-]*$`)
 	// Anything a process environment can hold as a name: npm reads `npm_config_@scope:registry`.
-	envName    = regexp.MustCompile(`^[^=\s\x00-\x1f]+$`)
-	portNumber = regexp.MustCompile(`\d+`)
+	envName   = regexp.MustCompile(`^[^=\s\x00-\x1f]+$`)
+	mountPath = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
 )
+
+// mountable is a guest path the worktree can be mounted at: absolute, below /, already clean, and
+// nothing a shell would read as more than a word.
+func mountable(p string) bool { return mountPath.MatchString(p) && path.Clean(p) == p }
 
 var userName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$`)
 
@@ -958,6 +999,84 @@ var cacheManagers = []string{"auto", "npm", "pnpm", "yarn", "bun", "uv", "poetry
 // portSpec is a forward: auto:GUEST, or [ADDR:]HOST:GUEST with optional one-to-one ranges and a
 // protocol, as docker's -p takes it; ADDR may be IPv4 or a bracketed IPv6 address.
 var portSpec = regexp.MustCompile(`^(auto:\d+|(\[[0-9A-Fa-f:.]+\]:|(\d{1,3}\.){3}\d{1,3}:)?\d+(-\d+)?:\d+(-\d+)?|\d+(-\d+)?)(/(tcp|udp|sctp))?$`)
+
+// checkPorts refuses what portSpec's shape lets through: a number that is not a port, an address
+// that is not one, and a host port forwarded twice, which the backend would refuse only when the
+// sandbox starts.
+func checkPorts(ports []string) error {
+	used := map[string]string{}
+	for _, p := range ports {
+		bad := func(why string) error { return fmt.Errorf("network.ports entry %q: %s", p, why) }
+		if !portSpec.MatchString(p) {
+			return bad(`want "auto:3000", "8080:3000", "127.0.0.1:8080:3000" or "[::1]:8080:3000"`)
+		}
+		spec, proto, _ := strings.Cut(p, "/")
+		if proto == "" {
+			proto = "tcp"
+		}
+		addr := ""
+		if strings.HasPrefix(spec, "[") {
+			addr, spec, _ = strings.Cut(strings.TrimPrefix(spec, "["), "]:")
+		} else if strings.Count(spec, ":") == 2 {
+			addr, spec, _ = strings.Cut(spec, ":")
+		}
+		ip := net.ParseIP(addr)
+		if addr != "" && ip == nil {
+			return bad(addr + " is not an IP address")
+		}
+		if ip == nil {
+			ip = net.IPv4(127, 0, 0, 1) // where an entry without an address is bound
+		}
+		host, guest, forwarded := strings.Cut(spec, ":")
+		if !forwarded { // a bare guest port
+			host, guest = "", host
+		}
+		if host == "auto" {
+			host = ""
+		}
+		var hostLo, hostHi int
+		for i, r := range []string{host, guest} {
+			if r == "" {
+				continue
+			}
+			a, b, isRange := strings.Cut(r, "-")
+			lo, _ := strconv.Atoi(a)
+			hi := lo
+			if isRange {
+				hi, _ = strconv.Atoi(b)
+			}
+			for _, n := range []int{lo, hi} {
+				if n < 1 || n > 65535 {
+					return bad(fmt.Sprintf("%d is not a port (1-65535)", n))
+				}
+			}
+			if hi < lo {
+				return bad(r + " is not a range: it ends before it starts")
+			}
+			if i == 0 {
+				hostLo, hostHi = lo, hi
+			}
+		}
+		// ponytail: keyed by exact address, so 0.0.0.0:8080 next to 127.0.0.1:8080 still gets
+		// through to the backend's own refusal; compare wildcards against every address if it matters.
+		for n := hostLo; hostLo > 0 && n <= hostHi; n++ {
+			k := fmt.Sprintf("%s %d/%s", ip, n, proto)
+			if prev, ok := used[k]; ok {
+				return bad(fmt.Sprintf("host port %d is already forwarded by %q", n, prev))
+			}
+			used[k] = p
+		}
+	}
+	return nil
+}
+
+// warnUnused notes settings that are valid but do nothing in this combination, so a reader does
+// not believe they hold.
+func (c *Config) warnUnused() {
+	if c.Network.Mode == "on" && len(c.Network.AllowHosts) > 0 {
+		c.Warnings = append(c.Warnings, `network.allow_hosts has no effect under network.mode = "on": the guest can reach every host`)
+	}
+}
 
 // Intercepted is the full list of programs that go to the sandbox: intercept plus intercept_also.
 func (c Config) Intercepted() []string {
@@ -989,20 +1108,22 @@ func (n Network) AllowedHosts() []string {
 	return out
 }
 
-// MemoryMiB parses "4G", "4096M", "4096" (MiB).
+// MemoryMiB parses "4G", "4096M", "4096" (MiB); G and M may be written GB, GiB, MB or MiB. Any
+// other suffix is refused: trimming the unit's letters as a set once read "4BIG" as 4G.
 func MemoryMiB(s string) (int, error) {
-	s = strings.TrimSpace(strings.ToUpper(s))
-	mult := 1
-	switch {
-	case strings.HasSuffix(s, "G"), strings.HasSuffix(s, "GB"), strings.HasSuffix(s, "GIB"):
-		mult = 1024
-		s = strings.TrimRight(s, "GIB")
-	case strings.HasSuffix(s, "M"), strings.HasSuffix(s, "MB"), strings.HasSuffix(s, "MIB"):
-		s = strings.TrimRight(s, "MIB")
+	num, mult := strings.TrimSpace(strings.ToUpper(s)), 1
+	for _, u := range []struct {
+		suffix string
+		mult   int
+	}{{"GIB", 1024}, {"GB", 1024}, {"G", 1024}, {"MIB", 1}, {"MB", 1}, {"M", 1}} {
+		if strings.HasSuffix(num, u.suffix) {
+			num, mult = strings.TrimSuffix(num, u.suffix), u.mult
+			break
+		}
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(s))
+	n, err := strconv.Atoi(strings.TrimSpace(num))
 	if err != nil || n <= 0 {
-		return 0, fmt.Errorf("memory %q: want e.g. 4G or 4096M", s)
+		return 0, fmt.Errorf("memory = %q: want e.g. 4G or 4096M, or a number of MiB", s)
 	}
 	return n * mult, nil
 }

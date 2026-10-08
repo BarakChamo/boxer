@@ -153,7 +153,13 @@ func (c *Config) mergeDevcontainer(path, workspace string) error {
 	// only one there is. Comparing against Defaults() is the honest test for that; an empty string
 	// is not, because these keys have non-empty defaults.
 	set("mount_at", c.MountAt != Defaults().MountAt, func() {
-		if d.WorkspaceFolder != "" {
+		// A folder name with a space in it is ordinary on the host and not a path boxer can mount
+		// at, so it falls back to the default rather than refusing the whole file.
+		switch prev := c.MountAt; {
+		case d.WorkspaceFolder == "":
+		case !mountable(d.WorkspaceFolder):
+			c.Warnings = append(c.Warnings, fmt.Sprintf("%s: workspaceFolder %q is not a path boxer mounts at; using %s (set mount_at in boxer.toml to choose)", path, d.WorkspaceFolder, prev))
+		default:
 			c.MountAt = d.WorkspaceFolder
 		}
 	})
