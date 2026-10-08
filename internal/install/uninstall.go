@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BarakChamo/boxer/internal/bundle"
@@ -50,7 +51,7 @@ func Uninstall(harness, root string) (Result, error) {
 		r.Notes = append(r.Notes, "If tool mode added run_shell_command to tools.exclude in .gemini/settings.json, it was left there: boxer cannot tell it apart from one you added.")
 	case "opencode":
 		r.removeFile(root, filepath.Join(root, ".opencode", "plugins", "boxer.ts"))
-		r.unsetIn(root, filepath.Join(root, "opencode.json"), "mcp", "boxer")
+		r.unsetIn(root, opencodeConfig(root), "mcp", "boxer")
 		r.shared(root, harness, sharedAgents, func() { r.removeSection(root, filepath.Join(root, "AGENTS.md"), agents) })
 	case "grok":
 		r.unmergeHooks(root, filepath.Join(root, ".grok", "hooks", "boxer.json"))
@@ -86,7 +87,7 @@ var (
 func (r *Result) shared(root, harness string, users []string, remove func()) {
 	var still []string
 	for _, u := range users {
-		if u != harness && installedHere(root, u) {
+		if u != harness && Status(u, root) != "no" {
 			still = append(still, u)
 		}
 	}
@@ -97,29 +98,102 @@ func (r *Result) shared(root, harness string, users []string, remove func()) {
 	remove()
 }
 
-// installedHere reports whether a harness's own, unshared files show it is installed in root.
-func installedHere(root, h string) bool {
-	has := func(rel string, needle string) bool {
-		b, err := os.ReadFile(filepath.Join(root, rel))
-		return err == nil && (needle == "" || strings.Contains(string(b), needle))
+// Status reports how much of harness's project layer is in root: "installed", "partial", "no",
+// or "n/a" for a harness without one. It only reads. A harness counts as present by its own
+// entries, never by a file it shares: `install grok` alone writes the .mcp.json server and the
+// .agents skill, and counting those made claude-code, codex, kimi and dsh read "partial".
+func Status(harness, root string) string {
+	own, shared := projectEntries(harness, root)
+	return status(own, shared)
+}
+
+// UserStatus is Status for the user-level layer, read where User writes it.
+func UserStatus(harness string) string {
+	var own []bool
+	switch harness {
+	case "claude-code":
+		own = []bool{hasBoxerHook(filepath.Join(claudeHome(), "settings.json"))}
+	case "codex":
+		b, _ := os.ReadFile(filepath.Join(codexHome(), "config.toml"))
+		own = []bool{strings.Contains(string(b), blockStart)}
+	case "copilot":
+		home := copilotHome()
+		own = []bool{
+			hasBoxerHook(filepath.Join(home, "hooks", "boxer.json")),
+			hasJSONKey(filepath.Join(home, "mcp-config.json"), "mcpServers"),
+			exists(filepath.Join(home, "skills", "boxer", "SKILL.md")),
+		}
 	}
+	return status(own, nil)
+}
+
+func status(own, shared []bool) string {
+	if own == nil {
+		return "n/a"
+	}
+	n := 0
+	for _, ok := range own {
+		if ok {
+			n++
+		}
+	}
+	switch {
+	case n == 0:
+		return "no"
+	case n < len(own) || slices.Contains(shared, false):
+		return "partial"
+	}
+	return "installed"
+}
+
+// projectEntries lists, for each thing Install writes for harness, whether it is in root: the
+// harness's own entries, and those in files another harness shares.
+func projectEntries(h, root string) (own, shared []bool) {
+	at := func(rel string) string { return filepath.Join(root, rel) }
+	hook := func(rel string) bool { return hasBoxerHook(at(rel)) }
+	server := func(rel, section string) bool { return hasJSONKey(at(rel), section) }
+	section := func(rel string) bool {
+		b, _ := os.ReadFile(at(rel))
+		return strings.Contains(string(b), sectionMarker)
+	}
+	skill := exists(at(".agents/skills/boxer/SKILL.md"))
 	switch h {
 	case "claude-code":
-		return has(".claude/settings.json", "boxer hook")
+		return []bool{hook(".claude/settings.json"), exists(at(".claude/skills/boxer/SKILL.md")), exists(at(".claude/agents/boxed.md"))},
+			[]bool{server(".mcp.json", "mcpServers")}
 	case "codex":
-		return has(".codex/hooks.json", "boxer hook")
-	case "grok":
-		return has(".grok/hooks/boxer.json", "")
-	case "kimi":
-		return has(".kimi-code/mcp.json", "boxer")
-	case "dsh":
-		return has(".dsh/cordis.patch.yml", "") || has(".dsh/hooks.json", "boxer hook")
+		return []bool{hook(".codex/hooks.json")}, []bool{skill}
+	case "gemini-cli":
+		return []bool{hook(".gemini/settings.json"), server(".gemini/settings.json", "mcpServers"), section("GEMINI.md")}, nil
 	case "opencode":
-		return has(".opencode/plugins/boxer.ts", "")
+		return []bool{exists(at(".opencode/plugins/boxer.ts")), hasJSONKey(opencodeConfig(root), "mcp")}, []bool{section("AGENTS.md")}
+	case "grok":
+		return []bool{hook(".grok/hooks/boxer.json")}, []bool{server(".mcp.json", "mcpServers"), skill}
 	case "pi":
-		return has(".pi/extensions/boxer.ts", "")
+		return []bool{exists(at(".pi/extensions/boxer.ts"))}, []bool{section("AGENTS.md")}
+	case "kimi":
+		return []bool{server(".kimi-code/mcp.json", "mcpServers")}, []bool{skill}
+	case "dsh":
+		return []bool{exists(at(".dsh/cordis.patch.yml")), hook(".dsh/hooks.json")}, []bool{skill}
 	}
-	return false
+	return nil, nil
+}
+
+func exists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// hasBoxerHook reports whether a JSON hooks file holds a hook that runs `boxer hook`.
+func hasBoxerHook(path string) bool {
+	b, _ := json.Marshal(readJSON(path)["hooks"])
+	return strings.Contains(string(b), "boxer hook")
+}
+
+// hasJSONKey reports whether path has a boxer entry under section.
+func hasJSONKey(path, section string) bool {
+	s, _ := readJSON(path)[section].(map[string]any)
+	return s["boxer"] != nil
 }
 
 // UninstallUser removes what User wrote for harness.
@@ -178,23 +252,29 @@ func UninstallConductor(root string) (Result, error) {
 func (r *Result) unmergeHooks(root, path string) {
 	r.editJSON(root, path, func(m map[string]any) {
 		hooks, _ := m["hooks"].(map[string]any)
-		for event, groups := range hooks {
-			var keep []any
-			for _, g := range asSlice(groups) {
-				if g = withoutBoxerHooks(g); g != nil {
-					keep = append(keep, g)
-				}
-			}
-			if len(keep) == 0 {
-				delete(hooks, event)
-			} else {
-				hooks[event] = keep
-			}
-		}
+		stripBoxerHooks(hooks)
 		if hooks != nil && len(hooks) == 0 {
 			delete(m, "hooks")
 		}
 	})
+}
+
+// stripBoxerHooks takes boxer's entries out of every event's groups, and drops an event left with
+// none.
+func stripBoxerHooks(hooks map[string]any) {
+	for event, groups := range hooks {
+		var keep []any
+		for _, g := range asSlice(groups) {
+			if g = withoutBoxerHooks(g); g != nil {
+				keep = append(keep, g)
+			}
+		}
+		if len(keep) == 0 {
+			delete(hooks, event)
+		} else {
+			hooks[event] = keep
+		}
+	}
 }
 
 // withoutBoxerHooks returns a hook group with boxer's own entries taken out, or nil when nothing
@@ -253,17 +333,17 @@ func (r *Result) editJSON(root, path string, edit func(map[string]any)) {
 	if r.err != nil {
 		return
 	}
-	b, err := os.ReadFile(path)
+	fi, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return
 	}
+	// A symlinked settings file is edited where it points, and kept when emptied: removing the link
+	// left boxer's hooks in the file it named.
+	linked := err == nil && fi.Mode()&os.ModeSymlink != 0
+	path = realPath(path)
+	f, m, err := readJSONFile(path)
 	if err != nil {
 		r.keep(err)
-		return
-	}
-	m := map[string]any{}
-	if err := json.Unmarshal(b, &m); err != nil {
-		r.keep(fmt.Errorf("%s is not a JSON object; not touching it", path))
 		return
 	}
 	before, _ := json.Marshal(m)
@@ -276,8 +356,7 @@ func (r *Result) editJSON(root, path string, edit func(map[string]any)) {
 		// Only the schema line is left. boxer may have created the file or the user may have, and
 		// nothing in it says which, so it is kept: one line left behind beats deleting a
 		// user's file. The note says it can go.
-		out := marshalJSON(m)
-		if err := os.WriteFile(path, append(out, '\n'), 0o644); err != nil {
+		if err := os.WriteFile(path, f.bytes(m), 0o644); err != nil {
 			r.keep(err)
 			return
 		}
@@ -285,7 +364,7 @@ func (r *Result) editJSON(root, path string, edit func(map[string]any)) {
 		r.Notes = append(r.Notes, path+" now holds only $schema; delete it if boxer created it.")
 		return
 	}
-	if len(m) == 0 {
+	if len(m) == 0 && !linked {
 		if err := os.Remove(path); err != nil {
 			r.keep(err)
 			return
@@ -294,8 +373,7 @@ func (r *Result) editJSON(root, path string, edit func(map[string]any)) {
 		r.pruneDirs(root, filepath.Dir(path))
 		return
 	}
-	out := marshalJSON(m)
-	if err := os.WriteFile(path, append(out, '\n'), 0o644); err != nil {
+	if err := os.WriteFile(path, f.bytes(m), 0o644); err != nil {
 		r.keep(err)
 		return
 	}

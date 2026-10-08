@@ -74,3 +74,75 @@ func TestGitHookCreatesFileWhenAbsent(t *testing.T) {
 		t.Fatal("hook must be executable")
 	}
 }
+
+// husky 9 points core.hooksPath at .husky/_, whose generated post-checkout runs .husky/post-checkout
+// and exits: a block appended to the generated file never ran. boxer's block goes in the file
+// husky runs, and a checkout that changes no worktree still succeeds through husky's `sh -e`.
+func TestGitHookUnderHusky(t *testing.T) {
+	dir := gitRepo(t)
+	gen := filepath.Join(dir, ".husky", "_")
+	os.MkdirAll(gen, 0o755)
+	// husky 9's own wrapper and runner, cut to what decides the outcome.
+	wrapper := "#!/usr/bin/env sh\n. \"$(dirname \"$0\")/h\"\n"
+	os.WriteFile(filepath.Join(gen, "post-checkout"), []byte(wrapper), 0o755)
+	os.WriteFile(filepath.Join(gen, "h"), []byte(`#!/usr/bin/env sh
+n=$(basename "$0")
+s=$(dirname "$(dirname "$0")")/$n
+[ ! -f "$s" ] && exit 0
+sh -e "$s" "$@"
+c=$?
+[ $c != 0 ] && echo "husky - $n script failed (code $c)"
+exit $c
+`), 0o755)
+	exec.Command("git", "-C", dir, "config", "core.hooksPath", ".husky/_").Run()
+	if _, err := Git(dir); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(gen, "post-checkout")); string(b) != wrapper {
+		t.Fatalf("husky's generated hook was edited:\n%s", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, ".husky", "post-checkout")); !strings.Contains(string(b), gitBlockStart) {
+		t.Fatalf(".husky/post-checkout: %q", b)
+	}
+	if !GitInstalled(dir) {
+		t.Fatal("GitInstalled must look where husky runs the hook")
+	}
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "boxer"), []byte("#!/bin/sh\necho \"$*\" >> "+filepath.Join(dir, "fired")+"\n"), 0o755)
+	env := append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o644)
+	for _, args := range [][]string{{"add", "f"}, {"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "f"}} {
+		exec.Command("git", append([]string{"-C", dir}, args...)...).Run()
+	}
+	os.WriteFile(filepath.Join(dir, "f"), []byte("y"), 0o644)
+	cmd := exec.Command("git", "-C", dir, "checkout", "--", "f")
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil || strings.Contains(string(out), "failed") {
+		t.Fatalf("a file checkout must succeed: %v %s", err, out)
+	}
+	cmd = exec.Command("git", "-C", dir, "worktree", "add", "-q", filepath.Join(t.TempDir(), "wt"), "-b", "wt")
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if fired, _ := os.ReadFile(filepath.Join(dir, "fired")); !strings.Contains(string(fired), "up --detach") {
+		t.Fatalf("boxer did not run for the new worktree: %q", fired)
+	}
+}
+
+// An existing hook keeps its mode, and `env -S bash -e` is a bash script.
+func TestGitHookKeepsModeAndReadsEnvOptions(t *testing.T) {
+	dir := gitRepo(t)
+	p := filepath.Join(dir, ".git", "hooks", "post-checkout")
+	os.WriteFile(p, []byte("#!/usr/bin/env -S bash -e\necho mine\n"), 0o744)
+	os.Chmod(p, 0o744)
+	if _, err := Git(dir); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(p); st.Mode().Perm() != 0o744 {
+		t.Fatalf("mode changed to %v", st.Mode().Perm())
+	}
+	if shebang("#!/usr/bin/env -S python3 -u\n") != "python3" {
+		t.Fatal("env's options are not the interpreter")
+	}
+}
