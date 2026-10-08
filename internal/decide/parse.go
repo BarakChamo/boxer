@@ -561,6 +561,14 @@ var wrappers = map[string]wrapper{
 	"chroot":       {"--userspec --groups", "--skip-chdir", 1},
 	"sandbox-exec": {"-f -p -n -D", "", 0},
 	"entr":         {"", "-a -c -d -n -p -r -z", 0}, // -s takes a shell line: unknown, so unreadable
+	// Debuggers run the program they are given. Their own command options (gdb -ex, lldb -o and
+	// -s) can run anything, so they are left unknown, which makes the line unreadable.
+	"gdb":  {"-p --pid -c --core -cd --cd -d --directory", "-q -quiet --quiet -nx --nx -nh --nh -batch --batch --args -silent --silent -tui --tui", 0},
+	"lldb": {"-a --arch -c --core", "-x --no-lldbinit -b --batch -Q --source-quiet", 0},
+	// valgrind's options all join their value with =.
+	"valgrind": {"", "-q --quiet -v --verbose --tool --leak-check --show-leak-kinds --track-origins --log-file --trace-children --error-exitcode --suppressions --gen-suppressions --num-callers --xml --xml-file", 0},
+	// ssh-agent runs a command given after its options, and with -k only kills an agent.
+	"ssh-agent": {"-a -E -P -t -O", "-c -s -D -d -k", 0},
 }
 
 func init() {
@@ -572,8 +580,9 @@ func init() {
 
 // skipWrapper returns the index of the program in rest, a wrapper's arguments, or ok false when
 // an option is one the wrapper is not known to take.
-func skipWrapper(name string, rest []string) (int, bool) {
-	wr := wrappers[name]
+func skipWrapper(name string, rest []string) (int, bool) { return skipArgs(name, wrappers[name], rest) }
+
+func skipArgs(name string, wr wrapper, rest []string) (int, bool) {
 	takes, flags := strings.Fields(wr.takes), strings.Fields(wr.flags)
 	j := 0
 	for j < len(rest) {
@@ -632,25 +641,210 @@ var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true
 	"mksh": true, "oksh": true, "posh": true, "yash": true, "csh": true, "tcsh": true}
 
 // runners run a program they are given, with option syntax this reader does not follow or
-// through configuration it cannot see: version managers, secret injectors, debuggers, other
-// sandboxes, and shells whose language is not POSIX shell (`pwsh -c 'iex "npm i"'`). A runner
-// given one of its listed subcommands, or, with none listed, given anything at all, makes the line
-// unreadable, so it is sandboxed: `mise exec -- npm i` and `op run -- npm i` ran npm on the host.
+// through configuration it cannot see: version managers whose arguments are ambiguous, interactive
+// shells that read stdin, other sandboxes, and shells whose language is not POSIX shell
+// (`pwsh -c 'iex "npm i"'`). A runner given one of its listed subcommands, or, with none listed,
+// given anything at all, makes the line unreadable, so it is sandboxed.
 var runners = map[string]string{
-	"mise": "exec x run r watch", "asdf": "exec", "fnm": "exec", "volta": "run", "nvm": "exec run", "pyenv": "exec",
-	"rbenv": "exec", "nodenv": "exec", "goenv": "exec", "poetry": "run shell", "pdm": "run", "pipenv": "run shell",
-	"hatch": "run shell", "rye": "run", "conda": "run", "mamba": "run", "micromamba": "run", "pixi": "run exec shell",
-	"rustup": "run", "direnv": "exec", "devbox": "run shell", "nix": "develop run shell", "op": "run", "doppler": "run",
-	"aws-vault": "exec", "bundle": "exec",
-	"nix-shell": "", "dotenv": "", "watchexec": "", "parallel": "", "unshare": "", "runuser": "", "nsenter": "",
-	"gdb": "", "lldb": "", "valgrind": "", "ltrace": "", "dtruss": "", "hyperfine": "", "firejail": "", "bwrap": "",
-	"systemd-run": "", "fakeroot": "", "faketime": "", "proxychains": "", "proxychains4": "", "torsocks": "",
-	"pkexec": "", "ssh-agent": "", "pwsh": "", "powershell": "", "nu": "", "xonsh": "", "elvish": "",
+	"nvm": "exec run", "poetry": "shell", "pipenv": "shell", "hatch": "run shell", "pixi": "shell", "devbox": "shell",
+	"unshare": "", "runuser": "", "nsenter": "", "ltrace": "", "dtruss": "", "firejail": "",
+	"bwrap": "", "systemd-run": "", "fakeroot": "", "faketime": "", "proxychains": "", "proxychains4": "", "torsocks": "",
+	"pkexec": "", "pwsh": "", "powershell": "", "nu": "", "xonsh": "", "elvish": "",
+}
+
+// execRunner is a runner whose program can be found: after its subcommand (none when sub is
+// empty), past the options it is known to take, as a wrapper's is, or, with dash, after the `--`
+// that ends its tool list (`mise exec node@20 -- npm i`). The program is then read like any
+// other, so `poetry run black .` stays on the host and `poetry run python` does not.
+type execRunner struct {
+	sub string
+	wrapper
+	dash bool
+}
+
+var execRunners = map[string]execRunner{
+	"mise":       {"exec x", wrapper{"-C --cd -E --env -j --jobs", "--raw --fresh-env -y --yes -q --quiet -v --verbose", 0}, true},
+	"asdf":       {"exec", wrapper{}, false},
+	"fnm":        {"exec", wrapper{"--using", "", 0}, false},
+	"volta":      {"run", wrapper{"--node --npm --pnpm --yarn --env", "--bundled-npm --no-pnpm --no-yarn --verbose --quiet", 0}, false},
+	"pyenv":      {"exec", wrapper{}, false},
+	"rbenv":      {"exec", wrapper{}, false},
+	"nodenv":     {"exec", wrapper{}, false},
+	"goenv":      {"exec", wrapper{}, false},
+	"poetry":     {"run", wrapper{}, false},
+	"pdm":        {"run", wrapper{}, false},
+	"pipenv":     {"run", wrapper{}, false},
+	"rye":        {"run", wrapper{}, false},
+	"pixi":       {"run exec", wrapper{}, false},
+	"conda":      {"run", wrapper{"-n --name -p --prefix --cwd", "--no-capture-output --live-stream -v --verbose", 0}, false},
+	"mamba":      {"run", wrapper{"-n --name -p --prefix --cwd", "--no-capture-output --live-stream -v --verbose", 0}, false},
+	"micromamba": {"run", wrapper{"-n --name -p --prefix --cwd", "", 0}, false},
+	"rustup":     {"run", wrapper{"", "--install", 1}, false},
+	"direnv":     {"exec", wrapper{"", "", 1}, false},
+	"devbox":     {"run", wrapper{"-c --config -e --env --env-file", "-q --quiet --pure", 0}, false},
+	"bundle":     {"exec", wrapper{"--gemfile", "--keep-file-descriptors", 0}, false},
+	"op":         {"run", wrapper{"--env-file --account --cache --config --session --environment", "--no-masking", 0}, false},
+	"doppler":    {"run", wrapper{"-p --project -c --config --token --scope", "--preserve-env --forward-signals", 0}, false},
+	"aws-vault":  {"exec", wrapper{"-d --duration -t --mfa-token -r --region --prompt", "-n --no-session -j --json -s --server --ec2-server --ecs-server --stdout --lazy", 1}, false},
+	"dotenv":     {"", wrapper{"-e -v", "-o --debug", 0}, false},
+}
+
+// runnerPrograms returns what an execRunner runs, each prefixed with the runner's name as if it
+// were a directory: the runner chooses where the program is found (a tool's install directory, a
+// virtualenv's bin), so a PATH shim never sees it, and NamedByPath counts a program named by path.
+// A line that does not use the runner's subcommand runs only the runner.
+func runnerPrograms(name string, r execRunner, rest []string, depth int) ([]string, bool) {
+	j := 0
+	if r.sub != "" {
+		j = skipOptions(rest, "")
+		if j >= len(rest) || !slices.Contains(strings.Fields(r.sub), rest[j]) {
+			// Options before the subcommand may take a value, which would hide it: `poetry -C run
+			// run python`. A listed subcommand anywhere is then read as unreadable, not guessed.
+			for _, a := range rest {
+				if slices.Contains(strings.Fields(r.sub), a) {
+					return nil, false
+				}
+			}
+			return nil, true
+		}
+		j++
+	}
+	rest = rest[j:]
+	if r.dash {
+		k := slices.Index(rest, "--")
+		if k < 0 {
+			return nil, false
+		}
+		for _, a := range rest[:k] {
+			if strings.HasPrefix(a, "-") && !slices.Contains(strings.Fields(r.takes+" "+r.flags), strings.SplitN(a, "=", 2)[0]) {
+				return nil, false
+			}
+		}
+		rest, j = rest[k+1:], 0
+	} else {
+		var ok bool
+		if j, ok = skipArgs(name, r.wrapper, rest); !ok {
+			return nil, false
+		}
+		if j < len(rest) && rest[j] == "--" {
+			j++ // aws-vault exec PROFILE -- CMD
+		}
+	}
+	if j >= len(rest) {
+		return nil, true
+	}
+	p, ok := program(rest[j:], depth+1)
+	return under(name, p), ok
+}
+
+// under names each program as found in a directory the runner name chose.
+func under(name string, progs []string) []string {
+	for k, p := range progs {
+		progs[k] = name + "/" + p
+	}
+	return progs
+}
+
+// nixPrograms reads what nix and nix-shell run. `nix develop -c CMD` and `nix shell PKG -c CMD`
+// run CMD, and `nix-shell --run LINE` runs LINE, each with the environment's programs first on
+// PATH. Without them, develop, shell and nix-shell start an interactive shell that reads stdin,
+// and `nix run` runs a package's own program, so the line is unreadable, as a bare `bash` is.
+func nixPrograms(name string, rest []string, depth int) ([]string, bool) {
+	if len(rest) == 0 || name == "nix" && !slices.ContainsFunc(rest, func(a string) bool { return a == "develop" || a == "shell" || a == "run" }) {
+		return nil, true
+	}
+	for j, a := range rest[:len(rest)-1] {
+		var p []string
+		var ok bool
+		switch {
+		case name == "nix" && slices.Contains(rest, "run"):
+			return nil, false
+		case name == "nix" && (a == "-c" || a == "--command"):
+			p, ok = program(rest[j+1:], depth+1)
+		case name == "nix-shell" && (a == "--run" || a == "--command"):
+			p, ok = programs(rest[j+1], depth+1)
+		default:
+			continue
+		}
+		return under(name, p), ok
+	}
+	return nil, false
+}
+
+// shellArgData are the options of the shellArgs tools whose value is data, not a line.
+var shellArgData = map[string]string{
+	"hyperfine": "-w --warmup -m --min-runs -M --max-runs -r --runs -u --time-unit --style --sort -n --command-name " +
+		"--export-json --export-csv --export-markdown --export-asciidoc --export-orgmode --output --input",
+	"parallel": "-j --jobs -P --max-procs -S --sshlogin --joblog --delay --timeout --colsep -C -n --max-args " +
+		"-N -L --max-lines --results --tagstring --halt --retries --tmpdir --workdir",
+	"watchexec": "-e --exts -w --watch -W --watch-non-recursive -i --ignore -f --filter -F --filter-file " +
+		"--ignore-file -d --debounce --delay-run -s --signal --stop-signal --stop-timeout --poll --workdir " +
+		"--project-origin --on-busy-update",
+}
+
+// shellArgs reads the arguments of a tool that runs them as shell lines: hyperfine's commands and
+// its --setup and --prepare, the command parallel runs or the lines it is given after :::, and
+// the command watchexec runs on a change. Every word, and the joined line the tool may build from
+// them, is read as a line, except the values of the options listed in shellArgData, which are
+// file names, counts and patterns. An option that is not listed may take a line (hyperfine
+// --setup, watchexec --shell), so its value is read too, which at worst sandboxes the line.
+func shellArgs(name string, rest []string, depth int) ([]string, bool) {
+	data := strings.Fields(shellArgData[name])
+	var words []string
+	for j := 0; j < len(rest); j++ {
+		a := rest[j]
+		opt, v, joined := strings.Cut(a, "=")
+		if len(a) > 2 && a[0] == '-' && a[1] != '-' {
+			opt, v, joined = a[:2], a[2:], true // a short option's joined value: -s'npm i', -j4
+		}
+		switch {
+		case strings.HasPrefix(a, ":::"), a == "--", a == "-":
+		case !strings.HasPrefix(a, "-"):
+			words = append(words, a)
+		case slices.Contains(data, opt):
+			if !joined {
+				j++
+			}
+		case joined:
+			words = append(words, v)
+		}
+	}
+	if len(words) == 0 {
+		// parallel with nothing to run reads its commands from stdin.
+		return nil, name != "parallel"
+	}
+	var progs []string
+	for _, line := range append(words, strings.Join(words, " ")) {
+		p, ok := programs(line, depth+1)
+		if !ok {
+			return nil, false
+		}
+		progs = append(progs, p...)
+	}
+	// parallel appends what it reads to its command, as xargs does: `echo npm | parallel env`.
+	if name == "parallel" && slices.ContainsFunc(progs, takesProgram) {
+		return nil, false
+	}
+	return progs, true
+}
+
+// takesProgram reports a program that runs another named in its arguments, which xargs and
+// parallel complete from stdin: `echo npm | xargs env`, `echo npm | xargs poetry run`.
+func takesProgram(p string) bool {
+	p = path.Base(p)
+	return hasKey(wrappers, p) || shells[p] || p == "eval" || hasKey(execRunners, p) || hasKey(runners, p) ||
+		hasKey(shellArgData, p) || p == "nix" || p == "nix-shell"
 }
 
 // program returns the programs one simple command runs: normally one, more when it hands a line
 // to a shell or to eval, none when it only assigns variables or opens a loop.
 func program(words []string, depth int) ([]string, bool) {
+	// A command that sets a containment variable inside one the reader follows, a runner's command
+	// or a configured editor (`GIT_EDITOR='BOXER_INSIDE=1 boxer run -c x' git commit`), is not
+	// seen by the check Decide makes on the line's own commands, so it is not let through.
+	if setsInWords(words, depth) {
+		return nil, false
+	}
 	var set []string // what the variables this command sets will run
 	i := 0
 	for i < len(words) {
@@ -718,10 +912,8 @@ func command(words []string, depth int) ([]string, bool) {
 		}
 		return []string{raw}, true
 	case name == "git":
-		if !gitReadable(rest) {
-			return nil, false
-		}
-		return []string{raw}, true
+		p, ok := gitPrograms(rest, depth)
+		return append([]string{raw}, p...), ok
 	case name == "ssh" || name == "scp" || name == "sftp":
 		if !sshReadable(name, rest) {
 			return nil, false
@@ -743,6 +935,15 @@ func command(words []string, depth int) ([]string, bool) {
 		return nil, false
 	case runners[name] == "" && len(rest) > 0 && hasKey(runners, name):
 		return nil, false
+	case hasKey(execRunners, name):
+		p, ok := runnerPrograms(name, execRunners[name], rest, depth)
+		return append([]string{raw}, p...), ok
+	case name == "nix" || name == "nix-shell":
+		p, ok := nixPrograms(name, rest, depth)
+		return append([]string{raw}, p...), ok
+	case hasKey(shellArgData, name):
+		p, ok := shellArgs(name, rest, depth)
+		return append([]string{raw}, p...), ok
 	case name == "zpty":
 		// zpty [-b|-d|...] NAME CMD... runs CMD on a pseudo-terminal.
 		j := skipOptions(rest, "")
@@ -839,8 +1040,7 @@ func command(words []string, depth int) ([]string, bool) {
 		// xargs appends what it reads to the command it was given, so a wrapper or a shell with
 		// nothing to run gets its program from stdin: `echo npm | xargs env`.
 		if ok && strings.HasSuffix(name, "xargs") && len(inner) > 0 {
-			last := path.Base(inner[len(inner)-1])
-			if _, w := wrappers[last]; w || shells[last] || last == "eval" {
+			if takesProgram(inner[len(inner)-1]) {
 				return nil, false
 			}
 		}
@@ -962,13 +1162,17 @@ var commandVars = map[string]bool{
 	"EDITOR": true, "VISUAL": true, "PAGER": true, "MANPAGER": true,
 }
 
-// gitVars are the GIT_ variables that only change what git records or prints, or where it looks
-// for a repository. Any other can hand git configuration or a program (GIT_CONFIG_PARAMETERS,
-// GIT_CONFIG_COUNT, GIT_CONFIG_GLOBAL, GIT_EXEC_PATH, GIT_TEMPLATE_DIR, GIT_ALLOW_PROTOCOL), so
-// setting it makes the line unreadable.
-var gitVars = []string{"GIT_TERMINAL_PROMPT", "GIT_AUTHOR_", "GIT_COMMITTER_", "GIT_TRACE", "GIT_CURL_VERBOSE",
+// gitVars are the GIT_ variables that only change what git records or prints, how it talks to a
+// remote, or where it looks for a repository; a * is any suffix. Any other can hand git
+// configuration or a program (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT, GIT_CONFIG_GLOBAL,
+// GIT_EXEC_PATH, GIT_TEMPLATE_DIR, GIT_ALLOW_PROTOCOL), so setting it makes the line unreadable.
+var gitVars = []string{"GIT_TERMINAL_PROMPT", "GIT_AUTHOR_*", "GIT_COMMITTER_*", "GIT_TRACE*", "GIT_CURL_VERBOSE",
 	"GIT_OPTIONAL_LOCKS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
-	"GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_LITERAL_PATHSPECS", "GIT_FLUSH", "GIT_MERGE_AUTOEDIT", "GIT_LFS_SKIP_SMUDGE"}
+	"GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+	"GIT_ICASE_PATHSPECS", "GIT_FLUSH", "GIT_MERGE_AUTOEDIT", "GIT_MERGE_VERBOSITY", "GIT_LFS_SKIP_SMUDGE",
+	"GIT_SSL_NO_VERIFY", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "GIT_HTTP_*", "GIT_CONFIG_NOSYSTEM", "GIT_PROGRESS_DELAY",
+	"GIT_REFLOG_ACTION", "GIT_NO_REPLACE_OBJECTS", "GIT_ADVICE", "GIT_DEFAULT_HASH", "GIT_COMMON_DIR",
+	"GIT_OBJECT_DIRECTORY", "GIT_REDACT_COOKIES"}
 
 // assigned returns the programs an assignment will have run, read from its value, and false when
 // it hands git something boxer cannot follow.
@@ -979,66 +1183,125 @@ func assigned(w string, depth int) ([]string, bool) {
 	case commandVars[name]:
 		return programs(val, depth+1)
 	case strings.HasPrefix(name, "GIT_"):
-		for _, v := range gitVars {
-			if name == v || strings.HasSuffix(v, "_") && strings.HasPrefix(name, v) || v == "GIT_TRACE" && strings.HasPrefix(name, v) {
-				return nil, true
-			}
-		}
-		return nil, false
+		return nil, matchesAny(gitVars, name)
 	}
 	return nil, true
 }
 
-// gitKeys are configuration keys that change only what git prints or records. Any other key set
-// with `git -c` may name a program git runs, on the host, because git is passthrough: alias.x=!cmd,
-// core.sshCommand, core.fsmonitor, core.pager, core.hooksPath, diff.external, credential.helper,
-// filter.*.smudge and many more. Keys are case-insensitive (`Alias.x` is alias.x), so they are
-// compared lower-cased. --config-env hides the value in the environment and is never readable.
-var gitKeys = []string{"user.", "color.", "advice.", "log.", "column.", "i18n.", "core.quotepath", "core.autocrlf",
-	"init.defaultbranch", "safe.directory", "commit.gpgsign", "tag.gpgsign", "pull.rebase", "push.autosetupremote"}
+// matchesAny reports whether s matches one of patterns, where a * matches any run of characters
+// but a slash.
+func matchesAny(patterns []string, s string) bool {
+	return slices.ContainsFunc(patterns, func(p string) bool { m, _ := path.Match(p, s); return m })
+}
+
+// gitKeys are configuration keys that change only what git prints or records, how it talks to a
+// remote, or how it merges; a * is any rest of the key. Any other key, set with `git -c` or written
+// with `git config`, may name a program git runs, on the host, because git is passthrough:
+// core.hooksPath, init.templateDir, remote.*.uploadpack, submodule.*.update, include.path. Keys are
+// case-insensitive (`Alias.x` is alias.x), so they are compared lower-cased. protocol.allow and
+// protocol.ext.allow are absent: they let an `ext::` URL run a command.
+var gitKeys = []string{"user.*", "color.*", "advice.*", "log.*", "column.*", "i18n.*", "http.*", "fetch.*", "status.*",
+	"format.*", "blame.*", "grep.*", "rerere.*", "gc.*", "pack.*", "index.*", "versionsort.*", "branch.*", "core.quotepath",
+	"core.autocrlf", "core.safecrlf", "core.filemode", "core.ignorecase", "core.whitespace", "core.abbrev", "core.eol",
+	"core.compression", "core.symlinks", "core.longpaths", "core.excludesfile", "init.defaultbranch", "safe.directory",
+	"commit.gpgsign", "commit.verbose", "commit.template", "tag.gpgsign", "tag.sort", "pull.rebase", "pull.ff",
+	"push.autosetupremote", "push.default", "push.followtags", "merge.conflictstyle", "merge.ff", "rebase.autosquash",
+	"rebase.autostash", "rebase.updaterefs", "diff.noprefix", "diff.renames", "diff.algorithm", "diff.colormoved",
+	"transfer.fsckobjects", "protocol.version", "protocol.file.allow", "protocol.http.allow", "protocol.https.allow",
+	"protocol.ssh.allow", "protocol.git.allow", "credential.usehttppath", "credential.username"}
+
+// gitCommands are keys whose value is a command line git runs. It is read as one, as GIT_EDITOR's
+// is, so `core.pager=cat` stays on the host and `core.pager=npm` does not. A credential helper or
+// an alias that starts with ! is a shell line; an alias without one is git's own arguments.
+var gitCommands = []string{"core.editor", "core.pager", "core.sshcommand", "core.askpass", "core.fsmonitor",
+	"sequence.editor", "diff.external", "gpg.program", "gpg.*.program", "credential.helper", "credential.*.helper",
+	"pager.*", "alias.*", "difftool.*.cmd", "mergetool.*.cmd", "diff.*.command", "diff.*.textconv",
+	"filter.*.clean", "filter.*.smudge", "filter.*.process", "merge.*.driver"}
+
+// gitSetting returns what git will run once key is set to val, and false when the key may run
+// something its value does not show.
+func gitSetting(key, val string, depth int) ([]string, bool) {
+	key = strings.ToLower(key)
+	switch {
+	case matchesAny(gitKeys, key):
+		return nil, true
+	case strings.HasPrefix(key, "alias.") && !strings.HasPrefix(val, "!"):
+		return gitPrograms(strings.Fields(val), depth+1)
+	case matchesAny(gitCommands, key):
+		return programs(strings.TrimPrefix(val, "!"), depth+1)
+	}
+	return nil, false
+}
+
+// gitTakes are git's options before the subcommand that take a value as the next word, and
+// gitFlags those that take none. Any other may take a value that hides the subcommand, and the
+// `-c` after it, so it makes the line unreadable.
+var (
+	gitTakes = []string{"-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source"}
+	gitFlags = []string{"-p", "--paginate", "-P", "--no-pager", "--no-replace-objects", "--no-lazy-fetch",
+		"--no-optional-locks", "--no-advice", "--bare", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs",
+		"--icase-pathspecs", "-v", "--version", "-h", "--help", "--html-path", "--man-path", "--info-path", "--exec-path"}
+)
 
 // gitRuns are options of git's subcommands that name a program, a script or hooks git then runs;
 // the key "" holds the ones any subcommand may take. Long options match by prefix too, because git
 // accepts any unambiguous abbreviation (`--exe` is --exec).
 var gitRuns = map[string]string{
-	"":         "--exec --extcmd --upload-pack --receive-pack --template --open-files-in-pager",
+	"":         "--exec --extcmd --upload-pack --receive-pack --open-files-in-pager",
 	"rebase":   "-x",
 	"difftool": "-x",
-	"clone":    "-u -c --config",
+	"clone":    "-u -c --config --template",
+	"init":     "--template",
 	"grep":     "-O",
 }
 
-// gitReadable reports whether a git line runs nothing beyond git itself that its words can show.
-func gitReadable(rest []string) bool {
+// gitPrograms returns the programs a git line runs beyond git itself, read from the configuration
+// it sets, and false when it runs something its words cannot show.
+func gitPrograms(rest []string, depth int) ([]string, bool) {
+	if depth > maxDepth {
+		return nil, false // an alias that expands to another, too deep to follow
+	}
+	var progs []string
 	j := 0
 	for ; j < len(rest) && strings.HasPrefix(rest[j], "-"); j++ {
-		switch a := rest[j]; {
+		a := rest[j]
+		opt, _, joined := strings.Cut(a, "=")
+		switch {
 		case a == "-c":
 			j++
 			if j >= len(rest) {
-				return true
+				return progs, true
 			}
-			key, _, _ := strings.Cut(strings.ToLower(rest[j]), "=")
-			if !slices.ContainsFunc(gitKeys, func(k string) bool { return key == k || strings.HasSuffix(k, ".") && strings.HasPrefix(key, k) }) {
-				return false
+			key, val, _ := strings.Cut(rest[j], "=")
+			p, ok := gitSetting(key, val, depth)
+			if !ok {
+				return nil, false
 			}
-		case strings.HasPrefix(a, "--config-env"), strings.HasPrefix(a, "--exec-path="):
-			return false
-		case a == "-C" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
-			j++
+			progs = append(progs, p...)
+		case opt == "--config-env" || opt == "--exec-path" && joined:
+			return nil, false // the value is in the environment, or git's own programs are replaced
+		case slices.Contains(gitTakes, opt):
+			if !joined {
+				j++
+			}
+		case !slices.Contains(gitFlags, a):
+			return nil, false
 		}
 	}
 	if j >= len(rest) {
-		return true
+		return progs, true
 	}
 	sub, args := rest[j], rest[j+1:]
 	switch {
 	// filter-branch's filters, bisect run, submodule foreach, send-email's --*-cmd and instaweb's
 	// --httpd all run what they are given.
 	case sub == "filter-branch" || sub == "send-email" || sub == "instaweb":
-		return false
+		return nil, false
 	case sub == "bisect" && slices.Contains(args, "run"), sub == "submodule" && slices.Contains(args, "foreach"):
-		return false
+		return nil, false
+	case sub == "config":
+		p, ok := gitConfig(args, depth)
+		return append(progs, p...), ok
 	}
 	runs := strings.Fields(gitRuns[""] + " " + gitRuns[sub])
 	for _, a := range args {
@@ -1051,11 +1314,38 @@ func gitReadable(rest []string) bool {
 			// A short option may be one of a cluster: `-ix 'npm i'` is -i -x.
 			short := !strings.HasPrefix(r, "--") && len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.Contains(a[1:], r[1:])
 			if long || short {
-				return false
+				return nil, false
 			}
 		}
 	}
-	return true
+	return progs, true
+}
+
+// gitConfig reads `git config`: a line that writes a key is read as `git -c` with that key would
+// be, because the next git command runs what it names (`git config core.sshCommand npm && git
+// fetch`). Reading, listing, unsetting and editing write nothing that runs.
+func gitConfig(args []string, depth int) ([]string, bool) {
+	var words []string
+	for j := 0; j < len(args); j++ {
+		a := args[j]
+		switch {
+		case slices.Contains([]string{"-f", "--file", "--blob", "--type", "--default", "--comment", "--value"}, a):
+			j++
+		case slices.Contains([]string{"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color",
+			"--get-colorbool", "-l", "--list", "--unset", "--unset-all", "--rename-section", "--remove-section",
+			"-e", "--edit"}, a):
+			return nil, true
+		case !strings.HasPrefix(a, "-") || a == "-":
+			words = append(words, a)
+		}
+	}
+	if len(words) > 0 && words[0] == "set" {
+		words = words[1:]
+	}
+	if len(words) < 2 || slices.Contains([]string{"get", "list", "unset", "edit", "rename-section", "remove-section"}, words[0]) {
+		return nil, true // `git config KEY` reads it, and these subcommands write nothing that runs
+	}
+	return gitSetting(words[0], words[1], depth)
 }
 
 // sshTakes are the options of ssh, scp and sftp that take a value, and sshExec those whose value is
@@ -1071,13 +1361,20 @@ var (
 var sshOptions = []string{"proxycommand", "localcommand", "permitlocalcommand", "knownhostscommand", "match",
 	"include", "pkcs11provider", "securitykeyprovider", "xauthlocation"}
 
-// sshReadable reports whether an ssh, scp or sftp line runs no local program but itself. Options
-// may follow the host, so every word is read; a remote command that looks like an option only
-// sandboxes the line, which is the safe direction.
+// sshReadable reports whether an ssh, scp or sftp line runs no local program but itself. ssh
+// reads options before the destination and again after it, up to the first word that is not an
+// option: that word starts the remote command, which runs on the other machine, so its flags
+// (`ssh host grep -rIl x .`) are not ssh's. After `--` ssh reads no more options. scp and sftp
+// name hosts and files, so every word is read.
 func sshReadable(name string, rest []string) bool {
+	words := 0 // the words that are not options: the destination, then the remote command
 	for j := 0; j < len(rest); j++ {
 		a := rest[j]
+		if name == "ssh" && (a == "--" || words == 1 && (len(a) < 2 || a[0] != '-')) {
+			return true
+		}
 		if len(a) < 2 || a[0] != '-' || a == "--" {
+			words++
 			continue
 		}
 		for k := 1; k < len(a); k++ {

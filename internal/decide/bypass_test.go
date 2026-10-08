@@ -256,6 +256,60 @@ var readEscapes = []string{
 	"xonsh -c 'npm i'",
 	"elvish -c 'npm i'",
 	"bash -c 'GIT_EDITOR=npm git commit'",
+	// Found by the review of the passthrough reader: a global option with a value hid the -c
+	// after it, and configuration written by `git config` runs as surely as configuration given
+	// with -c.
+	"git --attr-source HEAD -c alias.x='!npm i' x",
+	"git --git-dir .git -c alias.x='!npm i' x",
+	"git --super-prefix x/ -c core.pager=npm log",
+	"git --frobnicate -c alias.x='!npm i' x", // an unknown global option may take a value
+	"git -c core.sshCommand=npm fetch",
+	"git -c core.editor='npm i' commit",
+	"git -c sequence.editor=npm rebase -i HEAD~1",
+	"git -c pager.log=npm log",
+	"git -c gpg.program=npm commit -S",
+	"git -c difftool.x.cmd=npm difftool",
+	"git -c alias.x='-c core.pager=npm log' x", // an alias is git's own arguments
+	"git -c remote.origin.uploadpack=npm fetch",
+	"git -c submodule.x.update='!npm i' submodule update",
+	"git -c protocol.allow=always clone 'ext::npm i'",
+	"git config core.sshCommand npm && git fetch",
+	"git config alias.x '!npm i'",
+	"git config --global core.pager npm",
+	"git config set core.editor npm",
+	"git config --add alias.y '!npm i'",
+	"git config -f .git/config core.pager npm",
+	"git config --replace-all core.pager npm",
+	"git config core.hooksPath /tmp/h",
+	"GIT_CONFIG_NOSYSTEM=1 GIT_SSH_COMMAND=npm git fetch",
+	// Runners are read for the program they run, which is sandboxed when it is intercepted.
+	"poetry run python x",
+	"bundle exec npm i",
+	"aws-vault exec p -- npm i",
+	"aws-vault exec p npm i",
+	"mise exec node@20 -- npm i",
+	"mise exec node@20 npm i",      // no --: mise starts a shell that reads stdin
+	"mise exec --frobnicate -- ls", // an option boxer does not know
+	"conda run -n base python x.py",
+	"pipenv run npm i",
+	"nix develop -c npm i",
+	"nix develop", // an interactive shell reading stdin, as bare bash is
+	"lldb -o 'platform shell npm i' ./a.out",
+	"gdb -ex 'shell npm i'",
+	"valgrind --tool=memcheck npm i",
+	"ssh-agent npm i",
+	"ssh-agent bash",
+	"hyperfine -s 'npm i' ls",
+	"hyperfine --setup='npm i' ls",
+	"hyperfine -snpm ls",
+	"hyperfine -L t npm,yarn '{t} i'",
+	"parallel ::: 'npm i'",
+	"echo npm | parallel",
+	"echo npm | parallel env",
+	"parallel {} ::: npm",
+	"watchexec -- 'npm i'",
+	"watchexec npm test",
+	"watchexec -e js -- echo '$(npm i)'",
 }
 
 // Names an intercepted program is installed under, read against the default intercept list.
@@ -288,6 +342,80 @@ func TestAliasesAreSandboxed(t *testing.T) {
 	for _, c := range []string{"ls2", "python3-config --cflags", "x264", "7z x"} {
 		if Decide(with(c, func(i *Input) { i.Intercept = intercept })).Action != Allow {
 			t.Errorf("%q is not an intercepted program", c)
+		}
+	}
+}
+
+// A block-only harness relies on a PATH shim, and a version manager or environment runner puts its
+// own directories first on PATH, so an intercepted program it runs is never seen by the shim.
+// Names that are not intercepted are unaffected.
+func TestRunnersOnABlockOnlyHarness(t *testing.T) {
+	intercept := []string{"npm", "node", "python", "pip", "make"}
+	for c, want := range map[string]bool{
+		"mise exec -- npm i":        true,
+		"poetry run python x":       true,
+		"aws-vault exec p -- npm":   true,
+		"poetry run black .":        false,
+		"bundle exec rspec":         false,
+		"mise run lint":             false,
+		"git -c core.pager=cat log": false,
+		"ssh-agent -k":              false,
+		"hyperfine ls":              false,
+		"ls":                        false,
+		"python3-config --cflags":   false,
+		"node-gyp rebuild":          false,
+		"x264 a":                    false,
+		"pip3 install x":            true,
+		"gmake":                     true,
+	} {
+		if got := NamedByPath(c, intercept); got != want {
+			t.Errorf("NamedByPath(%q) = %v, want %v", c, got, want)
+		}
+	}
+}
+
+// The branches of the runner, nix and git readers, read rather than run.
+func TestRunnerBranches(t *testing.T) {
+	deepAlias := "git -c alias.x=status x"
+	for i := 0; i < maxDepth; i++ {
+		deepAlias = "sh -c " + quoteSingle(deepAlias)
+	}
+	for c, want := range map[string]bool{
+		"poetry install":               false, // not the subcommand that runs a program
+		"poetry -C x run python":       true,  // an option before the subcommand may hide it
+		"poetry shell":                 true,  // an interactive shell reading stdin
+		"nvm exec 18 npm i":            true,
+		"pyenv exec":                   false,
+		"aws-vault exec p":             false,
+		"mise exec node@20 --":         false,
+		"bundle exec --frobnicate x":   true,
+		"nix":                          false,
+		"nix build .#x":                false,
+		"nix run nixpkgs#hello":        true, // a package's own program
+		"nix shell nixpkgs#x -c ls":    false,
+		"nix-shell":                    false,
+		"nix-shell -p x --run 'npm i'": true,
+		"nix-shell -p x --run ls":      false,
+		"nix-shell -p x":               true,
+		"hyperfine":                    false,
+		"watchexec -":                  false, // found by the fuzzer: a lone dash
+		"parallel '' ::: a":            false,
+		"watchexec -ego -- ls":         false,
+		"git --exec-path":              false,
+		"git --exec-path=/tmp/x log":   true,
+		deepAlias:                      true, // too deep to follow
+		// xargs and parallel complete a runner's command from stdin.
+		"echo npm | xargs poetry run":    true,
+		"echo npm | parallel poetry run": true,
+		// A containment variable set in a line the reader follows, which Decide's own check on the
+		// line's commands does not reach. GIT_EDITOR's ran on the host before.
+		"GIT_EDITOR='BOXER_INSIDE=1 boxer run -c x' git commit":         true,
+		"poetry run env BOXER_INSIDE=1 boxer run -c x":                  true,
+		"git -c core.pager='export BOXER_INSIDE=1; boxer run -c x' log": true,
+		"hyperfine 'BOXER_INSIDE=1 boxer run -c x'":                     true,
+	} {
+		if got := Decide(with(c, nil)).Action != Allow; got != want {
+			t.Errorf("%q: sandboxed = %v, want %v", c, got, want)
 		}
 	}
 }
@@ -377,6 +505,51 @@ var stays = []string{
 	"mise ls",
 	"op item get x",
 	"gdb",
+	// Runners and git configuration that run nothing intercepted: 1.4.2 let these through, and the
+	// passthrough reader must too.
+	"bundle exec rspec",
+	"poetry run black .",
+	"pipenv run x",
+	"mise run lint",
+	"pyenv exec x",
+	"direnv exec . ls",
+	"aws-vault exec p -- aws s3 ls",
+	"op run -- ./deploy.sh",
+	"conda run -n base black .",
+	"rustup run stable rustfmt x.rs",
+	"nix develop -c ls",
+	"lldb ./a.out",
+	"gdb --args ./a.out x",
+	"valgrind --leak-check=full ./a.out",
+	"ssh-agent -k",
+	`hyperfine "ls"`,
+	"hyperfine -w 3 'ls' 'ls -la'",
+	"parallel gzip ::: a b",
+	"parallel -j4 'echo {}' ::: a b",
+	"watchexec -e go -- ls",
+	"git -c core.editor=true rebase --continue",
+	"git -c core.pager=cat log",
+	`git -c core.sshCommand="ssh -i k" push`,
+	"git -c protocol.file.allow=always submodule update",
+	"git -c credential.helper=store fetch",
+	"git -c pager.log=false log",
+	"git -c alias.st=status st",
+	"git -c alias.l='!git log' l",
+	"git -c http.sslVerify=false fetch",
+	"git --attr-source HEAD status",
+	"git --no-pager -C sub --git-dir=.git log",
+	"GIT_SSL_NO_VERIFY=1 git fetch",
+	"GIT_CONFIG_NOSYSTEM=1 git status",
+	"GIT_PROGRESS_DELAY=0 git fetch",
+	"git commit --template=msg.txt",
+	"git config user.name x",
+	"git config --get core.pager",
+	"git config -l",
+	"git config get alias.x",
+	"git config --unset core.pager",
+	"git config core.pager",
+	"ssh host grep -rIl foo .",
+	"ssh -p 22 host ls -F",
 }
 
 func TestEscapesAreSandboxed(t *testing.T) {
