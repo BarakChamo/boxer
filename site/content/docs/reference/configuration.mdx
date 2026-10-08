@@ -185,9 +185,9 @@ goes to the sandbox: an unclosed quote, a wrapper option boxer does not know (it
 boxer would misread as the program), and an `alias`, whose new name boxer cannot follow. The same
 goes for a passthrough program told to run another one in a way boxer cannot read:
 
-- `git -c` or `git config` with a key that runs something boxer cannot follow, such as
-  `core.fsmonitor`, `filter.*` or an unknown key; `--config-env`, `--exec-path=` and a git global
-  option boxer does not know
+- `git -c` or `git config` with a key boxer does not know, which may run something its value does
+  not show (`core.hooksPath`, `include.path`, `remote.*.uploadpack`); `--config-env`,
+  `--exec-path=` and a git global option boxer does not know
 - git options that run a command: `rebase -x`, `bisect run`, `submodule foreach`, `filter-branch`,
   `--upload-pack`, `--receive-pack`, `clone -u`, and `--template` on `init` and `clone`
 - a `GIT_` variable that is neither harmless (`GIT_TERMINAL_PROMPT`, `GIT_AUTHOR_*`, `GIT_TRACE*`,
@@ -196,15 +196,17 @@ goes for a passthrough program told to run another one in a way boxer cannot rea
 - `ssh -o` with `ProxyCommand`, `LocalCommand`, `KnownHostsCommand`, `Match` and similar options
   (a jump host is `ssh -J`, which stays on the host), in any letter
   case, and `ssh -F` with a file other than `/dev/null`
-- `pwsh`, `powershell`, `nu`, `xonsh` and `elvish`, whose languages are not POSIX shell, and an
+- `pwsh`, `powershell`, `nu`, `xonsh` and `elvish`, whose languages are not POSIX shell, with
+  arguments or without (bare, each reads its commands from stdin), and an
   interactive environment shell such as bare `nix develop` or `poetry shell`, which reads its
   commands from stdin
 - a shell or `source` whose script is its stdin (`sh /dev/stdin <<< '...'`, `source /dev/fd/0`),
   and a prompt variable holding a substitution (`PS4='$(...)' bash -x`), which runs when shown
 
 Where the program is a command line boxer can read, it is read instead, and the line goes to the
-sandbox only when that program is intercepted: git keys and variables that name an editor, pager,
-ssh command or `!` alias (`core.pager=cat log` stays on the host, `alias.x='!npm i'` does not),
+sandbox only when that program is intercepted: git keys and variables that name a command (an
+editor, pager, ssh command, fsmonitor, credential helper, filter, diff or merge driver, or `!`
+alias: `core.pager=cat log` stays on the host, `alias.x='!npm i'` does not),
 and runners given a program (`poetry run`, `bundle exec`, `mise exec`,
 `aws-vault exec`, `watchexec`, `parallel`, `hyperfine`, `gdb`, `lldb` and others). `poetry run
 black .` runs on the host; `poetry run python` runs in the sandbox. On a harness without a rewrite

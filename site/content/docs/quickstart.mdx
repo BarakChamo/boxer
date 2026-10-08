@@ -140,6 +140,11 @@ ports = ["auto:3000"]                                    # a free host port per 
 boxer runs `setup` and `start` when it creates each worktree's sandbox. The dev server must listen
 on `0.0.0.0` for the forwarded port to reach it.
 
+`allow_hosts` and `ports` reach the host, so code in the sandbox must not be able to set them for
+itself: boxer holds them back until you approve the file, once, with `boxer trust`, and again
+whenever those keys change. Until then the sandbox runs with boxer's defaults. See
+[Repository configuration is executable input](/docs/concepts/security#repository-configuration-is-executable-input).
+
 To give each worktree a named URL instead of a port, install
 [portless](https://github.com/vercel-labs/portless) (`npm install -g portless`) and add
 `[urls] enabled = true`. See [Dev server URLs](/docs/configure/urls).

@@ -4,7 +4,9 @@
   runs the same cells on another backend; a cell the backend cannot support is skipped by name,
   from `boxer doctor --json`. Prints `passed N, failed N[, skipped N]`; the last full run is
   recorded in [../docs/status.md](../docs/status.md). Takes the host eval lock. The portless cells
-  run when `portless` is on PATH and skip by name when it is not.
+  run when `portless` is on PATH and skip by name when it is not. It keeps its state in temporary
+  directories and removes only its own sandboxes; the cells that act on every sandbox skip by name
+  when the host has others.
 - `boxer-eval` (`cmd/boxer-eval`, `make build`): the harness and orchestrator matrix.
   `--tier t1` plays the model with fakellm; `--tier t2` uses real providers with credentials
   from `evals/.env` (gitignored, `KEY=value` lines). One key runs every harness live:

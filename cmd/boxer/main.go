@@ -77,6 +77,8 @@ Run and configure
   boxer restart                    stop and relaunch the start services, then wait for ready
   boxer gc [--all] [--dry-run]     delete sandboxes whose worktree is gone, idle sandboxes and packs
   boxer doctor                     explain the resolved configuration and state
+  boxer trust [--show]             approve this worktree's boxer.toml and devcontainer.json keys that
+                                   reach the host; --show lists them without approving
   boxer brief [--json]             the agent brief for this checkout: mount, mode, intercept, tasks
   boxer tasks [--json]             the command lines this repository declares in [tasks]
   boxer run --task <name>          run one of them in the sandbox
@@ -266,7 +268,7 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 	detach := fs.Bool("detach", false, "start the sandbox in a background boxer and return at once (up)")
 	all := fs.Bool("all", false, "every boxer sandbox (down)")
 	volumes := fs.Bool("volumes", false, "also delete this scope's named volumes, even when its sandbox is already gone (down)")
-	scopeName := fs.String("scope", "", "sandbox name from `boxer ls` (down): act on it without resolving a worktree")
+	scopeName := fs.String("scope", "", "sandbox name from `boxer ls` (run, down, status): act on it without resolving a worktree")
 	shellLine := fs.String("c", "", "shell command line to run with sh -c (run)")
 	// A harness that replaces its terminal's shell with boxer-bash drives it over pipes, not a
 	// terminal, so the automatic detection below says "no TTY" and bash starts non-interactive: it
@@ -276,7 +278,7 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 	taskName := fs.String("task", "", "name of a [tasks] entry in boxer.toml to run (run)")
 	junitPaths := fs.String("junit", "", "comma-separated JUnit XML paths, relative to the worktree, to summarise after the command (run)")
 	failOnTests := fs.Bool("fail-on-test-failures", false, "exit 1 when the command passed but a test in the JUnit report did not (run)")
-	asJSON := fs.Bool("json", false, "print JSON (down, status, doctor)")
+	asJSON := fs.Bool("json", false, "print JSON (up, run, down, status, doctor, brief, tasks)")
 	fs.SetOutput(stderr)
 	// Every scope-bound command shares this flag set, so the default usage listed every flag of
 	// every one of them after a `run -c` with nothing to run. Only this command's are shown.

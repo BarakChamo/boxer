@@ -112,6 +112,12 @@ scripts/linux-smoke.sh              # from a Mac: smolvm, docker and podman on L
 `BOXER_SMOKE_RECORD=docs/smoke-results.jsonl` appends the run to the record the published tables
 are checked against.
 
+The suite keeps its own state: `XDG_STATE_HOME` and `XDG_CONFIG_HOME` point at temporary
+directories, and its exit trap removes only the sandboxes under its own work directory. The machine
+list is host-wide all the same, so the cells that act on every sandbox (`gc`, `gc --all`, the
+automatic sweep, `down --all`) skip by name when the host has other boxer sandboxes. Run it on a
+quiet host for the full count.
+
 Every configuration path against a real sandbox: provision, setup, pack, run, ports, network
 modes, reclaim, test-result summaries, capsule replay, named packs, forking, devcontainer
 variables and users, three worktrees at three portless URLs, a worktree recreated at the same
