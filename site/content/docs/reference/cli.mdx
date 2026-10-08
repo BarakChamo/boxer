@@ -539,8 +539,12 @@ boxer hook <harness>
 ```
 
 The command a harness hook runs. It reads the hook's JSON on stdin and answers on stdout. Harnesses
-are the `install` names above plus `copilot`. An unknown harness exits 1. Input that is not JSON
-exits 0, so a parse failure in boxer never breaks a session. Inside a guest it does nothing.
+are the `install` names above plus `copilot`. An unknown harness exits 1. A tool call boxer cannot
+read is refused in the harness's own deny form, with exit 0. That covers input that is not JSON or
+is cut short, and a command, tool name, event name or `cwd` of the wrong type. A wrong type in a
+field the decision does not use, such as a numeric session id, is read as text. A payload with no
+event name that calls the shell tool is handled as a tool call. `BOXER_MODE=off` turns the refusal
+off. Inside a guest the hook does nothing.
 
 ## `boxer mcp`
 

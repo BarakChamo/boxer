@@ -152,8 +152,12 @@ on_sandbox_unavailable = "passthrough"
 Programs whose commands run in the sandbox. The sandbox's `PATH` is the image's own, without `node_modules/.bin`, so run project tools as
 `npx vite` or `npm run dev` rather than adding bare `vite` or `tsc` here. A program matches by
 name, after skipping leading `VAR=value` assignments and any path, so
-`bin/rails` and `./node_modules/.bin/next` match `rails` and `next`. List names, not paths: letters,
-digits, `.`, `_`, `+` and `-`, the same rule for `intercept_also` and `passthrough`.
+`bin/rails` and `./node_modules/.bin/next` match `rails` and `next`. A name also matches the program
+it stands for: a version suffix is dropped (`pip3` and `pip3.12` match `pip`, `node22` matches
+`node`, `go1.22` matches `go`), and `nodejs`, `uvx`, `pnpx`, `yarnpkg`, `gmake`, `pipx`, `py.test`
+and `cargo-*` match `node`, `uv`, `pnpm`, `yarn`, `make`, `pip`, `pytest` and `cargo`. `corepack`
+matches `npm`. `passthrough` matches exact names only. List names, not paths: letters, digits, `.`,
+`_`, `+` and `-`, the same rule for `intercept_also` and `passthrough`.
 
 boxer reads the whole line the way a shell would, and wraps it whole when any program in it
 matches. That includes:
@@ -162,14 +166,35 @@ matches. That includes:
 - commands inside `$(...)`, backticks and `<(...)`, even in double quotes
 - the line given to `sh -c`, `bash -lc` and the others, and to `eval`
 - the program behind `env`, `sudo`, `nohup`, `nice`, `time`, `timeout`, `xargs`, `command`,
-  `exec`, `taskset`, `chrt`, `busybox` and similar wrappers
+  `exec`, `taskset`, `chrt`, `busybox`, `xcrun`, `chroot`, `sandbox-exec`, `entr` and similar
+  wrappers
+- the command line held by `GIT_SSH_COMMAND`, `GIT_EDITOR`, `GIT_PAGER`, `EDITOR`, `VISUAL`,
+  `PAGER` and similar variables when the line sets them
 - the commands inside `if`, `while`, `until`, `for`, `case`, `{ ... }` and a function body, and the
   line a `trap` will run
 - a `$(...)` in an array index, quoted or not, which arithmetic runs
 
 Text in quotes is text: `git commit -m "fix npm test"` stays on the host. A line boxer cannot read
 goes to the sandbox: an unclosed quote, a wrapper option boxer does not know (it may take a value
-boxer would misread as the program), and an `alias`, whose new name boxer cannot follow. A script run by path (`bash build.sh`,
+boxer would misread as the program), and an `alias`, whose new name boxer cannot follow. The same
+goes for a passthrough program told to run another one:
+
+- `git -c` with any key but a few display and identity keys (`user.*`, `color.*`, `core.quotepath`
+  and similar), since keys such as `alias.*`, `core.sshCommand`, `core.fsmonitor`, `core.pager` and
+  `credential.helper` name a program; `--config-env` and `--exec-path=`
+- git options that run a command: `rebase -x`, `bisect run`, `submodule foreach`, `filter-branch`,
+  `--upload-pack`, `--receive-pack`, `clone -u`, `--template` and similar
+- any `GIT_` variable but a few harmless ones (`GIT_TERMINAL_PROMPT`, `GIT_AUTHOR_*`,
+  `GIT_COMMITTER_*`, `GIT_TRACE*`, `GIT_DIR` and similar), such as `GIT_CONFIG_PARAMETERS` and
+  `GIT_EXEC_PATH`
+- `ssh -o` with `ProxyCommand`, `LocalCommand`, `KnownHostsCommand`, `Match` and similar options,
+  in any letter case, and `ssh -F` with a file other than `/dev/null`
+- a runner given a program: `mise exec`, `asdf exec`, `poetry run`, `rustup run`, `op run`,
+  `aws-vault exec`, `nix-shell`, `watchexec`, `parallel`, `gdb`, `valgrind` and others
+- `pwsh`, `powershell`, `nu`, `xonsh` and `elvish`, whose languages are not POSIX shell
+
+boxer does not read git's own configuration files or hooks. A repository's `.git/config` and
+`.git/hooks` run on the host with git. A script run by path (`bash build.sh`,
 `./build.sh`) is one program, its own name, and boxer does not read inside it: add the script's
 name, or intercept the tools it calls through PATH shims (`enforcement = "both"`, the default, once
 `boxer shim install` has written them and they are on the harness's `PATH`).
