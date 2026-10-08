@@ -79,12 +79,14 @@ type write struct {
 
 // saved is a file as it was before this Result first changed it, and the directories that change
 // created. link is where path pointed when it was a symlink: data and mode are then the target's.
+// A directory uninstall removed is saved with dir set, so it comes back with its own mode.
 type saved struct {
 	path    string
 	data    []byte
 	mode    os.FileMode
 	existed bool
 	link    string
+	dir     bool
 	dirs    []string
 }
 
@@ -178,6 +180,12 @@ func (r *Result) retry() string {
 func (r *Result) Rollback() {
 	for i := len(r.undo) - 1; i >= 0; i-- {
 		s := r.undo[i]
+		if s.dir {
+			// Chmod as well: Mkdir applies the umask, and a 0700 .claude/agents came back 0755.
+			_ = os.MkdirAll(s.path, s.mode)
+			_ = os.Chmod(s.path, s.mode)
+			continue
+		}
 		// A removed link comes back as the link, not as a copy of its target in its place.
 		if fi, err := os.Lstat(s.path); s.link != "" && (err != nil || fi.Mode()&os.ModeSymlink == 0) {
 			_ = os.Remove(s.path)

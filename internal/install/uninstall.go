@@ -540,12 +540,17 @@ func (r *Result) removeTree(root, dir string) {
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return
 	}
+	var dirs []saved
 	_ = filepath.WalkDir(dir, func(p string, de os.DirEntry, err error) error {
 		if err != nil {
 			r.keep(err)
 			return err
 		}
-		if !de.IsDir() && !r.removeOne(p) {
+		if de.IsDir() {
+			if fi, err := de.Info(); err == nil {
+				dirs = append(dirs, saved{path: p, mode: fi.Mode().Perm(), dir: true})
+			}
+		} else if !r.removeOne(p) {
 			return r.err
 		}
 		return nil
@@ -557,6 +562,7 @@ func (r *Result) removeTree(root, dir string) {
 		r.keep(err)
 		return
 	}
+	r.undo = append(r.undo, dirs...)
 	r.Written = append(r.Written, dir)
 	r.pruneDirs(root, filepath.Dir(dir))
 }
@@ -570,9 +576,11 @@ func (r *Result) pruneDirs(root, dir string) {
 		if err != nil || len(entries) > 0 {
 			return
 		}
-		if err := os.Remove(d); err != nil {
+		fi, err := os.Stat(d)
+		if err != nil || os.Remove(d) != nil {
 			return
 		}
+		r.undo = append(r.undo, saved{path: d, mode: fi.Mode().Perm(), dir: true})
 	}
 }
 

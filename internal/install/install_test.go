@@ -876,3 +876,36 @@ func TestRollbackKeepsSymlinksAndTheirTargets(t *testing.T) {
 		t.Fatalf("the extension link was not put back as a link: %v", err)
 	}
 }
+
+// A directory uninstall pruned comes back from a rollback with the mode it had: a 0700
+// .claude/agents was recreated 0755.
+func TestRollbackRestoresPrunedDirectoryModes(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{".claude/agents", ".claude/skills"} {
+		os.MkdirAll(filepath.Join(root, d), 0o700)
+		os.Chmod(filepath.Join(root, d), 0o700)
+	}
+	if _, err := Install("claude-code", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	before, beforeDirs := tree(t, root), dirs(t, root)
+	r, err := Uninstall("claude-code", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".claude", "agents")); !os.IsNotExist(err) {
+		t.Fatal(".claude/agents was not pruned; the test proves nothing")
+	}
+	r.Rollback()
+	if got := tree(t, root); !reflect.DeepEqual(got, before) {
+		t.Fatalf("rollback left %v", keys(got))
+	}
+	if got := dirs(t, root); !reflect.DeepEqual(got, beforeDirs) {
+		t.Fatalf("rollback left directories %v", got)
+	}
+	for _, d := range []string{".claude/agents", ".claude/skills"} {
+		if st, _ := os.Stat(filepath.Join(root, d)); st.Mode().Perm() != 0o700 {
+			t.Errorf("%s came back %v", d, st.Mode().Perm())
+		}
+	}
+}
