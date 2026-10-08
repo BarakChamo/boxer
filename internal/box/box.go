@@ -2516,6 +2516,11 @@ func (e *Env) execError(err error) error {
 // someone ships off the host, while this is a 0600 file beside the worktree it describes.
 func (e *Env) recordRun(o RunOpts, argv []string, code int, took time.Duration, so, se *tail, g gitInfo) {
 	image, _ := e.Image()
+	if e.built == "" && e.Cfg.Build != "" {
+		// Image is the Dockerfile's shared base name, which is no image anyone can run: the build
+		// is tagged per scope.
+		image = e.scopeTag()
+	}
 	head, dirty := g.head, g.dirty
 	dir, err := filepath.Rel(e.Scope.Root, e.CWD)
 	if err != nil {

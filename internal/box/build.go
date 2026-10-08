@@ -155,6 +155,15 @@ func (e *Env) scopeTag() string {
 	return e.buildTag()
 }
 
+// plainTag is an image reference as boxer tagged it, without the registry and the :latest a
+// runtime adds when it reports one.
+func plainTag(ref string) string {
+	for _, p := range []string{"localhost/", "docker.io/library/"} {
+		ref = strings.TrimPrefix(ref, p)
+	}
+	return strings.TrimSuffix(ref, ":latest")
+}
+
 // forgetBuildTag removes this scope's image tags when its sandbox goes. Tags are per worktree, so
 // without this every worktree that ever built left one behind; the layers stay in the builder's
 // cache for the next build, and smolvm's archives are pruned on their own. was is the image the
@@ -170,8 +179,10 @@ func (e *Env) forgetBuildTag(was string) {
 		bin = e.Cfg.Backend
 	}
 	tags := []string{e.scopeTag()}
-	if k := strings.TrimPrefix(e.Scope.Key, "sb-"); was != tags[0] && strings.HasPrefix(was, "boxer-") && strings.HasSuffix(was, "-"+k) {
-		tags = append(tags, was)
+	// podman reports the image as localhost/boxer-…:latest and Apple container as boxer-…:latest,
+	// which never equalled the plain tag, so every rebuild there left the old one behind.
+	if k, w := strings.TrimPrefix(e.Scope.Key, "sb-"), plainTag(was); w != tags[0] && strings.HasPrefix(w, "boxer-") && strings.HasSuffix(w, "-"+k) {
+		tags = append(tags, w)
 	}
 	for _, tag := range tags {
 		verb := []string{"image", "rm", tag}

@@ -258,6 +258,23 @@ func TestTheTagASandboxRanIsRemovedWithIt(t *testing.T) {
 	}
 }
 
+// podman reports the image a sandbox ran as localhost/<tag>:latest and Apple container as
+// <tag>:latest, and neither was recognised as boxer's tag, so every rebuild there leaked one.
+func TestTheTagIsRecognisedAsEachRuntimeReportsIt(t *testing.T) {
+	vmtest.Install(t)
+	log := fakeDocker(t, "00")
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"build = \"Dockerfile\"\n")
+	e, _ := Resolve(dir, "", scope.Identity{})
+	old := "boxer-0123456789ab-" + strings.TrimPrefix(e.Scope.Key, "sb-")
+	for _, was := range []string{"localhost/" + old + ":latest", old + ":latest", "docker.io/library/" + old + ":latest"} {
+		e.forgetBuildTag(was)
+	}
+	b, _ := os.ReadFile(log)
+	if got := string(b); strings.Count(got, "image rm "+old+"\n") != 3 {
+		t.Fatalf("removed:\n%s", got)
+	}
+}
+
 // --rebuild drops the environment pack of a built image. On smolvm the pack is keyed by the
 // archive, which a fresh process has not built yet, so the drop missed it and the rebuild booted
 // the stale pack.
