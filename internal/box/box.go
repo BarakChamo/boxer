@@ -1806,13 +1806,11 @@ func (e *Env) packed(image string) (string, error) {
 	start := time.Now()
 	if _, err := packer.Pack(image, stub); err != nil {
 		e.event(obs.Pack, obs.Failed, time.Since(start), map[string]any{"kind": "image", "image": image})
-		var intr *vm.Interrupted
-		if errors.As(err, &intr) {
-			// The lock of a pack that was never written is not left for gc.
-			unlock()
-			unlock = func() {}
-			removeUnheldLock(stub + ".lock")
-		}
+		// The lock of a pack that was never written, interrupted or failed (an image that cannot
+		// be pulled), is not left for gc.
+		unlock()
+		unlock = func() {}
+		removeUnheldLock(stub + ".lock")
 		return "", err
 	}
 	e.event(obs.Pack, obs.OK, time.Since(start), map[string]any{"kind": "image", "image": image, "path": side})

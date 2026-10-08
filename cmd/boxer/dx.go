@@ -75,7 +75,10 @@ func listMachines(all bool, stderr io.Writer) (_ []hostMachine, ok bool) {
 		}
 		ms, err := vm.Owned(c)
 		if err != nil {
-			fmt.Fprintf(stderr, "boxer: %s: %v\n", c.Name(), err)
+			// One line per backend: podman's own message runs to two, and its second line read as
+			// a separate error from nobody in particular.
+			msg := strings.Join(strings.Fields(err.Error()), " ")
+			fmt.Fprintf(stderr, "boxer: %s is not answering: %s; fix: %s\n", c.Name(), msg, box.StartBackend(c.Name(), runtime.GOOS))
 			ok = false
 			continue
 		}

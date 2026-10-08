@@ -384,6 +384,17 @@ func TestANonExecutableProgramExits126(t *testing.T) {
 	}
 }
 
+// An image that cannot be pulled leaves no pack lock behind: the pack was never written.
+func TestAFailedPullLeavesNoPackLock(t *testing.T) {
+	e, _ := lifecycleEnv(t, "image = \"fail-image\"\n")
+	if _, err := e.Ensure(true, false); err == nil {
+		t.Fatal("the fake cannot pull fail-image")
+	}
+	if locks, _ := filepath.Glob(filepath.Join(PackDir(), "*.lock")); len(locks) != 0 {
+		t.Fatalf("pack locks left: %v", locks)
+	}
+}
+
 // An interrupted step waits for its stop in the sandbox, but not for ever and not past a second
 // signal: a sandbox that no longer answered held boxer until it was killed.
 func TestTheStopOfAnInterruptedStepIsBounded(t *testing.T) {

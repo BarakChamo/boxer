@@ -101,7 +101,11 @@ func forkLs(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if len(rows) == 0 {
-		fmt.Fprintf(stdout, "boxer: %s has no forks (boxer fork --prepare)\n", e.Scope.Key)
+		next := "boxer fork --prepare"
+		if box.Branchable(e.Scope.Key) {
+			next = "boxer fork" // prepared already; preparing again would restart it for nothing
+		}
+		fmt.Fprintf(stdout, "boxer: %s has no forks (%s)\n", e.Scope.Key, next)
 		return 0
 	}
 	for _, r := range rows {

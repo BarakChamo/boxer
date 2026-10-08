@@ -38,8 +38,9 @@ func TestForkPreparesExplicitlyThenBranches(t *testing.T) {
 	if code, out := call(t, nil, "fork", "rm", "--all"); code != 0 || !strings.Contains(out, names[1]) {
 		t.Fatalf("fork rm: %d %s", code, out)
 	}
-	if code, out := call(t, nil, "fork", "ls"); code != 0 || strings.Contains(out, names[0]) {
-		t.Fatalf("forks must be gone: %d %s", code, out)
+	// Still a branch source, so the next step is a fork, not preparing it again.
+	if code, out := call(t, nil, "fork", "ls"); code != 0 || strings.Contains(out, names[0]) || strings.Contains(out, "--prepare") || !strings.Contains(out, "(boxer fork)") {
+		t.Fatalf("forks must be gone, and the hint must not prepare again: %d %s", code, out)
 	}
 }
 

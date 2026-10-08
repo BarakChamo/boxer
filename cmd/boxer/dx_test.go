@@ -47,6 +47,27 @@ func TestLsReportsWorktreeState(t *testing.T) {
 	}
 }
 
+// A backend that cannot list is one boxer line with the command that starts it, not the runtime's
+// own message, which on podman runs to two lines.
+func TestLsSaysABackendIsNotAnsweringOnOneLine(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"backend = \"podman\"\n")
+	bin := t.TempDir()
+	podman := "#!/bin/sh\necho 'Cannot connect to Podman. Please verify your connection to the Linux system.' >&2\n" +
+		"echo 'Error: unable to connect to Podman socket: connection refused' >&2\nexit 125\n"
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(podman), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var out, errb bytes.Buffer
+	if code := run([]string{"ls"}, strings.NewReader(""), &out, &errb); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if lines := strings.Split(strings.TrimSpace(errb.String()), "\n"); len(lines) != 1 || !strings.HasPrefix(lines[0], "boxer: podman is not answering: ") || !strings.Contains(lines[0], "fix: ") {
+		t.Fatalf("want one boxer line with a fix:\n%s", errb.String())
+	}
+}
+
 // stop and rm act on what they are told, by name, by filter, or on everything; an agent that
 // names nothing is told how to rather than asked.
 func TestStopAndRm(t *testing.T) {

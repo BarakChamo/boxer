@@ -569,6 +569,11 @@ func TestJUnitSummaryAndFailOnTestFailures(t *testing.T) {
 	if code, out := call(t, nil, "run", "--junit", "junit.xml", "--fail-on-test-failures", "-c", "true"); code != 0 || strings.Contains(out, "FAIL") {
 		t.Fatalf("a stale report must be ignored: %d %s", code, out)
 	}
+	// A path out of the worktree is never read, and says so even when nothing is there to read.
+	if code, out := call(t, nil, "run", "--junit", "../escape.xml", "-c", "true"); code != 0 ||
+		!strings.Contains(out, "not reading test report ../escape.xml: it is outside the worktree") {
+		t.Fatalf("an escaping path must be named: %d %s", code, out)
+	}
 }
 
 // A sandbox is addressed by a hash because the hash is what is unique, and read by a person who
