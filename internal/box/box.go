@@ -2020,6 +2020,12 @@ func quoteList(hosts []string) string {
 	return strings.Join(q, ", ")
 }
 
+// allowFix is the fix for hosts the egress allowlist refused. The recreate is part of it: the
+// allowlist is fixed when the sandbox is created, so an edit to boxer.toml alone changes nothing.
+func allowFix(denied []string) string {
+	return fmt.Sprintf("add %s to network.allow_hosts in boxer.toml, then: boxer up --recreate (the allowlist is set when the sandbox is created)", quoteList(denied))
+}
+
 // setupError explains a failed setup step, and in particular explains exit 137, which is the
 // guest's out-of-memory killer rather than anything the command did wrong. A person reading
 // "exit 137" learns nothing; a person reading "the guest ran out of memory" knows to raise
@@ -2035,7 +2041,7 @@ func (e *Env) setupError(what, key string, code int, cmd string, since time.Time
 	if denied := DeniedHosts(e.VM, e.Scope.Key, e.Cfg, since); len(denied) > 0 && code != 137 {
 		return &Error{Reason: fmt.Sprintf("%s step failed (exit %d) because the egress allowlist refused %s: %s", what, code, strings.Join(denied, ", "), cmd),
 			Cause: "SETUP_FAILED", Scope: e.Scope,
-			Fix: fmt.Sprintf("add %s to network.allow_hosts in boxer.toml, then: boxer up --recreate (the allowlist is set when the sandbox is created)", quoteList(denied))}
+			Fix: allowFix(denied)}
 	}
 	if code == 137 {
 		reason = fmt.Sprintf("%s step was killed, out of memory (exit 137): %s", what, cmd)
@@ -2281,7 +2287,7 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 		// cheaper mistake.
 		if denied := DeniedHosts(e.VM, e.Scope.Key, e.Cfg, start); len(denied) > 0 {
 			fmt.Fprintf(o.Stderr, "boxer: the egress allowlist refused %s during this command\n", strings.Join(denied, ", "))
-			fmt.Fprintf(o.Stderr, "boxer: fix: add it to network.allow_hosts in boxer.toml, or set network.mode = \"on\"\n")
+			fmt.Fprintf(o.Stderr, "boxer: fix: %s\n", allowFix(denied))
 		}
 	}
 	e.event(obs.Run, outcome, time.Since(start), map[string]any{"exit": code, "command": strings.Join(argv, " ")})

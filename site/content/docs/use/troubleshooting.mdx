@@ -56,7 +56,7 @@ The guest shows an ordinary DNS or connect error, and boxer adds a line after it
 $ boxer run -c 'npm ci'
 npm error network request to https://registry.npmjs.org/... failed
 boxer: the egress allowlist refused registry.npmjs.org during this command
-boxer: fix: add it to network.allow_hosts in boxer.toml, or set network.mode = "on"
+boxer: fix: add "registry.npmjs.org" to network.allow_hosts in boxer.toml, then: boxer up --recreate (the allowlist is set when the sandbox is created)
 ```
 
 **Cause.** The allowlist refused the host.
