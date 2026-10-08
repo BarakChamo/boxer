@@ -878,7 +878,9 @@ warm_on_session_start = true
 `bool`, default `true`.
 
 When `true`, ordinary commands start the [`gc`](/docs/reference/cli#boxer-gc) sweep in the
-background, at most once per `reclaim_every`. `BOXER_NO_RECLAIM=1` skips it for one process.
+background, at most once per `reclaim_every`. `BOXER_NO_RECLAIM=1` skips it for one process. The
+sweep deletes packs every repository on the host shares, so a repository file that turns this on
+when your own setting is off is held back until [`boxer trust`](/docs/reference/cli#boxer-trust).
 
 ```toml
 auto_reclaim = false
@@ -888,7 +890,8 @@ auto_reclaim = false
 
 `string` (Go duration), default `"6h"`.
 
-The minimum interval between automatic sweeps.
+The minimum interval between automatic sweeps, a positive duration. A repository file that
+shortens it is held back until [`boxer trust`](/docs/reference/cli#boxer-trust).
 
 ```toml
 reclaim_every = "1h"
@@ -985,7 +988,8 @@ enabled = true
 
 `string`, default `"none"`. One of `none`, `file`, `stderr`, `otel`. Env `BOXER_TELEMETRY_SINK`.
 
-Where events go. Setting the variable to anything but `none` also sets `enabled`.
+Where events go. Setting the variable to anything but `none` also sets `enabled`, and setting it
+to `none` sets `enabled = false`.
 
 ```toml
 [telemetry]

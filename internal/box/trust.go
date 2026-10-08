@@ -49,6 +49,9 @@ type TrustState struct {
 	Config   config.Config // as the files wrote it, which is what `boxer trust` approves
 	Held     []string      // keys that differ from the operator's and need approval; empty means none
 	Approved bool          // this exact configuration was approved, or BOXER_TRUST=1
+	// Proposed is each held key's value as the files set it, as JSON, without any host variable a
+	// devcontainer ${localEnv} would copy in. localEnv itself is listed by name in Config.LocalEnv.
+	Proposed map[string]string
 }
 
 // CheckTrust loads a worktree's configuration and says which of its keys need approval.
@@ -62,8 +65,18 @@ func CheckTrust(worktree, repo string) (TrustState, error) {
 		return TrustState{}, err
 	}
 	_, held := cfg.SafeFallback(op)
-	return TrustState{Config: cfg, Held: held,
-		Approved: os.Getenv(trustAllEnv) == "1" || trusted(worktree, cfg.HostDigest())}, nil
+	st := TrustState{Config: cfg, Held: held, Proposed: map[string]string{},
+		Approved: os.Getenv(trustAllEnv) == "1" || trusted(worktree, cfg.HostDigest())}
+	// The values are shown as the files write them, read without the host's variables: a
+	// ${localEnv} the file resolved is the host's value, which is not printed.
+	if bare, err := config.LoadWithoutHostEnv(worktree, repo); err == nil {
+		for _, k := range held {
+			if v := bare.Proposed(k); v != "" {
+				st.Proposed[k] = v
+			}
+		}
+	}
+	return st, nil
 }
 
 // LoadTrusted is config.Load with the trust step applied. Code in the guest can rewrite the

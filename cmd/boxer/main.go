@@ -1947,13 +1947,23 @@ func trustCmd(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	fmt.Fprintf(stdout, "boxer: host-affecting keys here: %s\n", strings.Join(st.Held, ", "))
+	// What is being approved, not only its name. Host variables are named, never their values.
+	for _, k := range st.Held {
+		switch {
+		case k == "localEnv":
+			fmt.Fprintf(stdout, "  localEnv: devcontainer.json copies these host variables into the guest: %s\n", strings.Join(st.Config.LocalEnv, ", "))
+		case st.Proposed[k] != "":
+			fmt.Fprintf(stdout, "  %s = %s\n", k, st.Proposed[k])
+		}
+	}
 	if *show {
 		if st.Approved {
 			fmt.Fprintln(stdout, "boxer: this configuration is approved; these keys take effect")
-		} else {
-			fmt.Fprintln(stdout, "boxer: not approved; these keys are held back until you run `boxer trust`")
+			return 0
 		}
-		return 0
+		// Exit 1 while approval is pending, so a script can tell without reading the text.
+		fmt.Fprintln(stdout, "boxer: not approved; these keys are held back until you run `boxer trust`")
+		return 1
 	}
 	if err := box.Trust(wt, st.Config.HostDigest()); err != nil {
 		fmt.Fprintln(stderr, "boxer trust:", err)

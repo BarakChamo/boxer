@@ -178,19 +178,32 @@ repository's files are not trusted to set the keys that reach the host or loosen
 - every `${localEnv:NAME}` in `devcontainer.json`, which copies a host variable into the guest:
   until approved, each resolves as if the host had no such variable, to the file's own default
 - a shorter `idle_timeout` or a smaller `packs_keep_last`, which decide when `boxer gc` deletes the
-  packs every repository on the host shares
+  packs every repository on the host shares, and `auto_reclaim = true` (when yours is off) or a
+  shorter `reclaim_every`, which decide whether and how often ordinary commands run that sweep
 
 Each is held back until a person approves the configuration with
 [`boxer trust`](/docs/reference/cli#boxer-trust). That includes the first configuration in a fresh
 clone: a repository you have not looked at is exactly the case. Until then the key keeps your own
 value, so a configuration the guest planted cannot run a host command or widen the sandbox on its
-own, and the sandbox still runs. A change to any of those keys has to be approved again. A file that
-only tightens the sandbox (intercepts more, a narrower network, smolvm over a container) is never
-held back.
+own, and the sandbox still runs. A change to any of those keys has to be approved again.
 
-A repository's `boxer.toml` or `devcontainer.json` that is a link to a file outside the repository
-is refused without being read, and test reports (`[results] auto`, a task's `junit`) are read only
-from inside the worktree.
+Not every change is held. `prep`, `build`, `smolfile`, `network.dns`, `telemetry.path`,
+`telemetry.endpoint`, `[harness.*]` and `[urls]` while it is on are held on any change from your
+value, a tightening included. `mounts`, `secrets`, `env_passthrough`, `network.ports`,
+`passthrough`, `allow_hosts`, `allow_presets` and `${localEnv:NAME}` are held only when the file adds
+an entry you do not have; dropping one is not held. `cache` is held when the file turns it on or
+changes its managers while yours is off. The rest are held only when they loosen yours: a narrower
+`intercept`, a wider `network.mode`, a weaker `mode`, `enforcement`, `on_sandbox_unavailable`,
+`backend`, `isolation` or `integration`, and the reclaim settings above. The
+[`boxer trust`](/docs/reference/cli#boxer-trust) reference has the same conditions as a table.
+
+A repository's `boxer.toml` or `devcontainer.json` that is a link to a file outside the repository,
+or is not a regular file (a FIFO would block every command that reads it), or is larger than 1 MB,
+is refused without being read. The file boxer checks is the one it reads, so swapping the path for
+a link between the check and the read does not get an outside file read. Test reports
+(`[results] auto`, a task's `junit`) are read only from regular files inside the worktree: an
+absolute pattern or one with a `..` is refused before it is matched, and the warning names the
+pattern, not anything it would have matched.
 
 Your own settings are never held back: boxer's defaults, your `~/.config/boxer/boxer.toml` and
 `BOXER_*` variables are outside every sandbox, and a held-back key falls back to them. When the

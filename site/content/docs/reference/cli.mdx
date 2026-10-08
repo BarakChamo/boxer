@@ -368,30 +368,37 @@ boxer trust --show
 ```
 
 Approves this worktree's host-affecting configuration. The worktree is mounted read-write, so code
-in the sandbox can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. The
-keys that reach the host or loosen the sandbox — `prep`, `mounts`, `build`, `smolfile`, `cache`,
-`network.ports`, `mode`, `enforcement` (`hook` or `audit` when yours is stricter),
-`on_sandbox_unavailable`, `intercept`, `passthrough`, `secrets`, `env_passthrough`, `network`,
-`network.dns`, `backend`, `isolation`, `integration`, `telemetry.path`, `telemetry.endpoint`,
-`[urls]` while it is on, a shorter `idle_timeout`, a smaller `packs_keep_last`, every
-`devcontainer.json` `${localEnv:NAME}` (by name) and `[harness.*]` overrides — are held back, when a repository file
-sets them to something your own settings do not, until a person who has seen the configuration
-runs this. That includes the first configuration in a fresh clone. Until then the sandbox still
-runs, with your own values for those keys (boxer's defaults, `~/.config/boxer/boxer.toml`,
-`BOXER_*` variables), which are never held back. A value that only tightens the sandbox, and
-everything else (`image`, `cpus`, `tasks`, `ready`), takes effect without approval.
+in the sandbox can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. A
+repository file's value for the keys that reach the host or loosen the sandbox is held back until a
+person who has seen the configuration runs this. Each key is held under its own condition:
+
+| Held back when the repository's value | Keys |
+| --- | --- |
+| differs from yours at all | `prep` (`commands` or `target`), `build`, `smolfile`, `network.dns`, `telemetry.path`, `telemetry.endpoint`, `[harness.*]`, and `[urls]` while it is on |
+| adds an entry yours does not have | `mounts`, `secrets`, `env_passthrough`, `network.ports`, `passthrough`, `network.allow_hosts`, `network.allow_presets`, and each `devcontainer.json` `${localEnv:NAME}` |
+| turns it on, or changes its managers, where yours is off | `cache` |
+| loosens yours | `mode = "off"`, an `enforcement` of `hook` or `audit` when yours is stricter, `on_sandbox_unavailable = "passthrough"`, a container `backend`, `isolation = "repo"`, `integration = "inside"`, an `intercept` missing one of yours, a wider `network.mode`, a shorter `idle_timeout` or `reclaim_every`, a smaller `packs_keep_last`, and `auto_reclaim = true` when yours is off |
+
+That includes the first configuration in a fresh clone. Until then the sandbox still runs, with
+your own values for those keys (boxer's defaults, `~/.config/boxer/boxer.toml`, `BOXER_*`
+variables), which are never held back. A value outside those conditions, such as a longer
+`idle_timeout` or a dropped mount, and every other key (`image`, `cpus`, `tasks`, `ready`), takes
+effect without approval.
 [Security](/docs/concepts/security#repository-configuration-is-executable-input) says what each key
 reaches.
 
-`--show` lists the keys that need approval, says whether this configuration is already approved,
-and exits without approving. Trust is per worktree, whatever the isolation, and a changed set of
+`--show` lists the keys that need approval with the value the repository gives each, says whether
+this configuration is already approved, and exits without approving. A `${localEnv:NAME}` is listed
+by the host variable's name; its value is never printed, and no held value is shown with one
+substituted in. `--show` exits 0 when the configuration is approved or has nothing to approve, and
+1 while approval is pending. Trust is per worktree, whatever the isolation, and a changed set of
 those keys has to be approved again. `up` and `run` print a warning naming the keys while they are
 held back. `BOXER_TRUST=1` approves every configuration without a prompt, for CI and other places
 the repository is yours to begin with.
 
 | Flag | Default | |
 | --- | --- | --- |
-| `--show` | `false` | List the keys that need approval and whether they have it, without approving |
+| `--show` | `false` | List the keys that need approval, their values and whether they have approval, without approving. Exit 1 while approval is pending |
 
 ## `boxer pack`
 
@@ -711,6 +718,7 @@ Variables that set a `boxer.toml` key, such as `BOXER_BACKEND`, are listed in th
 | `BOXER_PACKS` | Directory for environment packs. Default `$XDG_STATE_HOME/boxer/packs`, else `~/.local/state/boxer/packs` |
 | `BOXER_TRACE` | A path. Turns the event file sink on there, whatever `[telemetry]` says. See [events](/docs/reference/events) |
 | `BOXER_NO_RECLAIM` | `1` skips the background sweep [`auto_reclaim`](/docs/reference/configuration#auto_reclaim) starts |
+| `BOXER_TRUST` | `1` approves every repository configuration without [`boxer trust`](#boxer-trust), for CI and other places the repository is yours |
 | `XDG_CONFIG_HOME` | Holds the user `boxer/boxer.toml`. Default `~/.config` |
 | `XDG_STATE_HOME` | Holds boxer's state, packs and event log. Default `~/.local/state` |
 | `XDG_DATA_HOME` | Holds the default shim directory. Default `~/.local/share` |

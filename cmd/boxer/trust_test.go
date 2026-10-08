@@ -33,7 +33,8 @@ func TestRunWarnsAndTrustApproves(t *testing.T) {
 	if code, out := call(t, nil, "run", "--", "true"); code != 0 || !strings.Contains(out, "held back") {
 		t.Fatalf("run must warn about held-back keys: %d %s", code, out)
 	}
-	if code, out := call(t, nil, "trust", "--show"); code != 0 || !strings.Contains(out, "network") || !strings.Contains(out, "not approved") {
+	// Pending approval exits 1 and shows the value being approved.
+	if code, out := call(t, nil, "trust", "--show"); code != 1 || !strings.Contains(out, `"mode":"on"`) || !strings.Contains(out, "not approved") {
 		t.Fatalf("%d %s", code, out)
 	}
 	if code, out := call(t, nil, "trust"); code != 0 || !strings.Contains(out, "trusted") {
@@ -44,6 +45,23 @@ func TestRunWarnsAndTrustApproves(t *testing.T) {
 	}
 	if code, out := call(t, nil, "run", "--", "true"); code != 0 || strings.Contains(out, "held back") {
 		t.Fatalf("an approved configuration is not held back: %d %s", code, out)
+	}
+}
+
+// trust --show said only "localEnv", not which host variables a devcontainer copies in. It names
+// them, and shows a held value as the file writes it, never with a host variable's value in it.
+func TestTrustShowNamesHostVariablesWithoutValues(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "")
+	t.Setenv("OTHER_SECRET", "s3cret")
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"auto_reclaim = true\n")
+	dc := `{"remoteEnv": {"GOT": "${localEnv:OTHER_SECRET}"}, "mounts": ["source=${localEnv:OTHER_SECRET},target=/x,type=bind"]}`
+	if err := os.WriteFile(filepath.Join(dir, ".devcontainer.json"), []byte(dc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out := call(t, nil, "trust", "--show")
+	if code != 1 || !strings.Contains(out, "host variables into the guest: OTHER_SECRET") || strings.Contains(out, "s3cret") {
+		t.Fatalf("%d %s", code, out)
 	}
 }
 

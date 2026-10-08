@@ -140,6 +140,41 @@ func TestURLsAndPackRetentionAreHeldBack(t *testing.T) {
 	}
 }
 
+// A repository could switch on the host-wide sweep its operator turned off, run it more often, or
+// change prep.target, which the digest already covered but nothing held back.
+func TestReclaimAndPrepTargetAreHeldBack(t *testing.T) {
+	op := Defaults()
+	op.AutoReclaim = false
+	for _, tc := range []struct {
+		set  func(*Config)
+		want []string
+	}{
+		{func(c *Config) { c.AutoReclaim = true }, []string{"auto_reclaim"}},
+		{func(c *Config) { c.ReclaimEvery = "1m" }, []string{"reclaim_every"}},
+		{func(c *Config) { c.ReclaimEvery = "24h" }, nil},
+		{func(c *Config) { c.Prep.Target = "linux/amd64/gnu" }, []string{"prep"}},
+	} {
+		c := op
+		tc.set(&c)
+		fb, held := c.SafeFallback(op)
+		if !slices.Equal(held, tc.want) {
+			t.Errorf("held %v, want %v", held, tc.want)
+		}
+		if len(held) > 0 && (fb.AutoReclaim || fb.ReclaimEvery != "6h" || fb.Prep.Target != "auto") {
+			t.Errorf("not brought back: %+v", fb)
+		}
+		if len(held) > 0 && c.HostDigest() == op.HostDigest() {
+			t.Errorf("%v must be part of the digest", held)
+		}
+	}
+	if got := op.Proposed("prep"); got != `{"commands":null,"target":"auto"}` {
+		t.Errorf("Proposed(prep) = %s", got)
+	}
+	if op.Proposed("not-a-key") != "" {
+		t.Error("an unknown key has no proposed value")
+	}
+}
+
 // A boxer.toml or devcontainer.json in the repository that links outside it was read on the host,
 // and the parse error quoted what it found. It is refused without being read.
 func TestRepositoryFileLinkedOutsideIsRefused(t *testing.T) {

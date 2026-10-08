@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -18,13 +19,15 @@ import (
 // publishes guest services on host interfaces; `telemetry.path` and `telemetry.endpoint` say where
 // boxer writes and sends; a devcontainer ${localEnv:NAME} copies a host variable into the guest;
 // `idle_timeout` and `packs_keep_last` decide when `boxer gc` deletes packs every repository on the
-// host shares; and `mode`, `enforcement`, `on_sandbox_unavailable`, `passthrough`,
+// host shares, and `auto_reclaim` and `reclaim_every` whether and how often an ordinary command runs
+// that sweep; and `mode`, `enforcement`, `on_sandbox_unavailable`, `passthrough`,
 // `intercept`, `secrets`, `env_passthrough`, `network`, `backend`, `isolation`, `integration`,
 // `[urls]` and the [harness] tables decide what a command may reach. A repository file that changes those keys is
 // trusted only once a person approves it with `boxer trust`; until then each key keeps the value
 // the operator set (boxer's default, the user's own boxer.toml, a BOXER_* variable), which the
-// guest cannot write. A file that only tightens the sandbox (intercepts more, opens less) is not
-// held back, because it cannot be used against the host; everything else (image, cpus, tasks,
+// guest cannot write. Each key is held under its own condition (SafeFallback): an enforcement key
+// only when it loosens the operator's, a list of host paths or names only when it adds to theirs,
+// and a few, such as prep and build, on any change at all; everything else (image, cpus, tasks,
 // ready) takes effect without a prompt.
 
 // LoadOperator is the configuration the person running boxer set outside any repository: boxer's
@@ -81,6 +84,7 @@ func (c Config) HostDigest() string {
 	addList("local_env", c.LocalEnv)
 	add("idle_timeout", c.IdleTimeout)
 	add("packs_keep_last", fmt.Sprint(c.PacksKeepLast))
+	add("auto_reclaim", fmt.Sprint(c.AutoReclaim), c.ReclaimEvery)
 	for _, name := range c.harnessNamesSorted() {
 		h := c.Harness[name]
 		add("harness."+name, h.Mode, h.Enforcement, h.Isolation)
@@ -165,7 +169,7 @@ func (c Config) SafeFallback(base Config) (Config, []string) {
 
 	// Exposing keys: anything the operator did not set is reverted. These run host commands, hand
 	// the sandbox host paths, publish its ports or say where boxer writes on the host.
-	hold("prep", !slices.Equal(c.Prep.Commands, base.Prep.Commands), func() { out.Prep = base.Prep })
+	hold("prep", !slices.Equal(c.Prep.Commands, base.Prep.Commands) || c.Prep.Target != base.Prep.Target, func() { out.Prep = base.Prep })
 	hold("mounts", !within(c.Mounts, base.Mounts), func() { out.Mounts = base.Mounts })
 	hold("build", c.Build != base.Build || c.BuildContext != base.BuildContext, func() {
 		out.Build, out.BuildContext = base.Build, base.BuildContext
@@ -189,6 +193,10 @@ func (c Config) SafeFallback(base Config) (Config, []string) {
 	// shared by every repository on the host: a shorter life or a smaller cache deletes theirs.
 	hold("idle_timeout", lifetime(c.IdleTimeout) < lifetime(base.IdleTimeout), func() { out.IdleTimeout = base.IdleTimeout })
 	hold("packs_keep_last", keepCount(c.PacksKeepLast) < keepCount(base.PacksKeepLast), func() { out.PacksKeepLast = base.PacksKeepLast })
+	// The same sweep runs from any command when auto_reclaim is on: an operator who turned it off
+	// does not get it back from a repository, nor more often than they set.
+	hold("auto_reclaim", c.AutoReclaim && !base.AutoReclaim, func() { out.AutoReclaim = base.AutoReclaim })
+	hold("reclaim_every", lifetime(c.ReclaimEvery) < lifetime(base.ReclaimEvery), func() { out.ReclaimEvery = base.ReclaimEvery })
 
 	// Enforcement keys: hold back only a loosening, keep a tightening.
 	// "off" runs everything on the host; "tool" and "rewrite" sandbox.
@@ -238,4 +246,34 @@ func (c Config) SafeFallback(base Config) (Config, []string) {
 	// Harness overrides can loosen (a per-harness mode = "off"); keep the operator's.
 	hold("harness", !maps.Equal(c.Harness, base.Harness), func() { out.Harness = base.Harness })
 	return out, changed
+}
+
+// Proposed is the value this configuration gives a key SafeFallback names, for `boxer trust` to
+// show before it is approved. Call it on a configuration read without the host's variables
+// (LoadWithoutHostEnv): a ${localEnv} value is the host's, not the file's, and is not shown.
+func (c Config) Proposed(key string) string {
+	type m = map[string]any
+	harness := m{}
+	for name, h := range c.Harness {
+		harness[name] = m{"mode": h.Mode, "enforcement": h.Enforcement, "isolation": h.Isolation}
+	}
+	v, ok := m{
+		"prep":   m{"commands": c.Prep.Commands, "target": c.Prep.Target},
+		"mounts": c.Mounts, "build": m{"build": c.Build, "build_context": c.BuildContext}, "smolfile": c.Smolfile,
+		"cache":   m{"enabled": c.Cache.Enabled, "managers": c.Cache.Managers},
+		"secrets": c.Secrets, "env_passthrough": c.EnvPassthrough, "network.ports": c.Network.Ports,
+		"telemetry.path": c.Telemetry.Path, "telemetry.endpoint": c.Telemetry.Endpoint,
+		"urls":         m{"enabled": c.URLs.Enabled, "provider": c.URLs.Provider, "name": c.URLs.Name, "names": c.URLs.Names},
+		"idle_timeout": c.IdleTimeout, "packs_keep_last": c.PacksKeepLast, "auto_reclaim": c.AutoReclaim,
+		"reclaim_every": c.ReclaimEvery, "mode": c.Mode, "enforcement": c.Enforcement,
+		"on_sandbox_unavailable": c.OnSandboxUnavailable, "backend": c.Backend, "isolation": c.Isolation,
+		"intercept": c.Intercept, "passthrough": c.Passthrough,
+		"network":     m{"mode": c.Network.Mode, "allow_hosts": c.Network.AllowHosts, "allow_presets": c.Network.AllowPresets},
+		"integration": c.Integration, "network.dns": c.Network.DNS, "harness": harness,
+	}[key]
+	if !ok {
+		return ""
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
 }
