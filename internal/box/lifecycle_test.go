@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BarakChamo/boxer/internal/config"
 	"github.com/BarakChamo/boxer/internal/scope"
 	"github.com/BarakChamo/boxer/internal/vm"
 	"github.com/BarakChamo/boxer/internal/vmtest"
@@ -294,6 +295,50 @@ func TestBusyHostPorts(t *testing.T) {
 		if got := strings.Join(busyHostPorts(c.spec, c.own), ","); got != c.want {
 			t.Errorf("%v (own %v): busy %q, want %q", c.spec, c.own, got, c.want)
 		}
+	}
+}
+
+// Forwards and mounts written differently but meaning the same, and a host name in another case,
+// are not drift; the resolver is not drift where the backend does not use it. Each of these
+// warned on a real sandbox.
+func TestDriftIgnoresEquivalentForwardsAndPaths(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	cfg := config.Defaults()
+	cfg.Network.Mode = "allowlist"
+	cfg.Network.AllowHosts = []string{"api.example.com"}
+	cfg.Network.Ports = []string{"18081:8081"}
+	cfg.Mounts = []string{"~/cache:/cache"}
+	smolvm := vm.Client{}
+	m := createdWith(&Env{Cfg: cfg, VM: smolvm})
+	now := &Env{Cfg: cfg, VM: smolvm}
+	for _, ports := range []string{"127.0.0.1:18081:8081", "18081:8081/tcp"} {
+		for _, mount := range []string{"~/cache/:/cache", filepath.Join(home, "cache") + ":/cache", "~/x/../cache:/cache"} {
+			now.Cfg.Network.Ports, now.Cfg.Mounts = []string{ports}, []string{mount}
+			now.Cfg.Network.AllowHosts = []string{"API.Example.com"}
+			if d := now.Drift(m); len(d) != 0 {
+				t.Fatalf("ports %q, mount %q: drift %v for the same settings", ports, mount, d)
+			}
+		}
+	}
+	now.Cfg.Network.Ports, now.Cfg.Mounts = []string{"0.0.0.0:18081:8081"}, []string{"~/other:/cache"}
+	if d := now.Drift(m); strings.Join(d, ",") != "mounts,ports" {
+		t.Fatalf("drift %v, want mounts and ports", d)
+	}
+	docker := vm.NewDocker("docker")
+	m = createdWith(&Env{Cfg: cfg, VM: docker})
+	now = &Env{Cfg: cfg, VM: docker}
+	now.Cfg.Network.DNS = "1.1.1.1"
+	if d := now.Drift(m); len(d) != 0 {
+		t.Fatalf("docker: drift %v for a resolver it never uses", d)
+	}
+	now = &Env{Cfg: cfg, VM: smolvm}
+	m = createdWith(now)
+	now.Cfg.Network.DNS = "1.1.1.1"
+	if d := now.Drift(m); strings.Join(d, ",") != "network" {
+		t.Fatalf("smolvm: drift %v, want network for a changed resolver", d)
 	}
 }
 

@@ -27,7 +27,10 @@ Some keys are fixed when the sandbox is created: `image`, `build`, `smolfile`, `
 `network.allow_hosts`, `network.dns`, `network.ports`, `mounts`, `volumes`, `mount_at`, `cpus`
 and `memory`. Changing one does not change a sandbox that already exists. `up`, `run` and
 `status` print a `boxer: warning:` naming each one that changed, and `boxer up --recreate` applies
-them.
+them. Another spelling of the same value is not a change: a port forward with or without `/tcp` or
+the `127.0.0.1:` it binds anyway, a mount path with a trailing `/`, a `..` or `~` for your home
+directory, and a host name in another case. `network.dns` counts only on smolvm, the one backend
+that uses it.
 
 ## Files and precedence
 

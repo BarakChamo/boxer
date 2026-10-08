@@ -785,15 +785,34 @@ func (e *Env) createdSettings() map[string]string {
 	if mib, err := config.MemoryMiB(e.Cfg.Memory); err == nil {
 		memory = mib
 	}
-	network := []any{n.Mode, n.DNS}
+	// The resolver is smolvm's alone, and only for a guest with a network; the container backends
+	// never pass it on, so a change to it changes nothing there. The empty value keeps the hash a
+	// sandbox was labelled with before.
+	dns := n.DNS
+	if e.VM.Name() != "smolvm" || n.Mode == "off" {
+		dns = ""
+	}
+	network := []any{n.Mode, dns}
 	if n.Mode == "allowlist" && vm.CapsOf(e.VM).Allowlist {
-		network = append(network, sortedCopy(n.AllowHosts), sortedCopy(n.AllowPresets))
+		hosts := make([]string, len(n.AllowHosts))
+		for i, h := range n.AllowHosts {
+			hosts[i] = strings.ToLower(h) // a host name is the same host in any case
+		}
+		network = append(network, sortedCopy(hosts), sortedCopy(n.AllowPresets))
+	}
+	ports := make([]string, len(n.Ports))
+	for i, p := range n.Ports {
+		ports[i] = samePort(p)
+	}
+	mounts := make([]string, len(e.Cfg.Mounts))
+	for i, m := range e.Cfg.Mounts {
+		mounts[i] = sameMount(m)
 	}
 	vals := map[string]any{
 		"image":    []string{imageRef(e.Cfg.Image), e.Cfg.Build, e.Cfg.Smolfile},
 		"network":  network,
-		"ports":    sortedCopy(n.Ports),
-		"mounts":   sortedCopy(e.Cfg.Mounts),
+		"ports":    sortedCopy(ports),
+		"mounts":   sortedCopy(mounts),
 		"volumes":  sortedCopy(e.Cfg.Volumes),
 		"mount_at": e.Cfg.MountAt,
 		"cpus":     e.Cfg.CPUs,
@@ -805,6 +824,38 @@ func (e *Env) createdSettings() map[string]string {
 		out[k] = hex.EncodeToString(sum[:4])
 	}
 	return out
+}
+
+// samePort spells a port forward one way for the drift check: a `/tcp` suffix is the default, and
+// a host:guest with no address is bound to 127.0.0.1 anyway, so "18081:8081", "18081:8081/tcp" and
+// "127.0.0.1:18081:8081" are one forward. The short form is the one kept, so a sandbox labelled
+// before this spelled the usual forward the same way.
+func samePort(p string) string {
+	p = strings.TrimSuffix(p, "/tcp")
+	if rest, ok := strings.CutPrefix(p, "127.0.0.1:"); ok && strings.Count(rest, ":") == 1 {
+		return rest
+	}
+	return p
+}
+
+// sameMount spells a mount's host path one way for the drift check: cleaned, so a trailing slash
+// or a `..` is not a change, and under the home directory as `~/`, so the `~` form and the full
+// path are one mount. A path that is neither absolute nor `~/` is left as written.
+func sameMount(m string) string {
+	host, rest, found := strings.Cut(m, ":")
+	if !strings.HasPrefix(host, "/") && !strings.HasPrefix(host, "~/") {
+		return m
+	}
+	host = filepath.Clean(host)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if r, ok := strings.CutPrefix(host, filepath.Clean(home)+"/"); ok {
+			host = "~/" + r
+		}
+	}
+	if found {
+		return host + ":" + rest
+	}
+	return host
 }
 
 // imageRef spells a Docker Hub reference one way: no docker.io/ or library/ prefix, and an
