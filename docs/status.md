@@ -1,6 +1,6 @@
 # Status: 1.5.0 (2026-10-08)
 
-Two rounds of pre-launch testing of 1.4.2 found and fixed what [CHANGELOG.md](../CHANGELOG.md)
+Three rounds of pre-launch testing of 1.4.2 found and fixed what [CHANGELOG.md](../CHANGELOG.md)
 lists under 1.5.0. Each finding was reproduced on this machine and is covered by a test that fails
 without its fix. The last runs, on the release build, on an otherwise idle Mac
 (Apple Silicon):
@@ -14,8 +14,10 @@ without its fix. The last runs, on the release build, on an otherwise idle Mac
 | smoke, docker, podman, Apple `container` | **95 passed, 0 failed, 11 skipped** by capability, each |
 | T1 | **68 pass, 0 fail, 1 skip** (multica: no server configured), on three runs with identical verdicts |
 
-Not run in these rounds: T2, adherence and flow (live models), Linux, and install on a clean
-machine. The record below is from 1.1 and is kept as written.
+Not run in these rounds: Linux, install on a clean machine, and the live-model tiers. T2,
+adherence and flow were attempted on 2026-10-08 and every live cell failed with HTTP 402 from the
+model gateway (no credit), which says nothing about boxer; the last live results are from September
+and are kept below. The record below is from 1.1 and is kept as written.
 
 ## Earlier: 1.1 (2026-09-25)
 

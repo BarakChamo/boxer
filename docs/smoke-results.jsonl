@@ -10,3 +10,7 @@
 {"backend":"docker","host":"darwin","passed":79,"failed":0,"skipped":9,"version":"v1.0.0-52-g936824e-dirty","date":"2026-09-27"}
 {"backend":"container","host":"darwin","passed":79,"failed":0,"skipped":9,"version":"v1.0.0-52-g936824e-dirty","date":"2026-09-27"}
 {"backend":"podman","host":"darwin","passed":79,"failed":0,"skipped":9,"version":"v1.0.0-52-g936824e-dirty","date":"2026-09-27"}
+{"backend":"smolvm","host":"darwin","passed":106,"failed":0,"skipped":0,"version":"v1.4.2-126-ge508e9c","date":"2026-10-08"}
+{"backend":"docker","host":"darwin","passed":95,"failed":0,"skipped":11,"version":"v1.4.2-126-ge508e9c","date":"2026-10-08"}
+{"backend":"podman","host":"darwin","passed":95,"failed":0,"skipped":11,"version":"v1.4.2-126-ge508e9c","date":"2026-10-08"}
+{"backend":"container","host":"darwin","passed":95,"failed":0,"skipped":11,"version":"v1.4.2-126-ge508e9c","date":"2026-10-08"}
