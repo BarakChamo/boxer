@@ -673,9 +673,9 @@ recorded, else `dev`.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success. For `status`, running. For `capsule replay`, the failure reproduced |
-| `1` | Refused or failed |
+| `1` | Refused or failed. For `trust --show`, approval is pending |
 | `2` | Usage error, such as an unknown command, a bad flag, a flag the command does not take (`restart --scope`) or a missing argument |
-| `3` | For `status`, the sandbox exists and is stopped |
+| `3` | For `status`, `url` and `open`, the sandbox exists and is stopped |
 | `4` | For `status`, `url` and `open`, this scope has no sandbox |
 | *n* | For `run`, the command's own exit code |
 | `130`, `143` | For `run`, boxer was interrupted (`SIGINT`, `SIGTERM`). It sends the same signal to the command and everything it started in the sandbox, and kills what is left three seconds later. The same for `run` and `up` interrupted during `setup` or `image_setup`, with cause `INTERRUPTED`; the step runs again on the next command |

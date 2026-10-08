@@ -817,8 +817,9 @@ See [test results](/docs/use/results).
 `[]string`, default `[]`.
 
 Worktree-relative JUnit XML paths or globs to summarise after every `boxer run`. A task's `junit`
-and the `--junit` flag take precedence. Only files inside the worktree are read: a match outside it,
-through an absolute path, `..` or a symlink, is skipped with a warning.
+and the `--junit` flag take precedence. Only regular files inside the worktree are read: an absolute
+pattern or one with a `..` is refused before it is matched, and a match that leads outside through
+a symlink is skipped. Either way the warning names the pattern, not what it matched.
 
 ```toml
 [results]

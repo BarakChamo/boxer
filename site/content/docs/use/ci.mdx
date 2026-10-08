@@ -67,6 +67,13 @@ A runner is thrown away, but a self-hosted one is not. `boxer rm --all --volumes
 sandbox boxer made on the backend, and their volumes. Without `-y`, a filtered `rm` outside a
 terminal is refused rather than run.
 
+<Callout type="warn">
+`rm --all` is not scoped to the job. On a runner that is shared, between jobs running at once or
+with a person's own sandboxes, it removes theirs too, with their volumes. There, clean up only this
+job's worktree with `boxer down --volumes`, run in the checkout, and leave the rest to
+[`gc`](/docs/reference/cli#boxer-gc).
+</Callout>
+
 ## What is not protected
 
 The agent itself runs on the runner, with the job's environment, its secrets and the runner's

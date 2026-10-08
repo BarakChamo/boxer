@@ -50,8 +50,9 @@ func Open(cwd string, o Options) (*Box, error)
 
 Resolves the sandbox for `cwd`, or for the process working directory when `cwd` is empty. It reads
 configuration and does not create anything. The error is a `*Error` when boxer refused, with cause
-`NO_REPOSITORY`, `WORKTREE_REQUIRED` or `SCOPE_UNRESOLVED`, and a plain error when `boxer.toml` is
-invalid.
+`NO_REPOSITORY`, `WORKTREE_REQUIRED`, `SCOPE_UNRESOLVED`, `CONFIG_INVALID` when `boxer.toml` or
+`devcontainer.json` does not load, or `UNTRUSTED_CONFIG` when a held-back `backend` leaves none
+installed. Other errors, such as git failing, are plain errors.
 
 ## Options
 
