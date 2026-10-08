@@ -785,6 +785,12 @@ var harnessCLIs = map[string]string{
 	"dsh": "dsh", "opencode": "opencode", "pi": "pi", "copilot": "copilot",
 }
 
+// staleFiles is the installed path, or its prefix, that each harness's install refreshes.
+var staleFiles = map[string]string{
+	"claude-code": ".claude/", "codex": ".agents/", "grok": ".agents/", "kimi": ".agents/", "dsh": ".agents/",
+	"gemini-cli": "GEMINI.md", "opencode": "AGENTS.md", "pi": "AGENTS.md",
+}
+
 // userHarnesses are the harnesses `boxer install <h> --user` supports.
 var userHarnesses = map[string]bool{"claude-code": true, "codex": true, "copilot": true}
 
@@ -826,7 +832,7 @@ func integrationsCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 		if userHarnesses[h] {
 			r.User = install.UserStatus(h)
 		}
-		r.Skill = skillState(root)
+		r.Skill = install.SkillState(h, root)
 		if r.CLI != "" && r.Project != "installed" && r.User != "installed" {
 			r.Fix = "boxer integrations add " + h
 		}
@@ -835,8 +841,15 @@ func integrationsCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 	if root != "" {
 		stale := install.Drift(root, version())
 		for i := range rows {
-			if rows[i].Project == "installed" || rows[i].Project == "partial" {
-				rows[i].Stale = stale
+			if rows[i].Project != "installed" && rows[i].Project != "partial" {
+				continue
+			}
+			// Only the files this harness's install refreshes: one list on every row sent the reader
+			// to `boxer install claude-code` for an AGENTS.md only opencode and pi write.
+			for _, f := range stale {
+				if p := staleFiles[rows[i].Name]; p != "" && strings.HasPrefix(f, p) {
+					rows[i].Stale = append(rows[i].Stale, f)
+				}
 			}
 		}
 		rows = append(rows, orchestratorStates(root)...)
@@ -858,7 +871,7 @@ func integrationsCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 		if len(r.Stale) > 0 {
 			project = out.Yellow("stale")
 		}
-		table = append(table, []string{r.Name, r.Kind, cliCell, project, out.State(map[string]string{"installed": "yes", "partial": "partial", "no": "-", "n/a": "-"}[r.User]), out.State(map[string]string{"yes": "yes", "no": "-"}[r.Skill])})
+		table = append(table, []string{r.Name, r.Kind, cliCell, project, out.State(map[string]string{"installed": "yes", "partial": "partial", "no": "-", "n/a": "-"}[r.User]), out.State(map[string]string{"yes": "yes", "no": "-", "n/a": "-"}[r.Skill])})
 	}
 	out.Table([]string{"INTEGRATION", "KIND", "ON PATH", "THIS REPO", "USER", "SKILL"}, table)
 	if root == "" && out.Mode != cli.JSON {
@@ -880,26 +893,6 @@ func integrationsCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 		out.Hint("boxer integrations add <name>", "on PATH and not wired to boxer: "+strings.Join(unwired, ", "))
 	}
 	return 0
-}
-
-// skillState reports whether the boxer skill is where an agent would find it: in this repository,
-// or installed for the user by `npx skills` or a harness's own skills directory.
-func skillState(root string) string {
-	home, _ := os.UserHomeDir()
-	for _, p := range []string{
-		filepath.Join(root, ".agents", "skills", "boxer", "SKILL.md"),
-		filepath.Join(root, ".claude", "skills", "boxer", "SKILL.md"),
-		filepath.Join(home, ".agents", "skills", "boxer", "SKILL.md"),
-		filepath.Join(home, ".claude", "skills", "boxer", "SKILL.md"),
-	} {
-		if root == "" && !strings.HasPrefix(p, home) {
-			continue
-		}
-		if _, err := os.Stat(p); err == nil {
-			return "yes"
-		}
-	}
-	return "no"
 }
 
 // orchestratorStates reports the integrations that are a file in the repository rather than a

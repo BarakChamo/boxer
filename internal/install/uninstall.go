@@ -171,6 +171,31 @@ func projectEntries(h, root string) (own, shared []bool) {
 	return nil, nil
 }
 
+// SkillState reports whether the boxer skill is where harness reads skills from, in root or for the
+// user: "yes", "no", or "n/a" for a harness boxer gives its section in AGENTS.md or GEMINI.md
+// instead. It was one answer for every row, so Codex read "yes" for a skill only Claude Code reads,
+// and Copilot "no" with ~/.copilot/skills/boxer installed.
+func SkillState(harness, root string) string {
+	home, _ := os.UserHomeDir()
+	var dirs []string
+	switch harness {
+	case "claude-code":
+		dirs = []string{filepath.Join(root, ".claude"), claudeHome()}
+	case "codex", "grok", "kimi", "dsh":
+		dirs = []string{filepath.Join(root, ".agents"), filepath.Join(home, ".agents")}
+	case "copilot":
+		dirs = []string{copilotHome()}
+	default:
+		return "n/a"
+	}
+	for _, d := range dirs {
+		if filepath.IsAbs(d) && exists(filepath.Join(d, "skills", "boxer", "SKILL.md")) {
+			return "yes"
+		}
+	}
+	return "no"
+}
+
 func exists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil

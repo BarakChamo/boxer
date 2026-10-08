@@ -250,6 +250,17 @@ func TestIntegrationsWritesNothing(t *testing.T) {
 	if r["grok"]["project"] != "installed" {
 		t.Errorf("grok: %v", r["grok"])
 	}
+	// The skill column is the skill each harness reads: grok's .agents/skills is codex's too, and
+	// not Claude Code's; Copilot's lives under COPILOT_HOME. It was one answer for every row.
+	if r["codex"]["skill"] != "yes" || r["claude-code"]["skill"] != "no" || r["copilot"]["skill"] != "no" || r["pi"]["skill"] != "n/a" {
+		t.Errorf("skill after install grok: codex %v, claude-code %v, copilot %v, pi %v", r["codex"]["skill"], r["claude-code"]["skill"], r["copilot"]["skill"], r["pi"]["skill"])
+	}
+	if code, out := call(t, nil, "install", "copilot", "--user"); code != 0 {
+		t.Fatal(out)
+	}
+	if r = rows(); r["copilot"]["skill"] != "yes" {
+		t.Errorf("copilot after install --user: %v", r["copilot"]["skill"])
+	}
 }
 
 // filesUnder is every file under the given directories with its bytes.
