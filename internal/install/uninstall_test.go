@@ -292,7 +292,7 @@ func TestUninstallLeavesWhatItCannotRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(r.Notes, "\n"), "differs from this release") {
+	if !strings.Contains(strings.Join(r.Notes, "\n"), "remove it by hand") {
 		t.Fatalf("an edited section must be named: %v", r.Notes)
 	}
 	if b, _ := os.ReadFile(agents); string(b) != edited {

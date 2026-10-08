@@ -51,37 +51,38 @@ func Conductor(root, shimDir string) (Result, error) {
 		"",
 	}, "\n")
 	cur, _ := os.ReadFile(path)
-	user := stripBlock(stripBlock(string(cur), conductorTablesStart, conductorTablesEnd), conductorStart, conductorEnd)
-	user = strings.Trim(user, "\n")
+	// The user's bytes are kept exactly as they are, so uninstall can give them back: boxer's
+	// top-level keys go first in the file, above anything of the user's, and its tables after a
+	// blank line at the end, the way replaceBlock appends.
+	user := string(cur)
+	for _, b := range [][2]string{{conductorTablesStart, conductorTablesEnd}, {conductorStart, conductorEnd}} {
+		var err error
+		if user, _, err = cutBlock(user, b[0], b[1]); err != nil {
+			return Result{}, fmt.Errorf("%s %v; not touching it\nfix: remove boxer's block from %s by hand, then run `boxer install conductor` again", path, err, path)
+		}
+	}
 	for _, t := range []string{"environment_variables", "scripts"} {
 		if regexp.MustCompile(`(?m)^\s*\[` + t + `\]`).MatchString(user) {
 			return Result{}, fmt.Errorf("%s already has a [%s] table; add boxer's lines to it yourself:\n%s", path, t, tables)
 		}
 	}
-	// The user's own top-level keys stay above their first table, after boxer's.
-	head, rest := user, ""
-	if loc := regexp.MustCompile(`(?m)^\s*\[`).FindStringIndex(user); loc != nil {
-		head, rest = user[:loc[0]], user[loc[0]:]
+	out := top + user
+	if len(user) > 0 {
+		if !strings.HasSuffix(user, "\n") {
+			out += "\n"
+		}
+		out += "\n"
 	}
-	out := top
-	if h := strings.Trim(head, "\n"); h != "" {
-		out += h + "\n"
-	}
-	if r := strings.Trim(rest, "\n"); r != "" {
-		out += "\n" + r + "\n"
-	}
-	out += "\n" + tables
+	out += tables
 	var probe map[string]any
 	if _, err := toml.Decode(out, &probe); err != nil {
 		return Result{}, fmt.Errorf("%s: adding boxer's settings would not be valid TOML (%v); add them yourself:\n%s%s", path, err, top, tables)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return Result{}, err
+	r := &Result{again: "boxer install conductor"}
+	r.plan(path, []byte(out), 0o644)
+	if err := r.commit(); err != nil {
+		return *r, err
 	}
-	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
-		return Result{}, err
-	}
-	r := &Result{Written: []string{path}}
 	r.Notes = append(r.Notes,
 		"Conductor spawns the executable each *_executable_path names: those are boxer's harness shims, so the harness runs in the sandbox (`boxer shell <harness>`).",
 		"Conductor's public API drives cloud workspaces only; a local workspace is still verified by hand (docs/orchestrators.md).")

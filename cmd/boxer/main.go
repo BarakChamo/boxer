@@ -1432,7 +1432,10 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 			names = []string{"claude-code", "codex", "copilot"}
 		}
 	}
-	code := 0
+	// Every harness or none: a refusal for one puts back the files the ones before it wrote, so
+	// `install all` with one malformed settings file does not leave seven harnesses installed and
+	// an error that reads as if nothing was.
+	var done []install.Result
 	for _, h := range names {
 		var r install.Result
 		if *user {
@@ -1441,10 +1444,19 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 			r, err = install.Install(h, cfg.ForHarness(h), Version, wt)
 		}
 		if err != nil {
-			fmt.Fprintln(stderr, "boxer install:", err)
-			code = 1
-			continue
+			for i := len(done) - 1; i >= 0; i-- {
+				done[i].Rollback()
+			}
+			fmt.Fprintf(stderr, "boxer install %s: %v\n", h, err)
+			if len(names) > 1 {
+				fmt.Fprintf(stderr, "boxer: nothing was installed for %s either; every file is as it was\n", strings.Join(names, ", "))
+			}
+			return 1
 		}
+		done = append(done, r)
+	}
+	for i, h := range names {
+		r := done[i]
 		fmt.Fprintf(stdout, "%s:\n", h)
 		for _, w := range r.Written {
 			shown := w
@@ -1457,7 +1469,7 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "  note: %s\n", strings.ReplaceAll(n, "\n", "\n        "))
 		}
 	}
-	return code
+	return 0
 }
 
 // uninstallCmd removes what `boxer install` wrote, and only that: the targets and flags mirror
@@ -1525,7 +1537,8 @@ func uninstallCmd(args []string, stdout, stderr io.Writer) int {
 			names = []string{"claude-code", "codex", "copilot"}
 		}
 	}
-	code := 0
+	// Every harness or none, as install does.
+	var done []install.Result
 	for _, h := range names {
 		var r install.Result
 		var err error
@@ -1534,9 +1547,22 @@ func uninstallCmd(args []string, stdout, stderr io.Writer) int {
 		} else {
 			r, err = install.Uninstall(h, wt)
 		}
-		code |= report(h, r, err)
+		if err != nil {
+			for i := len(done) - 1; i >= 0; i-- {
+				done[i].Rollback()
+			}
+			report(h, r, err)
+			if len(names) > 1 {
+				fmt.Fprintf(stderr, "boxer: nothing was removed for %s either; every file is as it was\n", strings.Join(names, ", "))
+			}
+			return 1
+		}
+		done = append(done, r)
 	}
-	return code
+	for i, h := range names {
+		report(h, done[i], nil)
+	}
+	return 0
 }
 
 // cwdRoot returns (worktreeRoot, repoRoot) for config loading outside a resolved Env.

@@ -58,11 +58,17 @@ func mainRepo(root string) string {
 // The writers of an install only plan: commit writes once every file has been read and accepted.
 // A refusal part-way through (a malformed .mcp.json after .claude/settings.json was merged) used
 // to leave the files before it written, half an install the user then had to find and undo.
+//
+// Every change also records the file as it was, so a write that fails part-way (a read-only
+// directory, a full disk) puts back the ones before it, and `boxer install a b` can put back a's
+// files when b is refused. Uninstall changes files as it goes and rolls back the same way.
 type Result struct {
 	Written []string
 	Notes   []string
 	err     error
 	pending []write
+	undo    []saved
+	again   string // the command that retries this one, for a fix line
 }
 
 type write struct {
@@ -71,28 +77,113 @@ type write struct {
 	mode os.FileMode
 }
 
+// saved is a file as it was before this Result first changed it, and the directories that change
+// created.
+type saved struct {
+	path    string
+	data    []byte
+	mode    os.FileMode
+	existed bool
+	dirs    []string
+}
+
 func (r *Result) plan(path string, data []byte, mode os.FileMode) {
 	r.pending = append(r.pending, write{path, data, mode})
 }
 
-// commit writes what was planned, unless a step has failed. A write that fails here (a full
-// disk) can still leave the ones before it; every file was read and accepted first, which is the
-// failure that matters.
+// commit writes what was planned, unless a step has failed.
 func (r *Result) commit() error {
 	for _, w := range r.pending {
 		if r.err != nil {
 			break
 		}
-		if err := os.MkdirAll(filepath.Dir(w.path), 0o755); err != nil {
-			r.keep(err)
-		} else if err := os.WriteFile(w.path, w.data, w.mode); err != nil {
-			r.keep(err)
-		} else {
+		if r.writeFile(w.path, w.data, w.mode) {
 			r.Written = append(r.Written, w.path)
 		}
 	}
 	r.pending = nil
+	return r.finish()
+}
+
+// finish puts back what this Result changed when a step failed, and returns that failure.
+func (r *Result) finish() error {
+	if r.err != nil {
+		r.Rollback()
+		r.Written = nil
+	}
 	return r.err
+}
+
+// save records path as it is now, the first time this Result is about to change it.
+func (r *Result) save(path string) {
+	for _, s := range r.undo {
+		if s.path == path {
+			return
+		}
+	}
+	s := saved{path: path}
+	if fi, err := os.Lstat(path); err == nil {
+		s.existed, s.mode = true, fi.Mode().Perm()
+		s.data, _ = os.ReadFile(path)
+	}
+	for d := filepath.Dir(path); d != filepath.Dir(d); d = filepath.Dir(d) {
+		if _, err := os.Lstat(d); err == nil {
+			break
+		}
+		s.dirs = append(s.dirs, d)
+	}
+	r.undo = append(r.undo, s)
+}
+
+// writeFile writes path, having recorded what it was.
+func (r *Result) writeFile(path string, data []byte, mode os.FileMode) bool {
+	r.save(path)
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err == nil {
+		err = os.WriteFile(path, data, mode)
+	}
+	return r.changed(path, err)
+}
+
+// removeOne deletes path, having recorded what it was.
+func (r *Result) removeOne(path string) bool {
+	r.save(path)
+	return r.changed(path, os.Remove(path))
+}
+
+// changed keeps a failed change as the error, with the fix: a bare "permission denied" left the
+// reader with half an install and no next command.
+func (r *Result) changed(path string, err error) bool {
+	if err != nil {
+		r.keep(fmt.Errorf("cannot change %s (%v); every file was put back as it was\nfix: make %s and its directory writable, then run `%s` again", path, err, path, r.retry()))
+	}
+	return err == nil
+}
+
+func (r *Result) retry() string {
+	if r.again == "" {
+		return "the command"
+	}
+	return r.again
+}
+
+// Rollback puts back every file this Result changed, newest first, and removes the directories
+// its changes created.
+func (r *Result) Rollback() {
+	for i := len(r.undo) - 1; i >= 0; i-- {
+		s := r.undo[i]
+		if s.existed {
+			_ = os.MkdirAll(filepath.Dir(s.path), 0o755)
+			_ = os.WriteFile(s.path, s.data, s.mode)
+			_ = os.Chmod(s.path, s.mode) // WriteFile keeps the mode of a file that is there
+		} else {
+			_ = os.Remove(s.path)
+		}
+		for _, d := range s.dirs {
+			_ = os.Remove(d) // only an empty one goes
+		}
+	}
+	r.undo = nil
 }
 
 // keep records the first failure.
@@ -112,7 +203,7 @@ func Install(harness string, cfg config.Config, version, root string) (Result, e
 	if _, err := bundle.Render(harness, version, tmp); err != nil {
 		return Result{}, err
 	}
-	r := &Result{}
+	r := &Result{again: "boxer install " + harness}
 	toolMode := cfg.Mode == "tool"
 	ns, _, hooks, skill, agents, server := parts(tmp, harness)
 	switch harness {
@@ -169,10 +260,11 @@ func Install(harness string, cfg config.Config, version, root string) (Result, e
 	case "opencode":
 		r.copy(filepath.Join(ns, "plugins", "boxer.ts"), filepath.Join(root, ".opencode", "plugins", "boxer.ts"))
 		oc := readJSON(filepath.Join(ns, "opencode.json"))
+		_, statErr := os.Stat(opencodeConfig(root))
 		if err := r.mergeJSON(opencodeConfig(root), func(m map[string]any) {
-			// The schema line only in a file boxer starts: added to the user's own file, it was the
-			// one line uninstall could not take back out.
-			if len(m) == 0 {
+			// The schema line only in a file boxer starts: added to the user's own file, even an
+			// empty `{}`, it was the one line uninstall could not take back out.
+			if os.IsNotExist(statErr) {
 				m["$schema"] = oc["$schema"]
 			}
 			if mcp, ok := oc["mcp"].(map[string]any); ok {
@@ -241,7 +333,7 @@ func User(harness string, cfg config.Config, version string) (Result, error) {
 	if _, err := bundle.Render(harness, version, tmp); err != nil {
 		return Result{}, err
 	}
-	r := &Result{}
+	r := &Result{again: "boxer install " + harness + " --user"}
 	_, _, hooks, skill, _, server := parts(tmp, harness)
 	switch harness {
 	case "claude-code":
@@ -416,7 +508,7 @@ func (r *Result) replaceBlock(path, blockStart, blockEnd, block string) error {
 	} else if strings.Contains(s, blockEnd) {
 		// The start marker was deleted by hand: appending would leave the old block's body in
 		// place and add a second one after it.
-		return fmt.Errorf("%s has boxer's end marker but not its start marker (%q); not touching it\nfix: remove what is left of boxer's block from %s by hand, then run the install again", path, strings.TrimSpace(blockStart), path)
+		return fmt.Errorf("%s has boxer's end marker but not its start marker (%q); not touching it\nfix: remove what is left of boxer's block from %s by hand, then run `%s` again", path, strings.TrimSpace(blockStart), path, r.retry())
 	} else {
 		if len(s) > 0 && !strings.HasSuffix(s, "\n") {
 			s += "\n"
@@ -444,7 +536,7 @@ func readJSON(path string) map[string]any {
 // did not change it (jsonedit.go).
 func (r *Result) mergeJSON(path string, edit func(map[string]any)) error {
 	path = realPath(path)
-	f, m, err := readJSONFile(path)
+	f, m, err := readJSONFile(path, r.retry())
 	if err != nil {
 		return err
 	}
@@ -552,9 +644,16 @@ func (r *Result) appendSection(dst, src string) {
 		return
 	}
 	cur, _ := os.ReadFile(dst)
-	if strings.Contains(string(cur), sectionMarker) {
-		// Installed content is never edited in place: `doctor` reports drift and a re-install by
-		// hand is the fix, because this file belongs to the repository, not to boxer.
+	if s := string(cur); strings.Contains(s, sectionMarker) {
+		// boxer's section, from this release or another, is replaced where it is: an install that
+		// skipped it left a stale section that `integrations` told the user to fix with this very
+		// command. The rest of the file is the repository's and is not touched.
+		i, end := findSection(s)
+		if i < 0 {
+			r.Notes = append(r.Notes, fmt.Sprintf("%s has a boxer section whose heading, release line or last line (%q) was edited, so it was left as it is; remove it by hand and run `%s` again.", dst, strings.TrimSpace(sectionLast), r.retry()))
+		} else if s[i:end] != string(body) {
+			r.plan(dst, []byte(s[:i]+string(body)+s[end:]), 0o644)
+		}
 		return
 	}
 	// Always the same separator, so removeSection takes back exactly what was added: skipping it

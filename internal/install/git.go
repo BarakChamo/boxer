@@ -52,11 +52,16 @@ func Git(repoRoot string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	r := &Result{}
+	r := &Result{again: "boxer install git"}
 	block := gitBlockStart + "\n" + gitHookBody + "\n" + gitBlockEnd + "\n"
 	if b, err := os.ReadFile(path); os.IsNotExist(err) {
 		block = "#!/bin/sh\n" + block
 	} else if err == nil {
+		// A hook without its executable bit is one git skips, often on purpose. Making it
+		// executable for boxer's block would switch the user's own lines back on with it.
+		if st, err := os.Stat(path); err == nil && st.Mode()&0o111 == 0 {
+			return *r, fmt.Errorf("%s exists but is not executable, so git skips it (disabled); boxer will not enable it\nfix: make it executable (chmod +x %s) or remove it, then run `boxer install git` again", path, path)
+		}
 		// boxer's block is shell. Appended to a Python or Node hook it is a syntax error on every
 		// checkout, so a hook in another language is left alone and the line handed over instead.
 		if interp := shebang(string(b)); interp != "" && !shellInterp[interp] {
@@ -72,10 +77,11 @@ func Git(repoRoot string) (Result, error) {
 	if err := r.commit(); err != nil {
 		return *r, err
 	}
-	// Executable, without widening the mode of a hook that already ran: 0744 stays 0744.
+	// Executable, without widening the mode of a hook that already ran: 0744 stays 0744. Only a
+	// hook boxer created can lack the bit here.
 	if st, err := os.Stat(path); err == nil && st.Mode()&0o100 == 0 {
-		if err := os.Chmod(path, st.Mode()|0o111); err != nil {
-			return *r, err
+		if !r.changed(path, os.Chmod(path, st.Mode()|0o111)) {
+			return *r, r.finish()
 		}
 	}
 	r.Notes = append(r.Notes, "post-checkout runs `boxer up --detach` in every worktree `git worktree add` creates; boxer must be on PATH where git runs.")

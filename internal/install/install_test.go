@@ -615,3 +615,209 @@ func TestOpenCodeUsesAnExistingJSONC(t *testing.T) {
 		t.Fatalf("not restored: %q", b)
 	}
 }
+
+// A write that fails part-way puts back what the install had already written, and says what to
+// do: a read-only .claude/agents left eight files and a bare "permission denied".
+func TestAFailedWritePutsBackEveryFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through a read-only directory")
+	}
+	root := t.TempDir()
+	agents := filepath.Join(root, ".claude", "agents")
+	os.MkdirAll(agents, 0o755)
+	os.WriteFile(filepath.Join(root, ".claude", "settings.json"), []byte("{\"model\": \"x\"}\n"), 0o600)
+	os.Chmod(agents, 0o555)
+	t.Cleanup(func() { os.Chmod(agents, 0o755) })
+	before, beforeDirs := tree(t, root), dirs(t, root)
+	_, err := Install("claude-code", config.Defaults(), "t", root)
+	if err == nil || !strings.Contains(err.Error(), "\nfix: ") || !strings.Contains(err.Error(), "boxer install claude-code") {
+		t.Fatalf("want a write failure with a fix line, got %v", err)
+	}
+	if got := tree(t, root); !reflect.DeepEqual(got, before) {
+		t.Fatalf("a failed install left files: %v", keys(got))
+	}
+	if got := dirs(t, root); !reflect.DeepEqual(got, beforeDirs) {
+		t.Fatalf("a failed install left directories: %v", got)
+	}
+	if st, _ := os.Stat(filepath.Join(root, ".claude", "settings.json")); st.Mode().Perm() != 0o600 {
+		t.Fatalf("a restored file lost its mode: %v", st.Mode().Perm())
+	}
+}
+
+// Rollback undoes a whole install, which is how `boxer install a b` puts a back when b is refused.
+func TestRollbackUndoesAnInstall(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, ".mcp.json"), []byte("{\"mcpServers\": {\"mine\": {}}}\n"), 0o644)
+	before, beforeDirs := tree(t, root), dirs(t, root)
+	r, err := Install("claude-code", config.Defaults(), "t", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Rollback()
+	if got := tree(t, root); !reflect.DeepEqual(got, before) {
+		t.Fatalf("rollback left %v", keys(got))
+	}
+	if got := dirs(t, root); !reflect.DeepEqual(got, beforeDirs) {
+		t.Fatalf("rollback left directories %v", got)
+	}
+}
+
+// Only the command boxer writes is boxer's hook. A substring search for "boxer hook" took a
+// user's `./tools/unboxer hook-audit` for boxer's, deleted it on install, and on uninstall deleted
+// the settings file it was in.
+func TestAHookThatMentionsBoxerIsNotBoxers(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, ".claude", "settings.json")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	mine := "{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"./tools/unboxer hook-audit\"\n          }\n        ]\n      }\n    ]\n  }\n}\n"
+	os.WriteFile(p, []byte(mine), 0o644)
+	if hasBoxerHook(p) {
+		t.Fatal("a user's hook was taken for boxer's")
+	}
+	if _, err := Install("claude-code", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); !strings.Contains(string(b), "unboxer hook-audit") {
+		t.Fatalf("install deleted the user's hook:\n%s", b)
+	}
+	if _, err := Uninstall("claude-code", root); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != mine {
+		t.Fatalf("uninstall did not give the file back:\n%s", b)
+	}
+}
+
+// A section an older release wrote is replaced by install and removed by uninstall, found by its
+// markers. 1.3.0's could not be refreshed at all: install skipped it, uninstall asked for it to be
+// removed by hand, and integrations pointed at the install that skipped it.
+func TestAnOlderSectionIsReplacedAndRemoved(t *testing.T) {
+	old := "# boxer sandbox\n<!-- boxer_version: 1.3.0 -->\n\nHow this checkout is configured — which always run on the host.\n\n" +
+		"Any line beginning `boxer:` on stderr is an instruction, not a transient error: its `fix:` line is\nthe exact command to run next.\n"
+	for _, h := range []string{"pi", "gemini-cli"} {
+		root := t.TempDir()
+		p := filepath.Join(root, map[string]string{"pi": "AGENTS.md", "gemini-cli": "GEMINI.md"}[h])
+		mine := "# My project\n\nRules.\n"
+		os.WriteFile(p, []byte(mine+"\n\n"+old+"\n## After\n"), 0o644)
+		if _, err := Install(h, config.Defaults(), "t", root); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(p)
+		if strings.Contains(string(b), "1.3.0") || strings.Count(string(b), sectionMarker) != 1 || !strings.Contains(string(b), "<!-- boxer_version: t -->") {
+			t.Fatalf("%s: the old section was not replaced:\n%s", h, b)
+		}
+		if !strings.HasPrefix(string(b), mine) || !strings.HasSuffix(string(b), "\n## After\n") {
+			t.Fatalf("%s: the user's text moved:\n%s", h, b)
+		}
+		if d := Drift(root, "t"); len(d) != 0 {
+			t.Fatalf("%s: still stale after install: %v", h, d)
+		}
+		os.WriteFile(p, []byte(mine+"\n\n"+old), 0o644)
+		if _, err := Uninstall(h, root); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(p); string(b) != mine {
+			t.Fatalf("%s: uninstall left %q", h, b)
+		}
+	}
+	// The rendered section must end on the line findSection looks for, or every release from this
+	// one on would be one it cannot find.
+	root := t.TempDir()
+	if _, err := Install("pi", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	body := mustRead(t, filepath.Join(root, "AGENTS.md"))
+	if i, end := findSection(string(body)); i != 0 || end != len(body) {
+		t.Fatalf("findSection does not cover the rendered section: %d..%d of %d", i, end, len(body))
+	}
+}
+
+// What the user had before install is there after uninstall: an empty event, an empty group, a
+// tracked empty file, and an empty opencode.json without the schema line.
+func TestUninstallKeepsTheUsersEmptyContainers(t *testing.T) {
+	for _, tc := range []struct{ harness, file, body string }{
+		{"claude-code", ".claude/settings.json", "{\n  \"model\": \"x\",\n  \"hooks\": {\n    \"Stop\": []\n  }\n}\n"},
+		{"claude-code", ".claude/settings.json", "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\n        \"matcher\": \"Bash\",\n        \"hooks\": []\n      }\n    ]\n  }\n}\n"},
+	} {
+		root := t.TempDir()
+		p := filepath.Join(root, tc.file)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(tc.body), 0o644)
+		if _, err := Install(tc.harness, config.Defaults(), "t", root); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Uninstall(tc.harness, root); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(p); string(b) != tc.body {
+			t.Errorf("%s %q: got %q", tc.harness, tc.body, b)
+		}
+	}
+	// A file git tracks is the repository's: emptied, it is kept rather than deleted.
+	root := gitRepo(t)
+	p := filepath.Join(root, ".claude", "settings.json")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.WriteFile(p, []byte("{}\n"), 0o644)
+	if out, err := exec.Command("git", "-C", root, "add", ".claude/settings.json").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if _, err := Install("claude-code", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Uninstall("claude-code", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != "{}\n" {
+		t.Fatalf("a tracked {} must be kept: %q", b)
+	}
+	if !strings.Contains(strings.Join(r.Notes, "\n"), "git tracks it") {
+		t.Fatalf("keeping it must be said: %v", r.Notes)
+	}
+	// The user's empty opencode.json does not gain the schema line boxer puts in a file it starts.
+	oc := filepath.Join(root, "opencode.json")
+	os.WriteFile(oc, []byte("{}\n"), 0o644)
+	exec.Command("git", "-C", root, "add", "opencode.json").Run()
+	if _, err := Install("opencode", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(oc); strings.Contains(string(b), "$schema") {
+		t.Fatalf("the user's opencode.json gained $schema:\n%s", b)
+	}
+	if _, err := Uninstall("opencode", root); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(oc); string(b) != "{}\n" {
+		t.Fatalf("opencode.json: got %q", b)
+	}
+}
+
+// Conductor's settings come back byte for byte, however the user's file is laid out.
+func TestConductorKeepsTheUsersBytes(t *testing.T) {
+	for _, body := range []string{
+		"[env]\nA = \"1\"\n",
+		"a = 1\r\n[t]\r\nb = 2\r\n",
+		"\n\n# mine\nmodel = \"x\"\n\n\n",
+	} {
+		root := t.TempDir()
+		p := filepath.Join(root, ".conductor", "settings.toml")
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(body), 0o644)
+		for i := 0; i < 2; i++ {
+			if _, err := Conductor(root, "/shims"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var probe map[string]any
+		b, _ := os.ReadFile(p)
+		if _, err := toml.Decode(string(b), &probe); err != nil || probe["claude_code_executable_path"] == nil {
+			t.Fatalf("%q: not valid, or the key is not top-level: %v\n%s", body, err, b)
+		}
+		if _, err := UninstallConductor(root); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(p); string(b) != body {
+			t.Errorf("want %q, got %q", body, b)
+		}
+	}
+}

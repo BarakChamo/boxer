@@ -146,3 +146,22 @@ func TestGitHookKeepsModeAndReadsEnvOptions(t *testing.T) {
 		t.Fatal("env's options are not the interpreter")
 	}
 }
+
+// A hook without its executable bit is one the user switched off. Writing boxer's block into it
+// and making it executable switched the user's own lines back on, so it is refused instead.
+func TestGitHookDoesNotEnableADisabledHook(t *testing.T) {
+	dir := gitRepo(t)
+	p := filepath.Join(dir, ".git", "hooks", "post-checkout")
+	os.WriteFile(p, []byte("#!/bin/sh\necho mine\n"), 0o644)
+	os.Chmod(p, 0o644)
+	_, err := Git(dir)
+	if err == nil || !strings.Contains(err.Error(), "not executable") || !strings.Contains(err.Error(), "\nfix: ") {
+		t.Fatalf("want a refusal with a fix line, got %v", err)
+	}
+	if st, _ := os.Stat(p); st.Mode().Perm() != 0o644 {
+		t.Fatalf("the disabled hook was enabled: %v", st.Mode().Perm())
+	}
+	if b, _ := os.ReadFile(p); string(b) != "#!/bin/sh\necho mine\n" {
+		t.Fatalf("the disabled hook was changed: %q", b)
+	}
+}

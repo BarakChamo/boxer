@@ -40,7 +40,7 @@ type jnode struct {
 // readJSONFile reads path for an edit. A missing or blank file is an empty object; one that is
 // not a plain JSON object is refused with the reason and the command that fixes it. m holds the
 // values with numbers kept as written.
-func readJSONFile(path string) (*jsonFile, map[string]any, error) {
+func readJSONFile(path, again string) (*jsonFile, map[string]any, error) {
 	f := &jsonFile{nl: "\n", indent: "  ", tail: []byte("\n")}
 	b, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -54,14 +54,14 @@ func readJSONFile(path string) (*jsonFile, map[string]any, error) {
 		return f, m, nil
 	}
 	if !json.Valid(b) {
-		return nil, nil, fmt.Errorf("%s is not plain JSON; boxer edits only strict JSON, so comments or trailing commas (JSONC) would be lost\nfix: remove the comments and trailing commas from %s, then run the install again", path, path)
+		return nil, nil, fmt.Errorf("%s is not plain JSON; boxer edits only strict JSON, so comments or trailing commas (JSONC) would be lost\nfix: remove the comments and trailing commas from %s, then run `%s` again", path, path, again)
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
 	if err := dec.Decode(&m); err != nil || m == nil {
 		// Whether it is an object, not whether it has keys: `{}` is one, and refusing it failed
 		// `boxer install` on a settings file a tool had just created.
-		return nil, nil, fmt.Errorf("%s holds JSON that is not an object; not touching it\nfix: mv %s %s.bak, then run the install again", path, path, path)
+		return nil, nil, fmt.Errorf("%s holds JSON that is not an object; not touching it\nfix: mv %s %s.bak, then run `%s` again", path, path, path, again)
 	}
 	if bytes.Contains(b, []byte("\r\n")) {
 		f.nl = "\r\n"

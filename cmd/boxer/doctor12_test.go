@@ -77,6 +77,38 @@ func TestUninstallCommand(t *testing.T) {
 	}
 }
 
+// A refusal for one harness leaves nothing behind for any: `install all` used to write seven
+// harnesses before the eighth's malformed settings file stopped it, and `uninstall` removed the
+// hooks and the skill before the malformed .mcp.json it reached last.
+func TestARefusedInstallOrUninstallLeavesEveryFile(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	os.MkdirAll(filepath.Join(dir, ".gemini"), 0o755)
+	os.WriteFile(filepath.Join(dir, ".gemini", "settings.json"), []byte(`{"a":1,}`), 0o644)
+	before := snapshot(t, dir)
+	code, out := call(t, nil, "install", "all")
+	if code != 1 || !strings.Contains(out, "boxer install gemini-cli") || !strings.Contains(out, "nothing was installed") {
+		t.Fatalf("install all: %d %s", code, out)
+	}
+	if after := snapshot(t, dir); after != before {
+		t.Fatalf("a refused install all wrote files:\nbefore %s\nafter  %s", before, after)
+	}
+	os.RemoveAll(filepath.Join(dir, ".gemini"))
+
+	if code, out := call(t, nil, "install", "claude-code"); code != 0 {
+		t.Fatal(out)
+	}
+	os.WriteFile(filepath.Join(dir, ".mcp.json"), []byte("{bad"), 0o644)
+	before = snapshot(t, dir)
+	code, out = call(t, nil, "uninstall", "claude-code")
+	if code != 1 || !strings.Contains(out, "run `boxer uninstall claude-code` again") {
+		t.Fatalf("uninstall over a malformed .mcp.json: %d %s", code, out)
+	}
+	if after := snapshot(t, dir); after != before {
+		t.Fatalf("a refused uninstall removed files:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
 // snapshot lists every file outside .git with its size, as one comparable string.
 func snapshot(t *testing.T, root string) string {
 	t.Helper()
