@@ -1015,6 +1015,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "%s %s (%s)\n", map[bool]string{false: "deleted", true: "stopped"}[stop], m.Name, reason)
 		}
 	}
+	leftovers := 0
 	// State for sandboxes that went away without boxer deleting them — `docker rm`, a wiped
 	// store — which no row above could see.
 	if !*dry {
@@ -1031,8 +1032,9 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 	// person or a script can see them go.
 	if c, ok := client.(vm.Client); ok {
 		for _, name := range c.ReclaimPackMachines(*dry) {
-			row := gcJSON{Leftover: name, Reason: "left running with no machine smolvm lists", Deleted: !*dry}
+			row := gcJSON{Leftover: name, Reason: "left by smolvm, and in no listing", Deleted: !*dry}
 			rows = append(rows, row)
+			leftovers++
 			if !*asJSON {
 				fmt.Fprintf(stdout, "%s %s (%s)\n", map[bool]string{false: "deleted", true: "would delete"}[*dry], name, row.Reason)
 			}
@@ -1114,6 +1116,9 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 			verb = "would reclaim"
 		}
 		fmt.Fprintf(stdout, "%s %d sandbox(es) and %d pack(s), %s of cache\n", verb, machines, packs, box.HumanBytes(freed))
+	}
+	if !*asJSON && len(rows) == 0 && leftovers == 0 {
+		fmt.Fprintln(stdout, "nothing to reclaim") // silence read as a gc that did not run
 	}
 	obs.Emit(obs.Event{Name: obs.GC, Outcome: obs.OK, Payload: map[string]any{"machines": machines, "packs": packs, "dry_run": *dry}})
 	emit(stdout, rows, *asJSON)
