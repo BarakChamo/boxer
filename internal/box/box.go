@@ -139,6 +139,9 @@ func Resolve(cwd, harness string, id scope.Identity) (*Env, error) {
 	}
 	e := &Env{CWD: cwd, Harness: harness, Cfg: cfg, Git: g, ID: id, VM: backend, Stderr: os.Stderr}
 	if trustWarn != "" {
+		// An agent reads this in its session brief and after `boxer run`, and told to run `boxer
+		// trust` it would approve a configuration it may have written itself; the hook refuses that.
+		trustWarn += " Only a person can approve it: an agent should ask them to run `boxer trust`."
 		e.HeldBack = trustWarn
 		e.Warnings = append(e.Warnings, trustWarn)
 	}
