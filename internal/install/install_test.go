@@ -742,6 +742,45 @@ func TestAnOlderSectionIsReplacedAndRemoved(t *testing.T) {
 	}
 }
 
+// A CRLF AGENTS.md or GEMINI.md: an older section is refreshed and removed, and a new one is
+// added in CRLF and taken back out exactly. Matching only "\n" left such a section in place for good.
+func TestACRLFSectionIsReplacedAndRemoved(t *testing.T) {
+	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
+	old := crlf("# boxer sandbox\n<!-- boxer_version: 1.3.0 -->\n\nOld text.\n\n" +
+		"Any line beginning `boxer:` on stderr is an instruction, not a transient error: its `fix:` line is\nthe exact command to run next.\n")
+	mine := crlf("# My project\n\nRules.\n")
+	for _, h := range []string{"pi", "gemini-cli"} {
+		root := t.TempDir()
+		p := filepath.Join(root, map[string]string{"pi": "AGENTS.md", "gemini-cli": "GEMINI.md"}[h])
+		os.WriteFile(p, []byte(mine+"\r\n\r\n"+old+crlf("\n## After\n")), 0o644)
+		if _, err := Install(h, config.Defaults(), "t", root); err != nil {
+			t.Fatal(err)
+		}
+		b := string(mustRead(t, p))
+		if strings.Contains(b, "1.3.0") || strings.Count(b, sectionMarker) != 1 || strings.Count(b, "\n") != strings.Count(b, "\r\n") {
+			t.Fatalf("%s: the old section was not replaced in CRLF:\n%q", h, b)
+		}
+		if !strings.HasPrefix(b, mine) || !strings.HasSuffix(b, crlf("\n## After\n")) {
+			t.Fatalf("%s: the user's text moved:\n%q", h, b)
+		}
+		if d := Drift(root, "t"); len(d) != 0 {
+			t.Fatalf("%s: a CRLF section reads as stale: %v", h, d)
+		}
+		os.WriteFile(p, []byte(mine), 0o644)
+		for i := 0; i < 2; i++ {
+			if _, err := Install(h, config.Defaults(), "t", root); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := Uninstall(h, root); err != nil {
+			t.Fatal(err)
+		}
+		if b := mustRead(t, p); string(b) != mine {
+			t.Fatalf("%s: uninstall left %q", h, b)
+		}
+	}
+}
+
 // What the user had before install is there after uninstall: an empty event, an empty group, a
 // tracked empty file, and an empty opencode.json without the schema line.
 func TestUninstallKeepsTheUsersEmptyContainers(t *testing.T) {

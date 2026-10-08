@@ -453,7 +453,9 @@ func (r *Result) removeSection(root, path string) {
 		return
 	}
 	start := i
-	if strings.HasSuffix(s[:i], "\n\n") {
+	if strings.HasSuffix(s[:i], "\r\n\r\n") {
+		start = i - 4
+	} else if strings.HasSuffix(s[:i], "\n\n") {
 		start = i - 2
 	}
 	s = s[:start] + s[end:]
@@ -601,6 +603,10 @@ const (
 func findSection(s string) (int, int) {
 	i := strings.Index(s, sectionHead)
 	if i < 0 {
+		// A file kept with CRLF line endings carries the section with them too.
+		i = strings.Index(s, strings.Replace(sectionHead, "\n", "\r\n", 1))
+	}
+	if i < 0 {
 		return -1, 0
 	}
 	last := strings.TrimSuffix(sectionLast, "\n")
@@ -609,7 +615,9 @@ func findSection(s string) (int, int) {
 		return -1, 0
 	}
 	end := i + j + len(last)
-	if end < len(s) && s[end] == '\n' {
+	if strings.HasPrefix(s[end:], "\r\n") {
+		end += 2
+	} else if end < len(s) && s[end] == '\n' {
 		end++
 	}
 	return i, end

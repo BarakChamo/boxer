@@ -664,6 +664,10 @@ func (r *Result) appendSection(dst, src string) {
 		return
 	}
 	cur, _ := os.ReadFile(dst)
+	// The section takes the file's line endings, so a CRLF file stays one and uninstall finds it.
+	if bytes.Contains(cur, []byte("\r\n")) {
+		body = bytes.ReplaceAll(body, []byte("\n"), []byte("\r\n"))
+	}
 	if s := string(cur); strings.Contains(s, sectionMarker) {
 		// boxer's section, from this release or another, is replaced where it is: an install that
 		// skipped it left a stale section that `integrations` told the user to fix with this very
@@ -679,7 +683,9 @@ func (r *Result) appendSection(dst, src string) {
 	// Always the same separator, so removeSection takes back exactly what was added: skipping it
 	// for a file that already ended in a blank line made uninstall eat that blank line.
 	sep := ""
-	if len(cur) > 0 {
+	if bytes.Contains(cur, []byte("\r\n")) {
+		sep = "\r\n\r\n"
+	} else if len(cur) > 0 {
 		sep = "\n\n"
 	}
 	r.plan(dst, append(append(cur, []byte(sep)...), body...), 0o644)
@@ -720,6 +726,7 @@ func Drift(root, version string) []string {
 		if f[1] == "AGENTS.md" && !strings.Contains(string(cur), sectionMarker) {
 			continue
 		}
+		cur = bytes.ReplaceAll(cur, []byte("\r\n"), []byte("\n")) // a CRLF file's section is the same section
 		if !bytes.Contains(cur, bytes.TrimSpace(want)) {
 			stale = append(stale, f[0])
 		}
