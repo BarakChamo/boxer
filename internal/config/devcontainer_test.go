@@ -435,3 +435,17 @@ func TestDevcontainerHostSecretsBecomeSecrets(t *testing.T) {
 		t.Fatalf("a host value it cannot move is named: %v", c.Warnings)
 	}
 }
+
+// A workspaceFolder boxer cannot mount at is a warning and the default, not a refusal: the folder
+// name it is usually built from is the host's, and a space in it is ordinary there.
+func TestDevcontainerUnmountableWorkspaceFolderFallsBack(t *testing.T) {
+	dir := t.TempDir()
+	writeDC(t, dir, `{ "image": "debian", "workspaceFolder": "/workspaces/my project" }`)
+	cfg, err := Load(dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MountAt != Defaults().MountAt || !strings.Contains(strings.Join(cfg.Warnings, "\n"), "workspaceFolder") {
+		t.Errorf("mount_at %q, warnings %v", cfg.MountAt, cfg.Warnings)
+	}
+}

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -173,5 +174,79 @@ func TestWildcardInterceptSurvivesInterceptAlso(t *testing.T) {
 	}
 	if got := c.Intercepted(); len(got) != 1 || got[0] != "*" {
 		t.Fatalf("want the wildcard, got %v", got)
+	}
+}
+
+// What the pre-launch review found loading without complaint: a unit read from its letters as a
+// set, durations that silently meant something else, mount paths that reach the guest's shell or
+// cover its root, and port forwards the backend would refuse only when the sandbox starts.
+func TestPrelaunchConfigFindings(t *testing.T) {
+	for _, bad := range []string{
+		`memory = "4BIG"`,
+		`memory = "4GG"`,
+		`memory = "4K"`,
+		`idle_timeout = "-1h"`,
+		`ready_timeout = "-5s"`,
+		`ready_timeout = "0s"`,
+		`mount_at = "/"`,
+		`mount_at = "/../etc"`,
+		`mount_at = "/a:/b"`,
+		`mount_at = "/w s;id"`,
+		`mount_at = "/workspace/"`,
+		"[network]\nports = [\"127.0.0.1:0:3000\"]",
+		"[network]\nports = [\"127.0.0.1:8080:0\"]",
+		"[network]\nports = [\"999.0.0.1:8080:3000\"]",
+		"[network]\nports = [\"8080:3000\", \"8080:4000\"]",
+		"[network]\nports = [\"8000-8010:8000-8010\", \"8005:3000\"]",
+		"[network]\nports = [\"8010-8000:8010-8000\"]",
+	} {
+		if _, err := load(t, bad); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
+	for _, good := range []string{
+		`memory = "4GiB"`, `memory = "512mb"`, `memory = "2048"`,
+		`idle_timeout = "0s"`, `mount_at = "/src/my-app.v2"`,
+		"[network]\nports = [\"[::0]:8080:3000\", \"8080:3000/udp\", \"127.0.0.2:8080:3000\", \"8080:3000\"]",
+	} {
+		if _, err := load(t, good); err != nil {
+			t.Errorf("%q must load: %v", good, err)
+		}
+	}
+	if mib, _ := MemoryMiB("4GiB"); mib != 4096 {
+		t.Errorf("4GiB = %d MiB", mib)
+	}
+}
+
+// A refusal names the file and the key and says what to do next, on the `boxer:` line every
+// other refusal uses, so an agent can act on it without opening the file to find out.
+func TestConfigErrorNamesFileKeyAndFix(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "boxer.toml")
+	os.WriteFile(p, []byte(`memory = "4BIG"`), 0o644)
+	_, err := LoadFiles(p)
+	var ce *Error
+	if !errors.As(err, &ce) {
+		t.Fatalf("want a *config.Error, got %T %v", err, err)
+	}
+	for _, want := range []string{"boxer: " + p + ": memory", "CONFIG_INVALID", "fix:       correct memory in " + p} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in:\n%s", want, err)
+		}
+	}
+	t.Setenv("BOXER_MEMORY", "4BIG")
+	if _, err := load(t, ""); err == nil || !strings.Contains(err.Error(), "BOXER_MEMORY: memory") || !strings.Contains(err.Error(), "unset BOXER_MEMORY") {
+		t.Errorf("an environment value must be named as one: %v", err)
+	}
+}
+
+// allow_hosts is valid under every mode, but under "on" it holds nothing back; saying so is the
+// difference between an allowlist and the belief in one.
+func TestAllowHostsUnderOpenNetworkWarns(t *testing.T) {
+	c, err := load(t, "backend = \"docker\"\n[network]\nmode = \"on\"\nallow_hosts = [\"example.com\"]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(c.Warnings, "\n"), "allow_hosts has no effect") {
+		t.Errorf("warnings: %v", c.Warnings)
 	}
 }

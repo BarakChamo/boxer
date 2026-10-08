@@ -181,7 +181,7 @@ If the repository has `.devcontainer/devcontainer.json`, boxer reads it first:
 | `initializeCommand` | `[prep]` |
 
 boxer also reads the image or Dockerfile, ports, environment, bind mounts and `remoteUser`. It does
-not run Compose or install features, so `dockerComposeFile` and `features` are ignored, with a warning that names them. [Bring your Docker setup](/docs/configure/docker#use-your-devcontainer) has what to do
+not run Compose or install features, so `dockerComposeFile` and `features` are ignored. `boxer doctor` lists them under its warnings; other commands do not print them. [Bring your Docker setup](/docs/configure/docker#use-your-devcontainer) has what to do
 instead. Any key in `boxer.toml` overrides the devcontainer.
 The [configuration reference](/docs/reference/configuration#devcontainerjson) has the full mapping.
 

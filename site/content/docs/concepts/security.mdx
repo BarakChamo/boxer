@@ -234,6 +234,12 @@ Both lists are forwarded **by name**:
 Both lists reach `setup` and `image_setup` as well as ordinary commands, so an install that needs a
 registry token has it. They never reach the pack.
 
+<Callout type="warn">
+boxer keeps a secret out of command lines, packs and VM metadata, but not out of a command's own
+output. If a command prints a secret, the last 8 KiB of its stdout and stderr are saved in the
+[run record](#what-boxer-records) on disk, in plain text, and `boxer status --json` prints them.
+</Callout>
+
 ## What boxer records
 
 With no `[telemetry]` table and no `BOXER_TRACE`, boxer writes no log, no metrics and nothing to
@@ -242,7 +248,8 @@ durations and outcomes. Command lines are left out unless you also set `record_c
 
 boxer always writes one local file. After every command it writes
 `$XDG_STATE_HOME/boxer/runs/<scope>.json`, mode 0600. The file holds that command verbatim, its exit
-code, and a bounded tail of its output. `boxer capsule new` captures it and `boxer status --json`
+code, and the last 8 KiB of its stdout and stderr (`stdout_tail`, `stderr_tail`). **Anything the
+command printed, a secret included, is in that file in plain text**, readable by your user. `boxer capsule new` captures it and `boxer status --json`
 reports it.
 
 `record_commands` does not control this file. That setting guards the event sink (a file or an

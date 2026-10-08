@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"unicode/utf8"
 	"unsafe"
@@ -58,13 +59,20 @@ var agentEnv = []string{
 // Detect decides the mode for a writer, from the environment and whether it is a terminal.
 // BOXER_OUTPUT wins; then an agent in the environment; then whether stdout is a terminal.
 func Detect(stdout io.Writer, getenv func(string) string) Mode {
-	switch strings.ToLower(getenv("BOXER_OUTPUT")) {
+	switch v := getenv("BOXER_OUTPUT"); strings.ToLower(v) {
 	case "json":
 		return JSON
 	case "text", "agent", "plain":
 		return Agent
 	case "human":
 		return Human
+	case "":
+	default:
+		// A misspelt override used to fall back to the guess without a word, which is the one
+		// thing the override exists to prevent. Said once: Detect runs several times a command.
+		badOutput.Do(func() {
+			fmt.Fprintf(warnTo, "boxer: BOXER_OUTPUT=%q is not json, text or human; ignored\n", v)
+		})
 	}
 	for _, k := range agentEnv {
 		if getenv(k) != "" {
@@ -79,6 +87,11 @@ func Detect(stdout io.Writer, getenv func(string) string) Mode {
 	}
 	return Agent
 }
+
+var (
+	badOutput sync.Once
+	warnTo    io.Writer = os.Stderr
+)
 
 // IsTerminal reports whether f is a terminal, by asking the kernel for its attributes. A test of
 // os.ModeCharDevice is wrong: /dev/null is a character device, and taking it for a terminal once

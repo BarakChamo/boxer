@@ -95,7 +95,7 @@ in the release notes.
 | --- | --- | --- | --- |
 | 1 | Unit, race, coverage | `make test` on Linux and macOS | green; every package meets its floor in `.coverfloor` |
 | 2 | Lint, vulnerabilities, tidy, format | `make lint`, `govulncheck ./...`, `go mod tidy -diff`, `make fmt-check` | clean, and the tree is not left dirty |
-| 3 | Package and skill validation | `go run ./cmd/boxer package all --out dist/gate`; `npx @agentskills/skills-ref validate` | every manifest validates against the vendored Agent Plugins schemas; the checked-in package matches what the templates render |
+| 3 | Package and skill validation | `go run ./cmd/boxer package all --out dist/gate`; `uvx --from skills-ref==0.1.1 agentskills validate ./plugin/skills/boxer` (CI runs the same package through `pipx run --spec`) | every manifest validates against the vendored Agent Plugins schemas; the checked-in package matches what the templates render; the validator prints `Valid skill` |
 | 4 | Release configuration | `goreleaser check`; `goreleaser release --snapshot --clean --skip=publish,sign` | valid; four archives, four SBOMs and a checksums file are produced |
 | 5 | Smoke | `make smoke` | every check passes; cold start, warm run and hook latency within their printed bounds |
 | 6 | T1, twice | `make eval-t1` twice | zero failures both times, and the two runs give identical per-cell verdicts; every skip has a named reason |

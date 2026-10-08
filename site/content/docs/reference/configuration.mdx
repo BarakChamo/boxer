@@ -317,7 +317,8 @@ cpus = 2
 
 `string`, default `"4G"`. Env `BOXER_MEMORY`.
 
-Guest memory: `4G`, `4096M`, or a bare number of MiB. A setup step that exits 137 ran out of memory.
+Guest memory: `4G`, `4096M`, or a bare number of MiB. `G` and `M` may also be written `GB`, `GiB`,
+`MB` or `MiB`, in any case; any other unit is refused. A setup step that exits 137 ran out of memory.
 
 ```toml
 memory = "8G"
@@ -327,7 +328,10 @@ memory = "8G"
 
 `string`, default `"/workspace"`. Env `BOXER_MOUNT_AT`.
 
-Where the worktree is mounted in the guest, an absolute path. `boxer run` from a subdirectory runs in the matching
+Where the worktree is mounted in the guest: an absolute path below `/`, made of letters, digits, `.`, `_`,
+`-` and `/`, with no `.` or `..` segment and no trailing `/`. Anything else is refused when
+`boxer.toml` loads. A devcontainer `workspaceFolder` that breaks these rules is ignored with a
+warning in `boxer doctor`. `boxer run` from a subdirectory runs in the matching
 subdirectory. With `integration = "inside"` the worktree is mounted at its host path instead.
 
 ```toml
@@ -501,8 +505,8 @@ ready = "curl -sf http://127.0.0.1:3000/"
 
 `string` (Go duration), default `"60s"`.
 
-How long to poll `ready`. When it runs out, the command fails with `NOT_READY` and quotes the tail of
-the start log.
+How long to poll `ready`, a positive duration. When it runs out, the command fails with `NOT_READY`
+and quotes the tail of the start log.
 
 ```toml
 ready_timeout = "3m"
@@ -601,7 +605,8 @@ These are refused when `boxer.toml` loads, with an error that names the entry:
 - **A block with host bits set**, such as `10.0.0.1/8`. The error suggests `10.0.0.0/8`.
 
 A failed command names the hosts and addresses the allowlist refused, and `boxer doctor` lists them
-under `denied_hosts`.
+under `denied_hosts`. Under `network.mode = "on"` the list does nothing, because the guest can reach
+every host; `boxer doctor` warns when both are set.
 
 ```toml
 [network]
@@ -645,7 +650,9 @@ write (`0.0.0.0:8080:3000`, `[::1]:8080:3000`) is kept as written, so only you c
 interface. A `/tcp`, `/udp` or `/sctp` suffix and one-to-one ranges (`8000-8002:8000-8002`) are
 allowed. `auto:<guest>` takes a free host port, so worktrees do not collide, and never takes a port
 a stopped sandbox holds. `boxer status` shows which host port it got. When no port is free, the
-command fails with `NO_FREE_PORT`. A port is 1 to 65535.
+command fails with `NO_FREE_PORT`. A port is 1 to 65535. An address must be a valid IPv4 or
+bracketed IPv6 address. Forwarding the same host port twice on one address and protocol, including
+through overlapping ranges, is refused when `boxer.toml` loads.
 
 ```toml
 [network]
@@ -831,7 +838,7 @@ reclaim_every = "1h"
 `string` (Go duration or `"never"`), default `"2h"`.
 
 A sandbox or environment pack unused this long is reclaimable. What happens to a sandbox is
-[`idle_action`](#idle_action). `never` turns the idle rule off. `gc` judges each sandbox by its own
+[`idle_action`](#idle_action). `never` turns the idle rule off. A negative duration is refused. `gc` judges each sandbox by its own
 repository's `idle_timeout` and `idle_action`, wherever it runs, so one repository's settings never
 reclaim another's sandboxes. The current directory's value ages packs. A sandbox with a
 [fork](/docs/reference/cli#boxer-fork) child in use is not idle.
@@ -1035,15 +1042,16 @@ Variables are resolved on the host in every string: `${localWorkspaceFolder}` an
 `${containerWorkspaceFolderBasename}` (the mount), and `${localEnv:NAME}` or
 `${localEnv:NAME:default}`, also spelled `${env:NAME}`. `${containerEnv:NAME}` resolves inside
 `remoteEnv` when `containerEnv` defines the name. Another `${containerEnv:NAME}` or
-`${devcontainerId}` gets a warning, and an `env` value or mount that uses it is dropped.
+`${devcontainerId}` gets a warning in `boxer doctor`, and an `env` value or mount that uses it is dropped.
 
 An entry that passes a host variable under its own name, `"GITHUB_TOKEN": "${localEnv:GITHUB_TOKEN}"`,
 becomes one of [`secrets`](#secrets) rather than `env`: env is stored in the environment pack and
 passed by value, and a secret is read from the host when each command runs. Any other entry that
-takes a host value is kept in `env`, with a warning naming it. A byte-order mark at the start of the
+takes a host value is kept in `env`, and `boxer doctor` warns about it by name. A byte-order mark at the start of the
 file is ignored.
 
-These are refused with a warning and have no effect.
+These have no effect. `boxer doctor` lists each one present under its warnings; other commands do
+not print them, so run `doctor` after adding a `devcontainer.json`.
 
 | Key | Why |
 | --- | --- |

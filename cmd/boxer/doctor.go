@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/BarakChamo/boxer/internal/box"
+	"github.com/BarakChamo/boxer/internal/config"
 	"github.com/BarakChamo/boxer/internal/hook"
 	"github.com/BarakChamo/boxer/internal/install"
 	"github.com/BarakChamo/boxer/internal/scope"
@@ -84,6 +85,10 @@ func errorRow(err error) map[string]errorJSON {
 	var be *box.Error
 	if errors.As(err, &be) {
 		return map[string]errorJSON{"error": {Reason: be.Reason, Cause: be.Cause, Fix: be.Fix, Scope: scopeRow(be.Scope)}}
+	}
+	var ce *config.Error
+	if errors.As(err, &ce) {
+		return map[string]errorJSON{"error": {Reason: ce.Reason, Cause: "CONFIG_INVALID", Fix: ce.Fix}}
 	}
 	return map[string]errorJSON{"error": {Reason: err.Error()}}
 }

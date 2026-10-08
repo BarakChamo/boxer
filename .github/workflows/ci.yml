@@ -83,9 +83,10 @@ jobs:
           git diff --exit-code -- skills site/public/.well-known || {
             echo "skills/ or the .well-known index is stale; run 'make package' and commit the result"; exit 1; }
       - name: Agent Skills conformance
-        run: |
-          npx --yes @agentskills/skills-ref validate ./plugin/skills/boxer || \
-            echo "skills-ref unavailable or failed; the Go schema test is authoritative"
+        # The reference validator is skills-ref on PyPI (github.com/anthropics/agentskills), whose
+        # command is `agentskills`. The npm name this step used does not exist, and an `|| echo`
+        # hid that on every run, so the check never ran.
+        run: pipx run --spec skills-ref==0.1.1 agentskills validate ./plugin/skills/boxer
       - name: goreleaser config check
         uses: goreleaser/goreleaser-action@9c156ee8a17a598857849441385a2041ef570552 # v6.3.0
         with:

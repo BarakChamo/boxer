@@ -155,9 +155,10 @@ scope already had that many.
 ```
 
 `down` prints one object. `removed` is `false` when there was no sandbox. `down --all`,
-`down --scope`, `stop` and `rm` print an array, one per sandbox acted on, and `[]` when nothing
-matched; `down --scope` with a name that matches no sandbox exits 1 with an [error](#errors)
-instead. `stop` rows have `removed: false`. A sandbox that failed has `error`. An `rm --volumes`
+`down --scope`, `stop` and `rm` print an array, one per sandbox acted on, and `[]` when a filter
+(`--all`, `--gone`, `--stopped`) matched nothing. A name that matches no sandbox is an error, not
+`[]`: it exits 1. `down --scope` prints an [error](#errors) object; `stop` and `rm` may print only
+the text error on stderr, so check the exit code before reading stdout. `stop` rows have `removed: false`. A sandbox that failed has `error`. An `rm --volumes`
 row can have both `removed: true` and `error` when the sandbox went but its volumes did not.
 
 ## `boxer gc --json`
@@ -239,7 +240,7 @@ An array of events in the [event shape](/docs/reference/events#shape), oldest fi
 | `backend` | The configured backend's [capabilities](#boxer-backends---json) |
 | `git` | `{ toplevel, linked }` |
 | `config_files` | Every file read, lowest priority first |
-| `settings` | `{ key, value, source }` per setting. `source` is a file, a `BOXER_*` variable, `harness.<name>` or `default` |
+| `settings` | `{ key, value, source }` for fifteen settings: `isolation`, `mode`, `enforcement`, `require_worktree`, `on_sandbox_unavailable`, `create_on`, `destroy_on`, `warm_on_session_start`, `worktree.manage`, `intercept`, `passthrough`, `network.mode`, `mount_at`, `cpus` and `memory`. `source` is a file, a `BOXER_*` variable, `harness.<name>` or `default`. Other settings, such as `image`, `user`, `backend`, `env`, `prep` and `mounts`, are not listed here, though `image` and `backend` have fields of their own |
 | `scope` | As in `brief` |
 | `image`, `image_reason`, `image_warning` | The image boxer would use, why, and a warning about it |
 | `sandbox`, `sandbox_error` | This scope's sandbox in the `fork ls` row shape, or `null`, and why it could not be read |
@@ -299,6 +300,11 @@ A refusal prints `boxer: <reason>` on stderr with `scope`, `worktree`, `cause` a
 cannot be resolved, as do `run --task` with an unknown task, `run --scope` and `status --scope`
 with an unknown sandbox, and a failed `down --scope`. Exit 1.
 
+Other `--json` commands that fail before they have anything to print exit 1 with only the text
+error on stderr and nothing on stdout. Among them: `stop` and `rm` with a name that matches no
+sandbox, `capsule inspect` of a file that is not there, and `fork ls` outside a git repository.
+Check the exit code before parsing stdout.
+
 ```json
 {
   "error": {
@@ -310,8 +316,10 @@ with an unknown sandbox, and a failed `down --scope`. Exit 1.
 }
 ```
 
-`cause` is a stable identifier. `reason` and `fix` are for people. An error that is not a boxer
-refusal, such as an invalid `boxer.toml`, has only `reason`. The same refusal is the text of a
+`cause` is a stable identifier. `reason` and `fix` are for people. A `boxer.toml` or
+`devcontainer.json` that does not load has `cause` `CONFIG_INVALID`, a `reason` that names the file
+(or `BOXER_*` variable) and the key, and a `fix`, but no `scope`, because none was resolved. Any
+other error that is not a boxer refusal has only `reason`. The same refusal is the text of a
 failed [MCP tool call](/docs/reference/mcp#tools) and a `*boxer.Error` in
 [Go](/docs/reference/go#error).
 
@@ -325,7 +333,7 @@ failed [MCP tool call](/docs/reference/mcp#tools) and a `*boxer.Error` in
 | `NO_SUCH_TASK` | `--task` named a task `boxer.toml` does not declare |
 | `NO_SUCH_PACK` | `pack use` named a pack that was never saved |
 | `NO_IMAGE` | No image could be chosen |
-| `CONFIG_INVALID` | A value is not valid: `memory`, `build`'s Dockerfile, or an allow list |
+| `CONFIG_INVALID` | The configuration does not load (a parse error, an unknown key, or an invalid value such as `memory = "4BIG"`), or `build`'s Dockerfile is missing |
 | `BACKEND_UNAVAILABLE` | The backend is not answering: a stopped docker daemon, a missing smolvm |
 | `BUILD_FAILED` | `build`'s image could not be built, or its builder is not installed |
 | `AMBIGUOUS_NAME` | A two-word name matches more than one sandbox; use the key |
