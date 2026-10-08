@@ -125,7 +125,7 @@ it cannot delete, reports it with an `error`, and exits 1.
 | `--volumes` | `false` | Also delete this worktree's named [`volumes`](/docs/reference/configuration#volumes). Works when the sandbox is already gone |
 | `--all` | `false` | Every boxer sandbox on the configured backend |
 | `--scope NAME` | | One sandbox by key or two-word name, without resolving a worktree. Works after the worktree is gone |
-| `--json` | `false` | Print what was removed. With `--volumes`, `volumes_removed` counts the volumes deleted |
+| `--json` | `false` | Print what was removed. With `--volumes`, `volumes_removed` counts the volumes deleted, `0` included |
 
 With `--volumes` and no sandbox left, `down` says `had no sandbox; deleted 1 volume`, and the JSON
 has `removed: false` with `volumes_removed: 1`.
@@ -215,7 +215,7 @@ two-word name (`swift-crab`).
 With no name and no filter, an agent or a pipe gets exit 2 and the command to run instead. A name
 that matches nothing exits 1. So does a backend that does not answer, by name or with `--all`,
 `--gone` or `--stopped`, which would otherwise look like a host with nothing to act on: it is a
-`BACKEND_UNAVAILABLE` refusal whose fix starts the backend, and an `error` object under `--json`. A sandbox that fails is reported and the
+`BACKEND_UNAVAILABLE` refusal whose fix starts the backend, and an `error` object under `--json` whose `reason` carries what the backend said. A sandbox that fails is reported and the
 rest are still acted on. When `rm --volumes` deletes a sandbox but not its volumes, the sandbox's
 row says `removed: true` with an `error`, and the command exits 1.
 

@@ -61,8 +61,9 @@ type hostMachine struct {
 // listMachines returns boxer's sandboxes on the configured backend, or on every installed one.
 // A backend that is installed but not answering is reported, not fatal: the others still list,
 // and ok is false so the command does not exit 0 as if there were nothing.
-func listMachines(all bool, stderr io.Writer) (_ []hostMachine, ok bool) {
-	ok = true
+// It also returns what each backend that did not answer said, for a refusal that has to stand on
+// its own, as --json output does, rather than point at stderr.
+func listMachines(all bool, stderr io.Writer) (_ []hostMachine, unanswered []string) {
 	names := []string{hostBackend()}
 	if all {
 		names = backendNames
@@ -79,7 +80,7 @@ func listMachines(all bool, stderr io.Writer) (_ []hostMachine, ok bool) {
 			// a separate error from nobody in particular.
 			msg := strings.Join(strings.Fields(err.Error()), " ")
 			fmt.Fprintf(stderr, "boxer: %s is not answering: %s; fix: %s\n", c.Name(), msg, box.StartBackend(c.Name(), runtime.GOOS))
-			ok = false
+			unanswered = append(unanswered, c.Name()+": "+msg)
 			continue
 		}
 		for _, m := range ms {
@@ -87,7 +88,7 @@ func listMachines(all bool, stderr io.Writer) (_ []hostMachine, ok bool) {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].m.Name < out[j].m.Name })
-	return out, ok
+	return out, unanswered
 }
 
 // gitJSON is the state of the worktree a sandbox is attached to.
@@ -193,7 +194,8 @@ func lsCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	out := cli.New(stdout, *asJSON)
 	rows := []lsRow{}
-	hs, listed := listMachines(*all, stderr)
+	hs, unanswered := listMachines(*all, stderr)
+	listed := len(unanswered) == 0
 	code := map[bool]int{true: 0, false: 1}[listed]
 	for _, h := range hs {
 		row := lsRow{machineJSON: machineRow(h.m), Backend: h.backend, Ports: box.PortsOf(h.m)}
@@ -412,7 +414,8 @@ func stopRmCmd(verb string, args []string, stdin io.Reader, stdout, stderr io.Wr
 	// is -A, said explicitly. It used to imply -A, and a unit test's `rm --all` reached the real
 	// docker daemon and deleted another test's container — which is exactly what it would have done
 	// to a person's sandboxes on a runtime they were not thinking about.
-	ms, listed := listMachines(*everywhere, stderr)
+	ms, unanswered := listMachines(*everywhere, stderr)
+	listed := len(unanswered) == 0
 	failed := map[bool]int{true: 0, false: 1}[listed]
 	// A backend that did not answer leaves "nothing matched" meaningless, for a name and a filter
 	// alike: what was asked for may well be on it. --json once printed [] for a filter, which a
@@ -422,7 +425,7 @@ func stopRmCmd(verb string, args []string, stdin io.Reader, stdout, stderr io.Wr
 		if !*everywhere {
 			fix = box.StartBackend(hostBackend(), runtime.GOOS)
 		}
-		err := &box.Error{Reason: "could not look for " + what + ": a backend is not answering (above)", Cause: "BACKEND_UNAVAILABLE", Fix: fix}
+		err := &box.Error{Reason: "could not look for " + what + ": a backend is not answering: " + strings.Join(unanswered, "; "), Cause: "BACKEND_UNAVAILABLE", Fix: fix}
 		emit(stdout, errorRow(err), *asJSON)
 		fmt.Fprintln(stderr, err)
 		return 1

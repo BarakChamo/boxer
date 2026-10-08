@@ -475,7 +475,11 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 				return 1
 			}
 		}
-		if emit(stdout, downJSON{Scope: e.Scope.Key, Removed: existed, VolumesRemoved: vols}, *asJSON) {
+		row := downJSON{Scope: e.Scope.Key, Removed: existed}
+		if *volumes {
+			row.VolumesRemoved = &vols
+		}
+		if emit(stdout, row, *asJSON) {
 			return 0
 		}
 		said := "removed"
@@ -726,8 +730,9 @@ type downJSON struct {
 	Scope   string `json:"scope"`
 	Removed bool   `json:"removed"`
 	// VolumesRemoved is how many named volumes `down --volumes` deleted, which it does whether or
-	// not there was a sandbox.
-	VolumesRemoved int    `json:"volumes_removed,omitempty"`
+	// not there was a sandbox. Present whenever --volumes was given, 0 included, so a caller can
+	// tell "deleted none" from "was not asked to".
+	VolumesRemoved *int   `json:"volumes_removed,omitempty"`
 	Error          string `json:"error,omitempty"`
 }
 

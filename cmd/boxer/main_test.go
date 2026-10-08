@@ -707,6 +707,15 @@ func TestDownVolumesReachesVolumesWithNoSandbox(t *testing.T) {
 	if code, out := call(t, &r, "down", "--volumes", "--json"); code != 0 || r["removed"] != true || r["volumes_removed"] != 1.0 {
 		t.Fatalf("%d %v %s", code, r, out)
 	}
+	// None left to delete is still an answer to --volumes; the field used to vanish at zero.
+	r = nil
+	if code, out := call(t, &r, "down", "--volumes", "--json"); code != 0 || r["volumes_removed"] != 0.0 {
+		t.Fatalf("%d %v %s", code, r, out)
+	}
+	r = nil
+	if code, out := call(t, &r, "down", "--json"); code != 0 || r["volumes_removed"] != nil {
+		t.Fatalf("without --volumes: %d %v %s", code, r, out)
+	}
 }
 
 func TestIdleReclaimStopsAndVolumesSurvive(t *testing.T) {
@@ -1176,6 +1185,15 @@ func TestLifecycleCommandsWithTheBackendDown(t *testing.T) {
 		code, out := call(t, &r, args...)
 		if code != 1 || r["error"]["cause"] != "BACKEND_UNAVAILABLE" || !strings.Contains(out, "boxer: ") {
 			t.Errorf("%v: %d %v\n%s", args, code, r, out)
+		}
+		// The JSON stands on its own: it once said "(above)", pointing at stderr a caller may not
+		// have, and named a scope of empty strings when none had been resolved.
+		reason, _ := r["error"]["reason"].(string)
+		if !strings.Contains(reason, "daemon not reachable") || strings.Contains(reason, "(above)") {
+			t.Errorf("%v: the reason does not say what the backend said: %q", args, reason)
+		}
+		if s, ok := r["error"]["scope"].(map[string]any); ok && s["key"] == "" {
+			t.Errorf("%v: an empty scope: %v", args, s)
 		}
 	}
 	vmtest.StopFailing(t, "machine ls")
