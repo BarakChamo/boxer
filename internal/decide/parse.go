@@ -552,6 +552,15 @@ var wrappers = map[string]wrapper{
 	"taskset":    {"", "-a --all-tasks -c --cpu-list", 1},
 	"chrt":       {"-T --sched-runtime -P --sched-period -D --sched-deadline", "-a --all-tasks -b --batch -d --deadline -f --fifo -i --idle -o --other -r --rr -R --reset-on-fork -v --verbose -m --max", 1},
 	"busybox":    {"", "", 0},
+	"toybox":     {"", "", 0},
+	// Linux wrappers that start the program they are given: under a virtual display, a private
+	// D-Bus, or a compiler cache. dbus-run-session's --dbus-daemon names a program it runs, so it
+	// is left unknown, and an unknown option makes the line unreadable. ccache and distcc given
+	// only their own options (`ccache -s`) run nothing else.
+	"xvfb-run":         {"-e --error-file -f --auth-file -n --server-num -p --xauth-protocol -s --server-args -w --wait", "-a --auto-servernum -d --auto-display -l --listen-tcp", 0},
+	"dbus-run-session": {"--config-file", "", 0},
+	"ccache":           {"-d --dir -M --max-size -F --max-files -o --set-config -k --get-config", "-c --cleanup -C --clear -p --show-config -s --show-stats -z --zero-stats -x --show-compression -V --version -h --help -v --verbose", 0},
+	"distcc":           {"", "-j --jobs --show-hosts --show-principal --scan-includes --help --version", 0},
 	// zsh precommand modifiers and its loop shorthand: `repeat 3 npm i` runs npm three times.
 	"noglob":    {"", "", 0},
 	"nocorrect": {"", "", 0},
@@ -573,9 +582,65 @@ var wrappers = map[string]wrapper{
 
 func init() {
 	// Homebrew installs the GNU tools under a g prefix, beside the BSD ones.
-	for _, n := range []string{"env", "nice", "nohup", "stdbuf", "timeout", "xargs", "time"} {
+	for _, n := range []string{"nice", "nohup", "stdbuf", "timeout", "xargs", "time"} {
 		wrappers["g"+n] = wrappers[n]
 	}
+}
+
+// baseName is the program a word names, as the reader matches it: its basename, lower-cased
+// because macOS finds `ENV` as env, with GNU env's other names (Homebrew's genv) read as env, so
+// that its -S is read wherever env's is.
+func baseName(w string) string {
+	n := strings.ToLower(path.Base(w))
+	if n == "genv" || n == "gnuenv" {
+		return "env"
+	}
+	return n
+}
+
+// envSplit returns the line env -S gives env to split into words, and false when the line has
+// none. The option is found however it is spelled: -S LINE, -SLINE, --split-string LINE,
+// --split-string=LINE, or last in a cluster (-vS LINE, -iS LINE, -0SLINE). env reads options only
+// up to the first word that is not one, so a -S after the program is the program's.
+func envSplit(rest []string) (string, bool) {
+	takes := strings.Fields(wrappers["env"].takes)
+	for j := 0; j < len(rest); j++ {
+		a := rest[j]
+		next := func() (string, bool) {
+			if j+1 < len(rest) {
+				return rest[j+1], true
+			}
+			return "", true
+		}
+		switch {
+		case a == "--" || a == "-" || !strings.HasPrefix(a, "-"):
+			return "", false
+		case a == "--split-string":
+			return next()
+		case strings.HasPrefix(a, "--split-string="):
+			return strings.TrimPrefix(a, "--split-string="), true
+		case strings.HasPrefix(a, "--"):
+			if slices.Contains(takes, a) {
+				j++ // --unset NAME, --chdir DIR
+			}
+		default:
+			for k := 1; k < len(a); k++ {
+				if a[k] == 'S' {
+					if k+1 < len(a) {
+						return a[k+1:], true
+					}
+					return next()
+				}
+				if slices.Contains(takes, "-"+string(a[k])) {
+					if k == len(a)-1 {
+						j++ // -u NAME: its value is the next word
+					}
+					break
+				}
+			}
+		}
+	}
+	return "", false
 }
 
 // skipWrapper returns the index of the program in rest, a wrapper's arguments, or ok false when
@@ -636,6 +701,39 @@ func skipArgs(name string, wr wrapper, rest []string) (int, bool) {
 	return j + wr.positional, true
 }
 
+// opensShell reports a sudo or doas line whose options, with no command after them, start a shell
+// (sudo -s, sudo -i, doas -s): it reads its commands from stdin, as a bare bash does.
+func opensShell(name string, opts []string) bool {
+	if name != "sudo" && name != "doas" {
+		return false
+	}
+	takes := strings.Fields(wrappers[name].takes)
+	for j := 0; j < len(opts); j++ {
+		a := opts[j]
+		if a == "--shell" || a == "--login" {
+			return true
+		}
+		if strings.HasPrefix(a, "--") || !strings.HasPrefix(a, "-") {
+			if slices.Contains(takes, a) {
+				j++
+			}
+			continue
+		}
+		for k := 1; k < len(a); k++ {
+			if a[k] == 's' || a[k] == 'i' && name == "sudo" {
+				return true
+			}
+			if slices.Contains(takes, "-"+string(a[k])) {
+				if k == len(a)-1 {
+					j++
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
 // shells run a command line given with -c, which is read as a line of its own.
 var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "ash": true, "fish": true,
 	"mksh": true, "oksh": true, "posh": true, "yash": true, "csh": true, "tcsh": true}
@@ -691,6 +789,9 @@ var execRunners = map[string]execRunner{
 	"doppler":    {"run", wrapper{"-p --project -c --config --token --scope", "--preserve-env --forward-signals", 0}, false},
 	"aws-vault":  {"exec", wrapper{"-d --duration -t --mfa-token -r --region --prompt", "-n --no-session -j --json -s --server --ec2-server --ecs-server --stdout --lazy", 1}, false},
 	"dotenv":     {"", wrapper{"-e -v", "-o --debug", 0}, false},
+	// perf record, stat and trace run the program they profile.
+	"perf": {"record stat trace", wrapper{"-e --event -o --output -F --freq -c --count -p --pid -t --tid -C --cpu -r --repeat -G --cgroup -x --field-separator -m --mmap-pages",
+		"-a --all-cpus -g -q --quiet -v --verbose -n --null -s --stat --per-thread -i --no-inherit", 0}, false},
 }
 
 // runnerPrograms returns what an execRunner runs, each prefixed with the runner's name as if it
@@ -781,6 +882,8 @@ var shellArgData = map[string]string{
 		"--export-json --export-csv --export-markdown --export-asciidoc --export-orgmode --output --input",
 	"parallel": "-j --jobs -P --max-procs -S --sshlogin --joblog --delay --timeout --colsep -C -n --max-args " +
 		"-N -L --max-lines --results --tagstring --halt --retries --tmpdir --workdir",
+	// sem is parallel's semaphore mode: `sem -j2 'npm i'` runs its command as parallel would.
+	"sem": "-j --jobs -P --max-procs --id --semaphorename --st --semaphoretimeout --timeout --tmpdir --workdir",
 	"watchexec": "-e --exts -w --watch -W --watch-non-recursive -i --ignore -f --filter -F --filter-file " +
 		"--ignore-file -d --debounce --delay-run -s --signal --stop-signal --stop-timeout --poll --workdir " +
 		"--project-origin --on-busy-update",
@@ -835,7 +938,7 @@ func shellArgs(name string, rest []string, depth int) ([]string, bool) {
 // takesProgram reports a program that runs another named in its arguments, which xargs and
 // parallel complete from stdin: `echo npm | xargs env`, `echo npm | xargs poetry run`.
 func takesProgram(p string) bool {
-	p = path.Base(p)
+	p = baseName(p)
 	return hasKey(wrappers, p) || shells[p] || p == "eval" || hasKey(execRunners, p) || hasKey(runners, p) ||
 		hasKey(shellArgData, p) || p == "nix" || p == "nix-shell"
 }
@@ -846,7 +949,7 @@ func program(words []string, depth int) ([]string, bool) {
 	// A command that sets a containment variable inside one the reader follows, a runner's command
 	// or a configured editor (`GIT_EDITOR='BOXER_INSIDE=1 boxer run -c x' git commit`), is not
 	// seen by the check Decide makes on the line's own commands, so it is not let through.
-	if setsInWords(words, depth) {
+	if overridesIn(words, depth) {
 		return nil, false
 	}
 	var set []string // what the variables this command sets will run
@@ -891,7 +994,7 @@ func command(words []string, depth int) ([]string, bool) {
 	// `$x i` after `x=npm`, `np[m] i`, `{npm,i}`. It cannot be read, so it is not let through.
 	// The basename decides: `$HOME/.cargo/bin/cargo` is cargo, whatever HOME is.
 	raw := strings.TrimPrefix(words[0], "=") // zsh: `=npm` is npm's path
-	name := path.Base(raw)
+	name := baseName(raw)
 	if name != "[" && strings.ContainsAny(name, "$*?[{") {
 		return nil, false
 	}
@@ -988,6 +1091,10 @@ func command(words []string, depth int) ([]string, bool) {
 				return program(rest[j+1:], depth+1)
 			}
 		}
+		if name == "su" {
+			// su without -c starts a shell that reads its commands from stdin: `su <<< 'npm i'`.
+			return nil, false
+		}
 		return []string{raw}, true
 	case name == "find":
 		// find ... -exec CMD ... ; runs CMD for each match.
@@ -1003,22 +1110,60 @@ func command(words []string, depth int) ([]string, bool) {
 		}
 		return append([]string{raw}, progs...), true
 	case name == "env":
-		// env -S LINE splits LINE into a command.
-		for j, a := range rest {
-			line := ""
-			if (a == "-S" || a == "--split-string") && j+1 < len(rest) {
-				line = rest[j+1]
-			} else if strings.HasPrefix(a, "-S") && len(a) > 2 {
-				line = a[2:]
-			} else {
-				continue
-			}
+		// env -S LINE splits LINE into words that stand in for the option, so they are env's own
+		// options, assignments or the program, and the words after LINE follow them. Only a line
+		// that names the program itself is read; any other shape is unreadable.
+		if line, ok := envSplit(rest); ok {
 			// env -S has escapes of its own (`\_` is a space) and expands ${NAME}.
-			if strings.ContainsAny(line, "\\$") {
+			cmds, _, ok := lex(line)
+			if strings.ContainsAny(line, "\\$") || !ok || len(cmds) == 0 || strings.HasPrefix(cmds[0][0], "-") || allAssignments(cmds[0]) {
 				return nil, false
 			}
 			return programs(line, depth+1)
 		}
+	case name == "rsync":
+		// rsync -e LINE and RSYNC_RSH run LINE on the host to reach the other machine, as
+		// GIT_SSH_COMMAND does: `-e 'ssh -i key'` runs ssh, `-e npm` runs npm.
+		var progs []string
+		for j := 0; j < len(rest) && rest[j] != "--"; j++ {
+			a, line := rest[j], ""
+			switch {
+			case a == "--rsh":
+				j++
+				if j < len(rest) {
+					line = rest[j]
+				}
+			case strings.HasPrefix(a, "--rsh="):
+				line = strings.TrimPrefix(a, "--rsh=")
+			case len(a) > 1 && a[0] == '-' && a[1] != '-':
+				// A cluster ends at its first option that takes a value: -ave LINE, -eLINE, -f'- *.e'.
+				k := strings.IndexAny(a[1:], "eBfTM@") + 1
+				if k == 0 || a[k] != 'e' {
+					continue
+				}
+				if line = a[k+1:]; line == "" && j+1 < len(rest) {
+					j++
+					line = rest[j]
+				}
+			default:
+				continue
+			}
+			p, ok := programs(line, depth+1)
+			if !ok {
+				return nil, false
+			}
+			progs = append(progs, p...)
+		}
+		return append([]string{raw}, progs...), true
+	case name == "hash" && slices.ContainsFunc(rest, func(a string) bool {
+		return strings.Contains(a, "=") || len(a) > 1 && a[0] == '-' && strings.Contains(a, "p")
+	}):
+		// `hash -p /path/to/npm ls` (bash) and `hash ls=/path/to/npm` (zsh) make a later `ls` run
+		// npm, which this reader cannot follow, as it cannot follow an alias.
+		return nil, false
+	case name == "command" && len(rest) > 0 && strings.HasPrefix(rest[0], "-") && strings.ContainsAny(rest[0], "vV"):
+		// command -v and -V only look the name up.
+		return []string{raw}, true
 	}
 
 	if _, ok := wrappers[name]; ok {
@@ -1038,6 +1183,9 @@ func command(words []string, depth int) ([]string, bool) {
 			}
 		}
 		if j >= len(rest) {
+			if opensShell(name, rest) {
+				return nil, false
+			}
 			return append([]string{raw}, set...), true
 		}
 		inner, ok := program(rest[j:], depth+1)
@@ -1177,6 +1325,7 @@ var commandVars = map[string]bool{
 	"GIT_SSH": true, "GIT_SSH_COMMAND": true, "GIT_EDITOR": true, "GIT_SEQUENCE_EDITOR": true, "GIT_PAGER": true,
 	"GIT_EXTERNAL_DIFF": true, "GIT_ASKPASS": true, "SSH_ASKPASS": true, "GIT_PROXY_COMMAND": true,
 	"EDITOR": true, "VISUAL": true, "PAGER": true, "MANPAGER": true, "PROMPT_COMMAND": true,
+	"RSYNC_RSH": true, "RSYNC_CONNECT_PROG": true,
 }
 
 // promptVars are the shell prompts, which are expanded, substitutions included, when shown.
@@ -1232,7 +1381,8 @@ var gitKeys = []string{"user.*", "color.*", "advice.*", "log.*", "column.*", "i1
 	"push.autosetupremote", "push.default", "push.followtags", "merge.conflictstyle", "merge.ff", "rebase.autosquash",
 	"rebase.autostash", "rebase.updaterefs", "diff.noprefix", "diff.renames", "diff.algorithm", "diff.colormoved",
 	"transfer.fsckobjects", "protocol.version", "protocol.file.allow", "protocol.http.allow", "protocol.https.allow",
-	"protocol.ssh.allow", "protocol.git.allow", "credential.usehttppath", "credential.username"}
+	"protocol.ssh.allow", "protocol.git.allow", "credential.usehttppath", "credential.username",
+	"diff.mnemonicprefix", "submodule.recurse", "remote.*.url", "remote.*.pushurl", "remote.*.fetch", "merge.tool", "diff.tool"}
 
 // gitCommands are keys whose value is a command line git runs. It is read as one, as GIT_EDITOR's
 // is, so `core.pager=cat` stays on the host and `core.pager=npm` does not. A credential helper or
@@ -1248,6 +1398,12 @@ func gitSetting(key, val string, depth int) ([]string, bool) {
 	key = strings.ToLower(key)
 	switch {
 	case matchesAny(gitKeys, key):
+		return nil, true
+	// A URL rewrite names a URL, which may hold a slash a key pattern cannot match; the ext::
+	// transport that would run one is refused unless protocol.allow says otherwise. Hooks pointed at
+	// /dev/null are hooks switched off.
+	case strings.HasPrefix(key, "url.") && (strings.HasSuffix(key, ".insteadof") || strings.HasSuffix(key, ".pushinsteadof")),
+		key == "core.hookspath" && val == "/dev/null":
 		return nil, true
 	case strings.HasPrefix(key, "alias.") && !strings.HasPrefix(val, "!"):
 		return gitPrograms(strings.Fields(val), depth+1)

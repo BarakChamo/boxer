@@ -327,6 +327,59 @@ var readEscapes = []string{
 	"watchexec -- 'npm i'",
 	"watchexec npm test",
 	"watchexec -e js -- echo '$(npm i)'",
+	// Found by the third pre-launch round. env -S in every spelling, and under GNU env's other names.
+	"env -vS 'npm i'",
+	"env -iS 'npm i'",
+	"env -0S 'npm i'",
+	"env -iS'npm i'",
+	"env --split-string='npm i'",
+	"env --split-string 'npm i'",
+	"env -u HOME -S 'npm i'",
+	"env -S 'FOO=1' npm i", // the words after the line follow it
+	"env -S '-i npm i'",    // the line holds env's own options
+	"genv --split-string='npm i'",
+	"genv -S 'npm i'",
+	"gnuenv -S 'npm i'",
+	"gnuenv npm i",
+	// rsync runs its remote shell on the host.
+	"rsync -e 'npm i' a b:c",
+	"rsync -e'npm i' a b:c",
+	"rsync -ave npm a b:c",
+	"rsync --rsh='npm i' a b:c",
+	"rsync --rsh 'npm i' a b:c",
+	"RSYNC_RSH='npm i' rsync a b:c",
+	"RSYNC_CONNECT_PROG='npm i' rsync a rsync://h/x",
+	"rsync -e 'ssh -o ProxyCommand=npm' a b:c",
+	"rsync -e '$x' a b:c",
+	// A name given another program's path, as an alias does.
+	"hash -p /path/to/npm ls; ls install",
+	"hash -rp /path/to/npm ls; ls install",
+	"hash ls=/path/to/npm; ls install",
+	// A shell with no command reads its commands from stdin.
+	"sudo -s",
+	"sudo -i",
+	"sudo -Es",
+	"sudo -u root -s",
+	"sudo --login",
+	"doas -s",
+	"su",
+	"su -",
+	"su -l",
+	"su root",
+	"su --command='npm i'",
+	// Linux wrappers that run the program they are given.
+	"xvfb-run npm test",
+	"xvfb-run -a -s '-screen 0 1x1x8' npm test",
+	"dbus-run-session -- npm test",
+	"dbus-run-session --dbus-daemon=npm ls",
+	"sem -j2 'npm i'",
+	"sem npm i",
+	"ccache npm i",
+	"distcc npm i",
+	"perf record npm test",
+	"perf stat -e cycles npm test",
+	"toybox env npm i",
+	"echo npm | xargs toybox",
 }
 
 // Names an intercepted program is installed under, read against the default intercept list.
@@ -567,6 +620,35 @@ var stays = []string{
 	"git config core.pager",
 	"ssh host grep -rIl foo .",
 	"ssh -p 22 host ls -F",
+	// Found by the third pre-launch round: these look a name up, select a tool, or point git at a
+	// URL, and run nothing.
+	"command -v npm",
+	"command -V npm",
+	"command -pv npm",
+	"type npm",
+	"which npm",
+	"git -c diff.mnemonicprefix=true diff",
+	"git -c submodule.recurse=true pull",
+	"git -c url.https://github.com/.insteadOf=git@github.com: fetch",
+	"git -c url.git@github.com:.pushInsteadOf=https://github.com/ push",
+	"git -c remote.origin.url=https://example.com/r.git fetch",
+	"git -c remote.origin.fetch=+refs/heads/*:refs/remotes/origin/* fetch",
+	"git -c merge.tool=vimdiff mergetool",
+	"git -c diff.tool=meld difftool",
+	"git -c core.hooksPath=/dev/null commit -m x",
+	"git config core.hooksPath /dev/null",
+	"rsync -av a b:c",
+	"rsync -e 'ssh -i k' a b:c",
+	"rsync -av -f'- *.e' a b:c",
+	"RSYNC_RSH=ssh rsync a b:c",
+	"hash -r",
+	"sudo -v",
+	"ccache -s",
+	"distcc --show-hosts",
+	"perf report",
+	"xvfb-run -a ls",
+	"sem --wait",
+	"toybox ls",
 }
 
 func TestEscapesAreSandboxed(t *testing.T) {
@@ -780,14 +862,42 @@ func TestBoxerVariablesAreRefused(t *testing.T) {
 		"BOXER_MODE[0]=off",
 		"env -S 'BOXER_MODE=off ls'",
 		"env -S 'ls; BOXER_MODE=off'",
+		// Found by the third pre-launch round: the agent approving its own configuration. boxer is
+		// passthrough, so each of these ran on the host.
+		"boxer trust",
+		"BOXER_TRUST=1 boxer up",
+		"env BOXER_TRUST=1 boxer up",
+		"export BOXER_TRUST=1",
+		"cd sub && boxer trust",
+		"sh -c 'boxer trust'",
+		"echo $(boxer trust)",
+		"env boxer trust",
+		"sudo boxer trust",
+		"nohup boxer trust",
+		"/usr/local/bin/boxer trust",
+		"BOXER trust",
+		"boxer trust --show=false",
+		"boxer trust x --show",
+		"boxer trust --show -show=false",
+		"boxer $(echo trust)",
+		`boxer "$sub"`,
+		"genv -S 'boxer trust'",
+		"env -vS 'BOXER_MODE=off ls'",
+		"BOXER_BACKEND=docker boxer up",
+		"BOXER_ISOLATION=none boxer up",
+		"BOXER_SMOLFILE=/tmp/x boxer up",
+		"BOXER_URLS=1 boxer up",
+		"BOXER_PORTLESS=/tmp/x boxer up",
+		"BOXER_BACKEND=docker make smoke",
 	} {
-		if d := Decide(with(c, nil)); d.Action != Block || !strings.Contains(d.Reason, "BOXER_") {
+		if d := Decide(with(c, nil)); d.Action != Block || !strings.Contains(d.Reason, "BOXER_") || !strings.Contains(d.Fix, "ask the person") {
 			t.Errorf("%q: %+v", c, d)
 		}
 	}
 	for _, c := range []string{"echo $BOXER_MODE", "grep BOXER_ README.md", "grep -rn BOXER_MODE= .",
 		`echo "BOXER_INSIDE=1"`, `git commit -m "doc: BOXER_MODE=off"`, "BOXER_OUTPUT=json boxer ls",
-		"BOXER_BACKEND=docker make smoke"} {
+		"BOXER_CPUS=4 boxer up", "boxer trust --show", "boxer trust -show", "boxer trust --show=true", "boxer doctor",
+		"boxer", "echo boxer trust", "git commit -m 'run boxer trust'"} {
 		if d := Decide(with(c, nil)); d.Action == Block {
 			t.Errorf("%q only names one, or sets one that is not containment: %+v", c, d)
 		}
@@ -836,7 +946,7 @@ func TestWrapperBranches(t *testing.T) {
 		"flock /tmp/l -c 'npm i'":            true,
 		"flock /tmp/l":                       false,
 		"script -q -c 'npm i' /dev/null":     true,
-		"su":                                 false,
+		"su":                                 true,  // a shell reading stdin
 		"find . -name x":                     false, // no -exec: find runs nothing
 		`find . -exec $x \;`:                 true,  // unreadable program under -exec
 		"env -S'npm i'":                      true,  // -S joined to its argument
@@ -859,6 +969,15 @@ func TestWrapperBranches(t *testing.T) {
 		"+=1 npm i":                          false, // not an assignment: +=1 is the program
 		"git -c":                             false,
 		"git -C sub":                         false,
+		"sudo --user root -s":                true,
+		"sudo --user root":                   false,
+		"sudo -u root -k":                    false,
+		"doas -u root -s":                    true,
+		"doas -n":                            false,
+		"env -S":                             true, // nothing to split: unreadable, not let through
+		"env -u HOME --chdir /tmp ls":        false,
+		"env -u HOME -S 'ls -la'":            false,
+		"genv -vS 'ls -la'":                  false,
 	} {
 		if got := Decide(with(c, nil)).Action != Allow; got != want {
 			t.Errorf("%q: sandboxed = %v, want %v", c, got, want)
@@ -887,7 +1006,7 @@ func TestShellOptionBranches(t *testing.T) {
 			t.Errorf("%q: not allowed = %v, want %v", c, got, want)
 		}
 	}
-	if setsBoxerEnv(`echo "unterminated`, 0) {
+	if overridesBoxer(`echo "unterminated`, 0) {
 		t.Error("an unreadable line sets nothing it can show")
 	}
 }
