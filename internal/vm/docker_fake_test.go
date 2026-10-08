@@ -1,0 +1,64 @@
+package vm_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BarakChamo/boxer/internal/vm"
+)
+
+// Each runtime's report that it could not start the program, as each printed it for
+// `run -- nosuchprog`, `run -- /nonexist/x` and `run -- /etc`, is the shell's 127 or 126. Text a
+// command printed among other output, or a runtime failure about something else, is not.
+func TestARuntimeThatCouldNotStartTheProgramIsAShellStatus(t *testing.T) {
+	for _, tc := range []struct {
+		prog, text string
+		want       int
+	}{
+		// smolvm
+		{"nosuchprog", "executable file `nosuchprog` not found in $PATH: No such file or directory\n", 127},
+		// docker, on stdout
+		{"nosuchprog", `OCI runtime exec failed: exec failed: unable to start container process: exec: "nosuchprog": executable file not found in $PATH`, 127},
+		{"/nonexist/x", `OCI runtime exec failed: exec failed: unable to start container process: exec: "/nonexist/x": stat /nonexist/x: no such file or directory`, 127},
+		{"/etc", `OCI runtime exec failed: exec failed: unable to start container process: exec: "/etc": is a directory: permission denied`, 126},
+		// podman
+		{"nosuchprog", "Error: crun: executable file `nosuchprog` not found in $PATH: No such file or directory: OCI runtime attempted to invoke a command that was not found\nError: read unixpacket @->/proc/self/fd/15/attach: read: connection reset by peer", 127},
+		{"/nonexist/x", "Error: crun: executable file `/nonexist/x` not found: No such file or directory: OCI runtime attempted to invoke a command that was not found\n", 127},
+		{"/etc", "Error: crun: the path `/etc` is not a regular file: Operation not permitted: OCI permission denied\n", 126},
+		// Apple container
+		{"nosuchprog", "Error: failed to find target executable nosuchprog\nError: failed to start process 1 in container x\n", 127},
+		{"/etc", "Error: failed to exec [/etc] Error Domain=NSPOSIXErrorDomain Code=13 \"Permission denied\"\nError: failed to start process\n", 126},
+		// not a report about prog
+		{"nosuchprog", "Error: failed to find target executable other\n", 0},
+		{"nosuchprog", "lots\nof\ntest\noutput\nnosuchprog not found in $PATH\n", 0},
+		{"cat", "cat: can't open 'x': Permission denied\n", 0},
+		{"sh", "Error: crun: chdir to `/gone`: No such file or directory: OCI runtime attempted to invoke a command that was not found\n", 0},
+		{"nosuchprog", "", 0},
+	} {
+		if got := vm.StartFailure(tc.prog, tc.text); got != tc.want {
+			t.Errorf("%s %q: %d, want %d", tc.prog, tc.text, got, tc.want)
+		}
+	}
+}
+
+// podman exits 127 with its own "Error: " line when the program is missing, and that was read as
+// podman failing: `boxer run -- nosuchprog` said podman was not answering and to start it.
+func TestAMissingProgramOnPodmanIsTheCommandsStatus(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "podman")
+	script := "#!/bin/sh\nfor a; do last=$a; done\ncase \"$last\" in\n" +
+		"nosuchprog) echo 'Error: crun: executable file `nosuchprog` not found in $PATH: No such file or directory: OCI runtime attempted to invoke a command that was not found' >&2; exit 127 ;;\n" +
+		"*) echo 'Error: crun: chdir to `/gone`: No such file or directory: OCI runtime attempted to invoke a command that was not found' >&2; exit 127 ;;\nesac\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := vm.Docker{Bin: bin}
+	if code, err := d.Exec(vm.ExecOpts{Name: "x", Stdin: strings.NewReader("")}, "nosuchprog"); code != 127 || err != nil {
+		t.Errorf("missing program: %d %v", code, err)
+	}
+	// The runtime failing to start something else is still the runtime's failure.
+	if code, err := d.Exec(vm.ExecOpts{Name: "x", Workdir: "/gone", Stdin: strings.NewReader("")}, "sh"); code != 127 || err == nil {
+		t.Errorf("missing workdir: %d %v", code, err)
+	}
+}

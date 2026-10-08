@@ -50,3 +50,32 @@ func TestStartBackendNamesTheInstalledRuntime(t *testing.T) {
 		t.Errorf("CONTAINER_HOST: %q", got)
 	}
 }
+
+// held keeps back only what could still be a runtime's start-failure line, and gives everything
+// else straight through: a prompt that does not end in a newline must not wait for one.
+func TestHeldDelaysOnlyARuntimeStartFailure(t *testing.T) {
+	var b strings.Builder
+	h := &held{w: &b}
+	_, _ = h.Write([]byte("Password: "))
+	if b.String() != "Password: " {
+		t.Fatalf("a prompt was held: %q", b.String())
+	}
+	b.Reset()
+	h = &held{w: &b}
+	_, _ = h.Write([]byte("Error: crun: executable file `x` not found"))
+	if b.String() != "" {
+		t.Fatalf("the runtime's line went through: %q", b.String())
+	}
+	h.release()
+	if b.String() != "Error: crun: executable file `x` not found" {
+		t.Fatalf("released: %q", b.String())
+	}
+	b.Reset()
+	h = &held{w: &b}
+	_, _ = h.Write([]byte("OCI runtime exec failed: x"))
+	h.drop()
+	h.release()
+	if b.String() != "" {
+		t.Fatalf("dropped: %q", b.String())
+	}
+}

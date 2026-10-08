@@ -1716,21 +1716,9 @@ func TestAChangedSetupListRunsOnARunningSandbox(t *testing.T) {
 	}
 }
 
-// A program the sandbox does not have exits 127 on every backend, with a boxer line naming it.
-// The texts are what each runtime printed for `run -- nosuchprog`.
+// A program the sandbox does not have exits 127 on every backend, with a boxer line naming it in
+// place of the runtime's. vm.StartFailure has each runtime's text.
 func TestAMissingProgramExits127(t *testing.T) {
-	for text, want := range map[string]bool{
-		"executable file `nosuchprog` not found in $PATH: No such file or directory\n":                                                        true, // smolvm, 255
-		"OCI runtime exec failed: exec failed: unable to start container process: exec: \"nosuchprog\": executable file not found in $PATH\n": true, // docker
-		"Error: failed to find target executable nosuchprog\nError: failed to start process 1 in container x\n":                               true, // Apple container, 1
-		"Error: failed to find target executable other\n":                                                                                     false,
-		"lots\nof\ntest\noutput\nnosuchprog not found in $PATH\n":                                                                             false,
-		"": false,
-	} {
-		if got := missingProgram("nosuchprog", text); got != want {
-			t.Errorf("%q: %v, want %v", text, got, want)
-		}
-	}
 	// End to end through Run: the fake runs the command on the host, so a program that prints
 	// smolvm's text and exits 255 is what smolvm does.
 	vmtest.Install(t)
@@ -1747,7 +1735,8 @@ func TestAMissingProgramExits127(t *testing.T) {
 	e.Stderr = io.Discard
 	var out, errb bytes.Buffer
 	code, err := e.Run([]string{"ghostprog"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb})
-	if err != nil || code != 127 || !strings.Contains(errb.String(), "boxer: ghostprog: command not found in the sandbox") {
+	if err != nil || code != 127 || !strings.Contains(errb.String(), "boxer: ghostprog: command not found in the sandbox") ||
+		strings.Contains(errb.String(), "executable file") {
 		t.Fatalf("%d %v\n%s", code, err, errb.String())
 	}
 }

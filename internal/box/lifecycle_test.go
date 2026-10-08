@@ -168,7 +168,7 @@ func TestAMissingProgramIsOneLine(t *testing.T) {
 		t.Fatalf("a program's own stderr was changed: %d %q", code, errb.String())
 	}
 	var w bytes.Buffer
-	n := &notFoundLine{w: &w}
+	n := &held{w: &w}
 	if _, _ = n.Write([]byte("Password: ")); w.String() != "Password: " {
 		t.Fatalf("a prompt was held back: %q", w.String())
 	}

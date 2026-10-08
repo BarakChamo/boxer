@@ -348,6 +348,10 @@ func (d Docker) Exec(o ExecOpts, argv ...string) (int, error) {
 	}
 	args = append(args, secretArgs...)
 	args = append(args, o.Name)
+	prog := "" // the program asked for, before a guest PTY wraps it
+	if len(argv) > 0 {
+		prog = argv[0]
+	}
 	if o.TTY && !stdinIsTerminal(o.Stdin) {
 		argv = guestPTY(argv)
 	}
@@ -391,6 +395,12 @@ func (d Docker) Exec(o ExecOpts, argv ...string) (int, error) {
 			if asExitError(err, &ee) && ee.ExitCode() < 0 {
 				return 1, killedCLI(cmd.Path, ee)
 			}
+			if asExitError(err, &ee) && StartFailure(prog, string(head.head)) != 0 {
+				// The runtime saying the program itself is missing or not executable is the
+				// command's failure, as a shell's 127 and 126 are. podman says it on stderr with
+				// its own "Error: " prefix, and was reported as podman not answering.
+				return ee.ExitCode(), nil
+			}
 			if asExitError(err, &ee) {
 				if rerr := runtimeFailure(d, ee.ExitCode(), head, map[int][]string{
 					1:   {"Error response from daemon:"},
@@ -411,6 +421,45 @@ func (d Docker) Exec(o ExecOpts, argv ...string) (int, error) {
 			return 0, nil
 		}
 	}
+}
+
+// StartFailure is the shell status for a runtime's own report that prog could not be started: 127
+// when it is not there, 126 when it is there and cannot be executed, and 0 when text is not such a
+// report. Each runtime words it differently, all of them name the program quoted:
+//
+//	smolvm:    executable file `x` not found in $PATH
+//	docker:    OCI runtime exec failed: ... exec: "x": executable file not found in $PATH (on stdout)
+//	           OCI runtime exec failed: ... exec: "/etc": is a directory: permission denied
+//	podman:    Error: crun: executable file `x` not found in $PATH: ...
+//	           Error: crun: the path `/etc` is not a regular file: Operation not permitted: OCI permission denied
+//	container: Error: failed to find target executable x
+//	           Error: failed to exec [/etc] Error Domain=NSPOSIXErrorDomain Code=13 "Permission denied"
+//
+// Only a short text that names prog quoted: a command that ran and printed a line like it among
+// others, or a runtime failure about something else (a missing working directory), has its own
+// status.
+func StartFailure(prog, text string) int {
+	s := strings.TrimSpace(text)
+	if prog == "" || s == "" || strings.Count(s, "\n") > 2 {
+		return 0
+	}
+	named := false
+	for _, q := range []string{`"` + prog + `"`, "`" + prog + "`", "executable " + prog, "[" + prog + "]"} {
+		named = named || strings.Contains(s, q)
+	}
+	if !named {
+		return 0
+	}
+	low := strings.ToLower(s)
+	switch {
+	case strings.Contains(low, "not found in $path"), strings.Contains(low, "failed to find target executable"),
+		strings.Contains(low, "executable file") && strings.Contains(low, "not found"),
+		strings.Contains(low, "oci runtime exec failed") && strings.Contains(low, "no such file or directory"):
+		return 127
+	case strings.Contains(low, "permission denied") || strings.Contains(low, "not a regular file"):
+		return 126
+	}
+	return 0
 }
 
 // secretFlags passes each GUEST=<host variable> pair by name: `-e GUEST` with the value in the

@@ -2270,16 +2270,20 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	// when they are not. Wrapping each in its own MultiWriter would quietly turn a caller's
 	// single buffer into a concurrent one.
 	so, se := &tail{n: 8 << 10}, &tail{n: 8 << 10}
-	stdout, stderr := io.Writer(io.MultiWriter(o.Stdout, so)), io.Writer(nil)
-	held := &notFoundLine{w: o.Stderr}
-	defer held.release()
+	// The runtime's own line about a program it could not start is held back, so that boxer's
+	// line can stand in for it rather than follow it.
+	ho := &held{w: o.Stdout}
+	he := ho
+	stdout, stderr := io.Writer(io.MultiWriter(ho, so)), io.Writer(nil)
 	if o.Stderr == o.Stdout {
 		se = so
 		stderr = stdout
-		held.release() // one stream stays one stream, in order
 	} else {
-		stderr = io.MultiWriter(held, se)
+		he = &held{w: o.Stderr}
+		stderr = io.MultiWriter(he, se)
 	}
+	defer ho.release()
+	defer he.release()
 	code, sig, serr, err := e.guestExec(vm.ExecOpts{
 		Name: e.Scope.Key, Workdir: e.GuestWorkdir(), Env: e.GuestEnv(), SecretEnv: e.HostSecrets(),
 		Timeout: o.Timeout, TTY: o.TTY, User: e.Cfg.User,
@@ -2297,15 +2301,21 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	if err != nil {
 		err = e.execError(err)
 	}
-	if err == nil && code != 0 && (missingProgram(argv[0], se.String()) || missingProgram(argv[0], so.String())) {
-		// Each runtime says it differently and exits differently: 255 on smolvm, 1 on podman and
-		// Apple container, 127 on docker, which prints it on stdout. A shell says 127, and so does boxer.
-		// smolvm's own line, held back, is dropped: two lines saying one thing.
-		held.drop()
-		fmt.Fprintf(o.Stderr, "boxer: %s: command not found in the sandbox\n", argv[0])
-		code = 127
+	// Each runtime says it differently and exits differently: 255 on smolvm, 1 on Apple container,
+	// 127 or 126 on docker, which prints it on stdout, and on podman. A shell says 127 or 126, and so
+	// does boxer, in its own words instead of the runtime's.
+	if failed := max(vm.StartFailure(argv[0], se.String()), vm.StartFailure(argv[0], so.String())); err == nil && code != 0 && failed != 0 {
+		ho.drop()
+		he.drop()
+		code = failed
+		if failed == 127 {
+			fmt.Fprintf(o.Stderr, "boxer: %s: command not found in the sandbox\n", argv[0])
+		} else {
+			fmt.Fprintf(o.Stderr, "boxer: %s: not executable in the sandbox (a directory, or no execute permission)\n", argv[0])
+		}
 	}
-	held.release()
+	ho.release()
+	he.release()
 	outcome := obs.OK
 	if err != nil || code != 0 {
 		outcome = obs.Failed
@@ -2333,62 +2343,52 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	return code, err
 }
 
-// missingProgram reports a run whose program the runtime could not find, from what the runtime
-// printed: smolvm, docker and podman say "<prog>… not found in $PATH", Apple container "failed to
-// find target executable <prog>". Only a short stderr that names prog: a command that ran and
-// printed a line like it among others has its own exit status.
-func missingProgram(prog, stderr string) bool {
-	s := strings.TrimSpace(stderr)
-	if s == "" || strings.Count(s, "\n") > 2 || !strings.Contains(s, prog) {
-		return false
-	}
-	return strings.Contains(s, "not found in $PATH") || strings.Contains(s, "failed to find target executable")
-}
-
-// smolvmNotFound begins the line smolvm prints, in place of running the command, when it cannot
-// find the program.
-const smolvmNotFound = "executable file `"
-
-// notFoundLine holds back stderr while what has arrived could still be smolvm's one-line "not
-// found in $PATH", so that Run can print its own line instead. Anything else passes at once: a
-// prompt or a partial line that does not begin that way is never held.
-type notFoundLine struct {
-	mu      sync.Mutex
+// held passes a stream through, except while what it has started with could still be a runtime's
+// report that it could not start the program, which is kept until the run ends: dropped when boxer
+// says it in its own words, written out otherwise. Anything else is not delayed by a byte past the
+// write that tells it apart.
+type held struct {
+	mu      sync.Mutex // an interrupted run is abandoned while its copy may still be writing
 	w       io.Writer
 	buf     []byte
 	passing bool
 }
 
-func (n *notFoundLine) Write(p []byte) (int, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.passing {
-		return n.w.Write(p)
+// startFailurePrefixes are how each runtime's report that it could not start the program begins.
+var startFailurePrefixes = []string{"OCI runtime exec failed", "Error: crun:", "Error: runc:",
+	"Error: failed to find target executable", "Error: failed to exec [", "executable file `"}
+
+func (h *held) Write(p []byte) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.passing {
+		return h.w.Write(p)
 	}
-	n.buf = append(n.buf, p...)
-	k := min(len(n.buf), len(smolvmNotFound))
-	nl := bytes.IndexByte(n.buf, '\n')
-	if string(n.buf[:k]) != smolvmNotFound[:k] || (nl >= 0 && nl != len(n.buf)-1) {
-		n.passing = true
-		if _, err := n.w.Write(n.buf); err != nil {
-			return 0, err
+	h.buf = append(h.buf, p...)
+	for _, pre := range startFailurePrefixes {
+		if len(h.buf) < 1024 && (strings.HasPrefix(string(h.buf), pre) || strings.HasPrefix(pre, string(h.buf))) {
+			return len(p), nil
 		}
-		n.buf = nil
 	}
-	return len(p), nil
+	h.passing = true
+	_, err := h.w.Write(h.buf)
+	h.buf = nil
+	return len(p), err
 }
 
-// release writes what is held and stops holding; drop discards it instead.
-func (n *notFoundLine) release() { n.end(true) }
-func (n *notFoundLine) drop()    { n.end(false) }
-
-func (n *notFoundLine) end(write bool) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if !n.passing && write {
-		_, _ = n.w.Write(n.buf)
+func (h *held) release() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.passing && len(h.buf) > 0 {
+		_, _ = h.w.Write(h.buf)
 	}
-	n.passing, n.buf = true, nil
+	h.buf, h.passing = nil, true
+}
+
+func (h *held) drop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.buf, h.passing = nil, true
 }
 
 // runMarker is set in the environment of every command `Run` starts, to that run's id.
