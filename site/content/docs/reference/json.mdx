@@ -81,6 +81,7 @@ Exit `0` running, `3` stopped, `4` absent, `1` refused.
 | `urls` | Guest port to its [`[urls]`](/docs/reference/configuration#urls) name. Prefer it over `ports`. It does not change between restarts |
 | `events` | The last five events for this scope, when the file telemetry sink is on |
 | `last_run` | The [run record](#run-record), when a command has run |
+| `drift` | The create-time settings `boxer.toml` has changed since the sandbox was made (`image`, `network`, `ports`, `mounts`, `volumes`, `mount_at`, `cpus`, `memory`). Absent when none. They apply only after `boxer up --recreate` |
 
 ### Run record
 

@@ -208,13 +208,21 @@ func (e *Env) fail(err *Error) *Error {
 func (e *Env) Inside() bool { return e.Cfg.Integration == "inside" }
 
 // MountAt is the guest path of the worktree: the host path in inside mode, so every path the
-// harness sees is valid on both sides; the configured mount otherwise.
+// harness sees is valid on both sides; the configured mount otherwise. A sandbox already looked at
+// answers with where its worktree really is: a mount_at changed since it was created does not move
+// the mount, and commands sent to the new path found nothing there.
 func (e *Env) MountAt() string {
 	if e.Inside() {
 		return e.Scope.Root
 	}
+	if e.seen != nil && e.seen.Labels[mountAtLabel] != "" {
+		return e.seen.Labels[mountAtLabel]
+	}
 	return e.Cfg.MountAt
 }
+
+// mountAtLabel records the guest path the worktree was mounted at when the sandbox was created.
+const mountAtLabel = vm.LabelPrefix + "mount_at"
 
 // InsideHooks are supplied by package inside to avoid an import cycle: extra volumes, hosts, and
 // the default image for inside mode.
@@ -420,6 +428,9 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		}
 		ok = false
 	}
+	if ok {
+		e.warnDrift(m)
+	}
 	if !ok {
 		if !allowCreate {
 			return false, e.fail(&Error{Reason: "no sandbox exists for this scope", Cause: "NO_SANDBOX", Scope: e.Scope, Fix: "boxer up"})
@@ -528,6 +539,59 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	return created, e.waitReady()
 }
 
+// settingLabel prefixes the labels that record, as a short hash each, the settings a sandbox was
+// created with.
+const settingLabel = vm.LabelPrefix + "set."
+
+// createdSettings are the settings a backend takes once, at create, and never again: a running
+// sandbox keeps the network, mounts and size it was made with whatever boxer.toml says now.
+func (e *Env) createdSettings() map[string]string {
+	n := e.Cfg.Network
+	vals := map[string]any{
+		"image":    []string{e.Cfg.Image, e.Cfg.Build, e.Cfg.Smolfile},
+		"network":  []any{n.Mode, n.AllowedHosts(), n.DNS},
+		"ports":    n.Ports,
+		"mounts":   e.Cfg.Mounts,
+		"volumes":  e.Cfg.Volumes,
+		"mount_at": e.Cfg.MountAt,
+		"cpus":     e.Cfg.CPUs,
+		"memory":   e.Cfg.Memory,
+	}
+	out := make(map[string]string, len(vals))
+	for k, v := range vals {
+		sum := sha256.Sum256(fmt.Appendf(nil, "%q", v))
+		out[k] = hex.EncodeToString(sum[:4])
+	}
+	return out
+}
+
+// Drift names the create-time settings boxer.toml has changed since m was created. A sandbox
+// created before boxer recorded them has nothing to compare and reports none.
+func (e *Env) Drift(m vm.Machine) []string {
+	var changed []string
+	for k, v := range e.createdSettings() {
+		if was, ok := m.Labels[settingLabel+k]; ok && was != v {
+			changed = append(changed, k)
+		}
+	}
+	sort.Strings(changed)
+	return changed
+}
+
+// warnDrift says so when the sandbox m no longer matches boxer.toml. It does not recreate: that
+// throws away whatever is installed in the sandbox, which is the person's call to make.
+func (e *Env) warnDrift(m vm.Machine) {
+	if d := e.Drift(m); len(d) > 0 {
+		fmt.Fprintln(e.Stderr, DriftWarning(d))
+	}
+}
+
+// DriftWarning is the line that names the settings a sandbox has not picked up.
+func DriftWarning(changed []string) string {
+	return "boxer: warning: boxer.toml changed " + strings.Join(changed, ", ") +
+		" since this sandbox was created, and the sandbox still runs with the old settings; fix: boxer up --recreate"
+}
+
 // refusal is what create would refuse without asking the backend: a setting this backend cannot
 // honour, or a value that cannot be read. A recreate asks first, because it deletes the working
 // sandbox before creating, and a refusal after the delete left nothing at all.
@@ -587,6 +651,10 @@ func (e *Env) create() (err error) {
 		vm.LabelPrefix + "isolation":   e.Scope.Isolation,
 		vm.LabelPrefix + "root":        e.Scope.Root,
 		vm.LabelPrefix + "integration": e.Cfg.Integration,
+		mountAtLabel:                   e.MountAt(),
+	}
+	for k, v := range e.createdSettings() {
+		labels[settingLabel+k] = v
 	}
 	// Who this sandbox belongs to. The identity is already in the scope key, but a hash cannot be
 	// read back: without these labels a listing can say "sb-4f2a" and not "Claude Code, session

@@ -23,6 +23,12 @@ test = "npm test"
 Every key is optional. `boxer doctor` prints each resolved value and the file or variable it came
 from.
 
+Some keys are fixed when the sandbox is created: `image`, `build`, `smolfile`, `network.mode`,
+`network.allow_hosts`, `network.dns`, `network.ports`, `mounts`, `volumes`, `mount_at`, `cpus`
+and `memory`. Changing one does not change a sandbox that already exists. `up`, `run` and
+`status` print a `boxer: warning:` naming each one that changed, and `boxer up --recreate` applies
+them.
+
 ## Files and precedence
 
 boxer merges these in order, each overriding the one before.

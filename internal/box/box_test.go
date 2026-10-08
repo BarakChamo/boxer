@@ -1532,6 +1532,49 @@ func TestBoxersGitRunsNothingTheRepositoryNames(t *testing.T) {
 	}
 }
 
+// A setting the backend takes only at create, changed under a running sandbox, is named with the
+// fix rather than silently ignored, and the worktree is still reported where it really is.
+func TestAChangedCreateTimeSettingIsNamed(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	e.Stderr = &errb
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(errb.String(), "changed") {
+		t.Fatalf("a fresh sandbox has drifted: %s", errb.String())
+	}
+	was := e.MountAt()
+	e2, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2.Stderr = &errb
+	e2.Cfg.Network.Mode = "off"
+	e2.Cfg.MountAt = "/src"
+	if _, err := e2.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errb.String(), "changed mount_at, network since") || !strings.Contains(errb.String(), "fix: boxer up --recreate") {
+		t.Fatalf("no drift warning:\n%s", errb.String())
+	}
+	if e2.MountAt() != was {
+		t.Fatalf("the worktree is reported at %s, but it is mounted at %s", e2.MountAt(), was)
+	}
+	errb.Reset()
+	if _, err := e2.Ensure(true, true); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(errb.String(), "changed") || e2.MountAt() != "/src" {
+		t.Fatalf("after --recreate: %s at %s", errb.String(), e2.MountAt())
+	}
+}
+
 // noAllowlist is the fake smolvm declaring what docker declares: no per-host egress allowlist.
 type noAllowlist struct{ vm.Client }
 

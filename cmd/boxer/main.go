@@ -681,6 +681,9 @@ type statusJSON struct {
 	// LastRun is what the last command in this scope did, when one has been recorded. It is what
 	// `boxer capsule new` would capture.
 	LastRun *box.RunRecord `json:"last_run,omitempty"`
+	// Drift names the create-time settings boxer.toml has changed since the sandbox was made;
+	// they take effect only with `boxer up --recreate`.
+	Drift []string `json:"drift,omitempty"`
 }
 
 // Exit codes of `boxer status`.
@@ -732,6 +735,9 @@ func statusCmd(e *box.Env, asJSON bool, stdout, stderr io.Writer) int {
 		s.Resources = &r
 		s.Ports = box.PortsOf(m)
 		s.URLs = e.URLs(m)
+		if s.Drift = e.Drift(m); len(s.Drift) > 0 {
+			fmt.Fprintln(stderr, box.DriftWarning(s.Drift))
+		}
 		if s.Labels == nil {
 			s.Labels = map[string]string{}
 		}
