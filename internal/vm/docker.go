@@ -471,6 +471,11 @@ func StartFailure(prog, text string) int {
 	if prog == "" || s == "" || strings.Count(s, "\n") > 2 {
 		return 0
 	}
+	// smolvm alone does not name the program when it is there and cannot be executed (a file
+	// without the execute bit, a directory), and exits 255; the whole of its stderr is this line.
+	if s == "open executable: Permission denied" || s == "open executable: Operation not permitted" {
+		return 126
+	}
 	named := false
 	for _, q := range []string{`"` + prog + `"`, "`" + prog + "`", "executable " + prog, "[" + prog + "]"} {
 		named = named || strings.Contains(s, q)

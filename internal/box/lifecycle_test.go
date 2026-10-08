@@ -297,6 +297,26 @@ func TestBusyHostPorts(t *testing.T) {
 	}
 }
 
+// smolvm does not name a program that is there and cannot be executed; it says only "open
+// executable: ..." and exits 255. That is 126 with boxer's line, as on every other backend.
+func TestANonExecutableProgramExits126(t *testing.T) {
+	bin := t.TempDir()
+	for name, why := range map[string]string{"noexec": "Permission denied", "adir": "Operation not permitted"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\necho 'open executable: "+why+"' >&2\nexit 255\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	e, _ := lifecycleEnv(t, "")
+	for _, prog := range []string{"noexec", "adir"} {
+		var out, errb bytes.Buffer
+		code, err := e.Run([]string{prog}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb})
+		if err != nil || code != 126 || errb.String() != "boxer: "+prog+": not executable in the sandbox (a directory, or no execute permission)\n" {
+			t.Fatalf("%s: %d %v %q", prog, code, err, errb.String())
+		}
+	}
+}
+
 // An interrupted step waits for its stop in the sandbox, but not for ever and not past a second
 // signal: a sandbox that no longer answered held boxer until it was killed.
 func TestTheStopOfAnInterruptedStepIsBounded(t *testing.T) {

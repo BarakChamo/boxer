@@ -2632,7 +2632,7 @@ type held struct {
 }
 
 // startFailurePrefixes are how each runtime's report that it could not start the program begins.
-var startFailurePrefixes = []string{"OCI runtime exec failed", "Error: crun:", "Error: runc:",
+var startFailurePrefixes = []string{"OCI runtime exec failed", "Error: crun:", "Error: runc:", "open executable: ",
 	"Error: failed to find target executable", "Error: failed to exec [", "executable file `"}
 
 func (h *held) Write(p []byte) (int, error) {
