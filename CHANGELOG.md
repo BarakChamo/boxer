@@ -6,86 +6,122 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-Fixes from a pre-launch test of 1.4.2 against real smolvm, docker, podman and Apple container,
-each finding reproduced and covered by a test that fails without the fix.
+Fixes from two rounds of pre-launch testing of 1.4.2 against real smolvm, docker, podman and Apple
+container, each finding reproduced and covered by a test that fails without the fix. This release
+adds to stable contracts (a flag, JSON fields, causes, exit codes), so it is a minor release under
+[docs/release.md](docs/release.md).
+
+### Added
+- `boxer down --volumes` deletes this worktree's named volumes, even after its sandbox is gone;
+  `down --json` reports `volumes_removed`.
+- `status --json` reports `drift`: settings fixed at create time that `boxer.toml` has since
+  changed. `up`, `run` and `status` warn about them with `fix: boxer up --recreate`.
+- `gc --json` and `gc --dry-run` report what smolvm left behind (`leftover` rows): pack machines,
+  boot processes and machine directories no listing shows.
+- Causes `INTERRUPTED` (boxer was signalled during provisioning; exit 130 or 143) and
+  `UNTRUSTED_CONFIG` (a held-back backend whose fallback is not installed), and `CONFIG_INVALID`,
+  `BACKEND_UNAVAILABLE` and `NO_SUCH_SCOPE` on more commands.
+- `boxer trust` is listed in `boxer --help`, and `trust --show` says whether the configuration is
+  approved.
+
+### Changed
+- **Approvals must be given again.** The trust digest covers more keys, and approvals are kept per
+  worktree, so a configuration approved under 1.4.2 is held back until `boxer trust` runs once more.
+- Only what a repository's `boxer.toml` or `devcontainer.json` adds is held back. Your own
+  `~/.config/boxer/boxer.toml` and `BOXER_*` variables never are.
+- The hook refuses a tool call it cannot read (empty, truncated or non-JSON input; a command, tool,
+  event or `cwd` of the wrong type), where 1.4.2 allowed it. A harmless type change, such as a
+  numeric session id, is still read.
+- On Kimi and DSH, which have no rewrite hook, an intercepted program under another name (`pip3`)
+  or started by a runner (`poetry run python`) is refused, since a PATH shim never sees it.
+- `boxer.toml` refuses values it used to misread: unknown memory units (`4BIG` meant 4G), negative
+  timeouts, a zero `ready_timeout`, unsafe `mount_at` paths, port 0, and duplicate or overlapping
+  host ports. A repository `boxer.toml` or `devcontainer.json` that links outside its repository
+  is refused.
+- A program the sandbox does not have exits 127, and one it cannot execute 126, on every backend,
+  with one `boxer:` line instead of the runtime's. Interrupting `run` or `up` exits 130 or 143.
+- `up` waits for `ready` again after a `NOT_READY`; `run` does not.
+- `pkg/boxer.Open` returns a configuration that does not load as a `*boxer.Error` with cause
+  `CONFIG_INVALID`.
+- `gc --json` always includes `stopped`; refusals leave out empty `scope` and `worktree` lines.
 
 ### Security
 - **Trust is applied before anything reads the configuration.** A refusal carried keys the guest
-  wrote: `mode = "off"` beside an unresolvable scope (`isolation = "subagent"` with
-  `on_missing_id = "fail"`) or `require_worktree = "require"` let intercepted commands run on the
-  host without `boxer trust`. An unapproved `telemetry.path` was written to on the same path, and
-  `boxer shim install` built shims from the unapproved configuration.
-- `network.ports`, `backend`, `isolation`, `integration = "inside"`, `network.dns`, `cache`,
-  `smolfile`, `[urls]` and `telemetry.endpoint` are now held back until approved: a guest could
-  publish a port on every interface, move the sandbox off smolvm, or have the host's harness
-  credentials mounted into the sandbox. `boxer logs` and `boxer watch` no longer read an
-  unapproved `telemetry.path`. Approvals are kept per worktree; approvals given under 1.4.2 must be given
-  again.
-- **The hook fails closed.** Empty, truncated or non-JSON input, or a command, tool, event or
-  `cwd` of the wrong type, was allowed and ran on the host. It is now refused. A harmless type
-  change, such as a numeric session id, is still read.
-- Passthrough `git` and `ssh` are read for the program they are told to run. A git key or
-  variable that names a command line (an editor, pager, ssh command or `!` alias, in any letter
-  case: `Alias.x='!npm i'` got past the 1.4.2 check) is read as one, through `-c`, `git config` and
-  `GIT_*` variables, so `git -c core.pager=cat log` stays on the host and `core.sshCommand=npm` does
-  not. Keys and options boxer cannot follow (`core.fsmonitor`, `filter.*`, `--config-env`,
-  `rebase -x`, `bisect run`, an unknown global option such as the `--attr-source` that hid a later
-  `-c`) and `ssh -o ProxyCommand=`, `LocalCommand=` and `-F` are sandboxed.
-- Intercepted programs match their versioned and alias names: `pip3`, `python3.12`, `node22`,
-  `nodejs`, `go1.22`, `uvx`, `pnpx`, `yarnpkg`, `gmake`, `cargo-*` and `corepack`. Runners
-  (`mise exec`, `poetry run`, `bundle exec`, `aws-vault exec`, `watchexec`, `parallel`, debuggers)
-  are read for the program they start: `poetry run python` is sandboxed, `poetry run black .` is
-  not, and on a harness without a rewrite hook an intercepted program a runner starts is refused,
-  since a PATH shim never sees it. Non-POSIX shells and Copilot's PowerShell commands are
-  sandboxed. `FOO+=1 npm i` no longer runs npm on the host.
-- `boxer integrations` no longer writes anything. With `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or
-  `COPILOT_HOME` set, its user-level check wrote boxer's hooks into the real files.
+  wrote: `mode = "off"` beside an unresolvable scope or `require_worktree = "require"` let
+  intercepted commands run on the host without `boxer trust`. `telemetry.path`, the shims, `logs`,
+  `watch` and `gc` read the unapproved configuration too.
+- More keys are held back until approved: `network.ports`, `network.dns`, `backend`, `isolation`,
+  `integration = "inside"` (which mounts the host's harness credentials), `cache`, `smolfile`,
+  `[urls]`, `telemetry.endpoint`, `enforcement = "hook"`, a shorter `idle_timeout` and a smaller
+  `packs_keep_last` (which would evict other repositories' packs), and every devcontainer
+  `${localEnv:NAME}`: in any form but `"NAME": "${localEnv:NAME}"` it put any host variable into
+  the guest. Until approved, a held host variable resolves as unset.
+- Test reports (`[results] auto`, a task's `junit`) are read only from inside the worktree.
+- `boxer integrations` no longer writes anything; with `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or
+  `COPILOT_HOME` set it wrote boxer's hooks into the real files.
+- The command reader:
+  - reads passthrough `git` and `ssh` for the program they are told to run. A git key or variable
+    that names a command (editor, pager, ssh command, fsmonitor, credential helper, filter, diff or
+    merge driver, `!` alias, in any letter case: `Alias.x='!npm i'` got past the 1.4.2 check) is
+    read as one, through `-c`, `git config` and `GIT_*` variables. Keys and options it cannot
+    follow (`include.path`, `--config-env`, `rebase -x`, `bisect run`, an unknown global option
+    such as the `--attr-source` that hid a later `-c`), `ssh -o ProxyCommand=`, `LocalCommand=`
+    and `-F` are sandboxed.
+  - matches intercepted programs by their versioned and alias names (`pip3`, `python3.12`,
+    `node22`, `nodejs`, `go1.22`, `uvx`, `pnpx`, `yarnpkg`, `gmake`, `cargo-*`, `corepack`), and
+    reads runners (`mise exec`, `poetry run`, `bundle exec`, `aws-vault exec`, `watchexec`,
+    `parallel`, debuggers) for the program they start: `poetry run python` is sandboxed,
+    `poetry run black .` is not.
+  - sandboxes a shell or `source` reading its script from stdin (`sh /dev/stdin <<< 'npm i'`), a
+    prompt variable with a substitution (`PS4='$(npm i)' bash -x`), non-POSIX shells with or
+    without arguments (`echo 'npm i' | pwsh`), `proot`, Copilot's PowerShell commands, and
+    `FOO+=1 npm i`.
+- The security page says plainly that interpreters and schedulers boxer does not intercept
+  (`perl -e`, `osascript`, `expect`, `at`, `tmux send-keys`) run on the host, with what they start.
 
 ### Fixed
-- Only what a repository's `boxer.toml` or `devcontainer.json` adds is held back for approval.
-  Your own `~/.config/boxer/boxer.toml` and `BOXER_*` variables never are, so the documented docker
-  CI job runs again, and a held-back network on docker or podman becomes `off` rather than a
-  refused `allowlist`. `run` prints the held-back warning, and `trust --show` says whether the
-  configuration is approved.
+- The documented docker CI job runs again: a held-back network on docker or podman is `off`, not
+  a refused `allowlist`.
 - `capsule new` writes the patch for a dirty worktree again; 1.4.2's git hardening made `git diff`
   fail on git 2.50, silently.
 - `boxer run` no longer hangs on smolvm when stdin is `/dev/null`, as it is under most agents.
-- Interrupting `boxer run` stops the command in the sandbox and exits 130 or 143. Interrupting
-  `boxer up` while it caches an image no longer leaves an orphaned `pack-*` VM, its directory and
-  a pack lock; orphans left by earlier releases are reclaimed before every image cache and by `gc`,
-  and so is a smolvm `_boot-vm` process left running after its machine was deleted, which a host
-  had ten of, up to twelve days old.
-- `up --recreate` refuses a configuration the backend cannot make before deleting the sandbox.
-- `up`, `run` and `status` warn when `boxer.toml` changes a setting fixed at create time, such as
-  the network, and `status --json` reports it as `drift`. A changed `setup` list runs on the next
-  command.
-- `down`, `stop` and `rm` report an unavailable backend with `BACKEND_UNAVAILABLE` and a runnable
-  fix, in JSON under `--json`. A missing program exits 127 on every backend. Rebuilds no longer
-  leak image tags. `boxer down --volumes` deletes this worktree's volumes, even after the sandbox
-  is gone.
-- smolvm failures report smolvm's own error lines rather than its last progress line. The MCP
-  server answers an oversized request with an error and keeps serving.
-- `boxer install` edits JSON in place, keeping key order, indent, line endings, BOM and number
-  precision, so install then uninstall gives the same bytes back. It checks every file before
-  writing any, refuses JSONC or a Codex `config.toml` it would break with a fix line, edits a
-  symlinked settings file at its target, edits an existing `opencode.jsonc`, and removes boxer
-  hook groups older releases left on other events.
+- Interrupting `run` stops the command in the sandbox on every backend; on Apple container it hung.
+  Interrupting setup stops it in the sandbox, and it runs again on the next command.
+- `up --recreate` and `--rebuild` check the backend can make the new configuration and get its
+  image before deleting the sandbox; one that cannot leaves the sandbox as it was.
+- An interrupted create or image cache leaves no smolvm machine, directory, staging directory,
+  boot process or pack lock. `down` and `gc` reclaim ones earlier releases left, including the
+  `_boot-vm` processes smolvm leaves for a deleted machine.
+- A changed `setup` list runs on the next command; a changed `start` list says `boxer restart`.
+- Drift is reported only when a setting changed, not its spelling or order.
+- `down`, `stop` and `rm`, by name or by filter, report an unavailable backend with
+  `BACKEND_UNAVAILABLE` and a fix that names the runtime this machine has (OrbStack, Docker.app,
+  colima) and a `DOCKER_HOST` or `CONTAINER_HOST` that points elsewhere. podman no longer reports a
+  missing program as podman not answering.
+- Rebuilds no longer leak image tags on any backend, and run records name the full tag.
+- A devcontainer `remoteUser` created by `onCreateCommand` works; a missing one is named.
+- `boxer-bash` works when stdin is not a terminal, as harnesses run it, on docker, podman and
+  Apple container.
+- `boxer install` and `uninstall` edit JSON in place, keeping key order, indent, line endings, BOM
+  and number precision; a refusal or failed write leaves every file of every harness named as it
+  was. A user hook that mentions boxer is kept, an older AGENTS.md section is refreshed, a disabled
+  git hook is not enabled, JSONC and a Codex `config.toml` it would break are refused with a fix,
+  a symlinked settings file is edited at its target, and boxer groups older releases left on
+  other events are removed.
 - `boxer integrations` reports each harness by its own entries in the current worktree, and finds
   the git hook where git runs it. Under husky 9, `boxer install git` writes `.husky/post-checkout`,
   and the documented husky snippet no longer fails on `git checkout -- file`.
-- `boxer.toml` refuses values it misread: unknown memory units (`4BIG` meant 4G), negative
-  timeouts, a zero `ready_timeout`, unsafe `mount_at` paths, port 0, and duplicate or overlapping
-  host ports. `[::0]:8080:3000` now loads. Configuration errors are `boxer:` refusals naming the
-  file and key, with `cause: CONFIG_INVALID` under `--json`. An unknown `BOXER_OUTPUT` warns.
-- Error lines: `down --scope` with an unknown name gives `NO_SUCH_SCOPE`, `NO_SUCH_TASK` points to
-  `boxer tasks`, a bare repository is named as one, `run -c` without a line prints run's usage
-  only, and `shim install --harness` takes `claude-code` and `gemini-cli`.
+- smolvm failures report smolvm's own error lines rather than its last progress line. The MCP
+  server answers an oversized request with an error and keeps serving.
+- Error lines: `NO_SUCH_TASK` points to `boxer tasks`, a bare repository is named as one, a host
+  port clash names the port, `run -c` without a line prints run's usage, `shim install --harness`
+  takes `claude-code` and `gemini-cli`, and `gc` says when it has nothing to reclaim.
 - `evals/smoke.sh` keeps its state apart from the host's: its exit trap ran `boxer down --all`,
   which deleted every boxer sandbox on the machine, and its `gc --all` cells reaped the
-  operator's stopped sandboxes and packs. Those cells now skip by name on a host with other
-  sandboxes.
+  operator's stopped sandboxes and packs. Those cells now skip by name on a host with others.
 - The release gate's skill validator is `skills-ref` from PyPI; `@agentskills/skills-ref` does not
-  exist on npm, and CI hid the failure.
+  exist on npm, and CI hid the failure. Several tests that failed only on a loaded host under
+  `-race` wait long enough now.
 
 ## [1.4.2] - 2026-10-08
 
