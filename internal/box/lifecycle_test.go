@@ -1,6 +1,7 @@
 package box
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -70,5 +71,64 @@ func TestAnInterruptedSetupRunsAgainOnTheNextCommand(t *testing.T) {
 	}
 	if _, err := os.Stat(again); err != nil {
 		t.Fatal("the interrupted setup did not run again on the next command")
+	}
+}
+
+// up does not report a sandbox up whose last `ready` failed: it waits for ready again. run does
+// not, so a service that never comes up does not hold every command for ready_timeout.
+func TestUpWaitsForReadyAgainAfterNotReady(t *testing.T) {
+	flag := filepath.Join(t.TempDir(), "ready")
+	e, log := lifecycleEnv(t, "ready = \"test -f "+flag+"\"\nready_timeout = \"200ms\"\n")
+	var be *Error
+	if _, err := e.Ensure(true, false); !errors.As(err, &be) || be.Cause != "NOT_READY" {
+		t.Fatalf("want NOT_READY, got %v", err)
+	}
+	before, _ := os.ReadFile(log)
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatalf("run must not wait for ready again: %v", err)
+	}
+	if b, _ := os.ReadFile(log); strings.Contains(string(b[len(before):]), "test -f "+flag) {
+		t.Fatal("run probed ready again")
+	}
+	e.RetryFailedSetup() // what `up` does
+	if _, err := e.Ensure(true, false); !errors.As(err, &be) || be.Cause != "NOT_READY" {
+		t.Fatalf("up reported a sandbox up whose ready still fails: %v", err)
+	}
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if provisioned(e.Scope.Key) != "ok" {
+		t.Fatalf("provisioned %q once ready passed", provisioned(e.Scope.Key))
+	}
+}
+
+// A `start` list changed under a running sandbox launches nothing until a restart, and says so
+// until one has.
+func TestAChangedStartListNamesRestart(t *testing.T) {
+	e, _ := lifecycleEnv(t, "")
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	e.Stderr = &out
+	e.Cfg.Start = []string{"echo serving"}
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "`start` list changed") || !strings.Contains(out.String(), "fix: boxer restart") {
+		t.Fatalf("no hint that start changed: %q", out.String())
+	}
+	if err := e.RestartServices(); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("still warning after the restart: %q", out.String())
 	}
 }

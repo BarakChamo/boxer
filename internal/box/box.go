@@ -91,6 +91,9 @@ type Env struct {
 	// built is what buildImage produced this command: the tag, or on smolvm the archive, which
 	// only exists once the build has run and so cannot be predicted by Image beforehand.
 	built string
+	// retry provisions a running sandbox again when its setup failed or its services did not
+	// come up last time. See RetryFailedSetup.
+	retry bool
 }
 
 // Resolve builds an Env for cwd. harness may be empty; id fields may be empty.
@@ -495,7 +498,8 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		// `ls` and `gc` can still tell this machine apart from one boxer did not create.
 		vm.RecordOwned(e.VM, e.Scope.Key)
 		created = true
-	} else if m.Running() && provisioned(e.Scope.Key) != "" && provisionedSetup(e.Scope.Key, setupHash(e.Cfg)) {
+	} else if p := provisioned(e.Scope.Key); m.Running() && p != "" && (!e.retry || p == "ok") && provisionedSetup(e.Scope.Key, setupHash(e.Cfg)) {
+		e.warnStartChanged()
 		// A running sandbox's routes are registered, but the proxy serving them may not be: it
 		// does not survive a reboot or a crash. Checking is a pid-file read; starting it is paid
 		// only when it is actually down.
@@ -508,7 +512,9 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	}
 	// Cleared before provisioning and set once setup has run, so a sandbox whose setup failed or
 	// was interrupted is provisioned again by the next command rather than taken as ready because
-	// it is running. A running one is not started again.
+	// it is running. A running one is not started again. Which `start` list its services run is
+	// kept: they are still running it.
+	launched := provisionedField(e.Scope.Key, 2)
 	setProvisioned(e.Scope.Key, "")
 	if ok && m.Running() {
 		// fall through to the provisioning steps; each skips what is already done
@@ -578,15 +584,36 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		setProvisioned(e.Scope.Key, "failed "+setupHash(e.Cfg))
 		return created, err
 	}
-	// Not after `ready`: a service that never comes up is something an agent needs to run
-	// commands to debug, and holding every command for ready_timeout would stop it.
-	setProvisioned(e.Scope.Key, "ok "+setupHash(e.Cfg))
+	// "unready" until `ready` passes. `run` takes an unready sandbox as provisioned: a service that
+	// never comes up is something an agent needs to run commands to debug, and holding every
+	// command for ready_timeout would stop it. `up` provisions it again and waits for ready, so it
+	// never reports up a sandbox whose last ready failed.
+	setProvisioned(e.Scope.Key, strings.TrimSpace("unready "+setupHash(e.Cfg)+" "+launched))
 	// Services come after the snapshot: a pack should carry what is installed, not a process that
 	// was running when it was taken.
 	if err := e.startServices(); err != nil {
 		return created, err
 	}
-	return created, e.waitReady()
+	if err := e.waitReady(); err != nil {
+		return created, err
+	}
+	restamp(e.Scope.Key, "ok", "")
+	e.warnStartChanged()
+	return created, nil
+}
+
+// startHash names one `start` list.
+func startHash(cfg config.Config) string {
+	h := sha256.Sum256([]byte(strings.Join(cfg.Start, "\x00")))
+	return hex.EncodeToString(h[:4])
+}
+
+// warnStartChanged says so when the `start` list changed after its services were launched. They
+// launch when the sandbox starts, so a running sandbox keeps the old ones until a restart.
+func (e *Env) warnStartChanged() {
+	if was := provisionedField(e.Scope.Key, 2); was != "" && was != startHash(e.Cfg) {
+		fmt.Fprintln(e.Stderr, "boxer: warning: the `start` list changed since the services were launched, and the sandbox still runs the old ones; fix: boxer restart")
+	}
 }
 
 // settingLabel prefixes the labels that record, as a short hash each, the settings a sandbox was
@@ -1606,6 +1633,7 @@ rm -rf ` + serviceDir + `; exit 1`
 
 func (e *Env) startServices() error {
 	if len(e.Cfg.Start) == 0 {
+		restamp(e.Scope.Key, "", startHash(e.Cfg))
 		return nil
 	}
 	out, code, err := vm.Output(e.VM, e.Scope.Key, "", "sh", "-c", startedThisBoot)
@@ -1632,6 +1660,7 @@ func (e *Env) startServices() error {
 		}
 	}
 	_, _, _ = vm.Output(e.VM, e.Scope.Key, "", "sh", "-c", bootToken+" > "+startMarker)
+	restamp(e.Scope.Key, "", startHash(e.Cfg))
 	return nil
 }
 
@@ -1736,7 +1765,9 @@ func (e *Env) RestartServices() error {
 	if err := e.startServices(); err != nil {
 		return err
 	}
-	return e.waitReady()
+	err = e.waitReady()
+	restamp(e.Scope.Key, map[bool]string{true: "ok", false: "unready"}[err == nil], "")
+	return err
 }
 
 // startTail is the service's own last words, which are the whole diagnosis when a sandbox does
@@ -2166,13 +2197,10 @@ func (e *Env) fromPackPath() (string, error) {
 	return p, nil
 }
 
-// RetryFailedSetup makes the next Ensure provision a running sandbox again when its setup failed
-// last time. `boxer up` calls it: a person who fixed the cause asks again that way.
-func (e *Env) RetryFailedSetup() {
-	if provisioned(e.Scope.Key) == "failed" {
-		setProvisioned(e.Scope.Key, "")
-	}
-}
+// RetryFailedSetup makes Ensure provision a running sandbox again when its setup failed last
+// time, or its services did not come up. `boxer up` calls it: a person who fixed the cause asks
+// again that way, and up reports a sandbox up only once ready has passed.
+func (e *Env) RetryFailedSetup() { e.retry = true }
 
 // Run executes argv in the guest, provisioning first when policy allows. It returns the exit
 // code to propagate. Errors are *Error and already agent-readable.

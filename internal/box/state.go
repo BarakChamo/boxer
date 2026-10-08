@@ -153,7 +153,7 @@ func HostBackend(cwd string) string {
 }
 
 // provisioned is how the scope's sandbox's last provisioning ended: "ok", "failed" (setup ran and
-// failed), or "" when it never finished, which the next command treats as not provisioned.
+// failed), "unready" (its services did not start or pass `ready`), or "" when it never finished, which the next command treats as not provisioned.
 func provisioned(key string) string {
 	b, err := os.ReadFile(filepath.Join(stateRoot(), "provisioned", key))
 	if err != nil {
@@ -172,6 +172,33 @@ func provisionedSetup(key, setup string) bool {
 	b, _ := os.ReadFile(filepath.Join(stateRoot(), "provisioned", key))
 	f := strings.Fields(string(b))
 	return len(f) < 2 || f[1] == setup
+}
+
+// provisionedField is field n of the scope's provisioning record — outcome, setup hash, and the
+// hash of the `start` list its services run — or "".
+func provisionedField(key string, n int) string {
+	b, _ := os.ReadFile(filepath.Join(stateRoot(), "provisioned", key))
+	if f := strings.Fields(string(b)); len(f) > n {
+		return f[n]
+	}
+	return ""
+}
+
+// restamp rewrites a provisioning record that has a setup hash: its outcome, unless outcome is
+// empty, and the `start` list its services run, unless start is.
+func restamp(key, outcome, start string) {
+	b, _ := os.ReadFile(filepath.Join(stateRoot(), "provisioned", key))
+	f := strings.Fields(string(b))
+	if len(f) < 2 {
+		return
+	}
+	if outcome != "" {
+		f[0] = outcome
+	}
+	if start != "" {
+		f = append(f[:2], start)
+	}
+	setProvisioned(key, strings.Join(f, " "))
 }
 
 func setProvisioned(key, outcome string) {

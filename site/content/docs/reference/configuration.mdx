@@ -536,7 +536,8 @@ setup = ["npm ci"]
 
 Commands run detached every time the sandbox starts, after `setup`. A service that crashes is
 restarted, as [`restart`](#restart) says. Their output goes to `/tmp/boxer-start.log` in the guest. A step that cannot be launched is
-`START_FAILED`.
+`START_FAILED`. A list changed while the sandbox is running takes effect at the next start: `up`
+and `run` print a `boxer: warning:` until `boxer restart` launches it.
 
 ```toml
 start = ["npm run dev"]
@@ -547,7 +548,8 @@ start = ["npm run dev"]
 `string`, default `""`.
 
 A command polled in the guest until it exits 0, before the sandbox is reported up. Empty means no
-wait.
+wait. After a `NOT_READY`, `boxer up` waits for it again; `boxer run` does not, so a service that
+never comes up does not hold every command for `ready_timeout`.
 
 ```toml
 ready = "curl -sf http://127.0.0.1:3000/"
