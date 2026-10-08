@@ -384,6 +384,18 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	// Marked used first: the sweep it starts must not find this sandbox idle and stop it on
 	// the way in, which is the likeliest moment for an idle sandbox to be reclaimed.
 	touchLastUsed(e.Scope.Key)
+	// A call that ends with no sandbox, refused or interrupted before one was made, takes back the
+	// stamp and the lock file it just wrote: they described a sandbox that never existed. After
+	// the unlock, which is why it is deferred first.
+	absent := false
+	defer func() {
+		if err != nil && absent && !created {
+			if _, ok, serr := e.VM.Status(e.Scope.Key); serr == nil && !ok {
+				_ = os.Remove(filepath.Join(stateRoot(), "last-used", e.Scope.Key))
+				removeUnheldLock(filepath.Join(stateRoot(), "locks", e.Scope.Key))
+			}
+		}
+	}()
 	e.ReclaimDetached()
 	unlock, err := lockScope(e.Scope.Key)
 	if err != nil {
@@ -429,6 +441,7 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		}
 		ok = false
 	}
+	absent = !ok
 	if ok {
 		e.warnDrift(m)
 	}
@@ -723,7 +736,9 @@ func (e *Env) create() (err error) {
 		// the bare image. Each is a superset of the one after it.
 		if from = e.envPack(image); from == "" {
 			if from = e.harnessPack(image); from == "" {
-				from = e.packed(image)
+				if from, err = e.packed(image); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -1278,49 +1293,59 @@ func StalePacks(ms []vm.Machine, idle time.Duration, keepLast int) []string {
 // lock. smolvm pulls a registry image again for every machine, and that pull is the slow, flaky
 // step (rate limits, stalled blobs); packing moves it to once per image per host. Any failure
 // falls back to a direct pull so a pack problem never blocks a sandbox. `boxer gc` prunes packs.
-func (e *Env) packed(image string) string {
+// The error is only ever *vm.Interrupted: the person asked boxer to stop, not to pull instead.
+func (e *Env) packed(image string) (string, error) {
 	// First, before the lock, the disk check and the "caching…" line. A backend with no pack
 	// store does none of this, and announcing a cache it will not write is its own small lie.
 	packer, ok := e.VM.(vm.Packer)
 	if !ok {
-		return ""
+		return "", nil
 	}
 	// A local archive or rootfs is not pulled, so a pack of it saves nothing, and smolvm refuses
 	// to pack one: every create printed that refusal and paid for the attempt.
 	if IsLocalImage(image) {
-		return ""
+		return "", nil
 	}
 	side := PackPath(image)
 	stub := strings.TrimSuffix(side, ".smolmachine")
 	if packReady(side) {
-		return side
+		return side, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(side), 0o755); err != nil {
-		return ""
+		return "", nil
 	}
 	unlock, err := lockFile(stub + ".lock")
 	if err != nil {
-		return ""
+		return "", nil
 	}
-	defer unlock()
+	// Through a closure: unlock is replaced once it is released early below.
+	defer func() { unlock() }()
 	if packReady(side) { // packed while we waited
-		return side
+		return side, nil
 	}
 	if free, crowded := packingWouldCrowdTheDisk(e.minFree()); crowded {
 		fmt.Fprintf(e.Stderr, "boxer: not caching %s: %s free, below min_free_gb (%.1f GB). The image is pulled instead; `boxer gc` reclaims space.\n",
 			image, humanBytes(free), e.Cfg.MinFreeGB)
 		e.event(obs.Pack, obs.Skipped, 0, map[string]any{"kind": "image", "image": image, "free_bytes": free})
-		return ""
+		return "", nil
 	}
 	fmt.Fprintf(e.Stderr, "boxer: caching %s (once per host)\n", image)
 	start := time.Now()
 	if _, err := packer.Pack(image, stub); err != nil {
 		e.event(obs.Pack, obs.Failed, time.Since(start), map[string]any{"kind": "image", "image": image})
+		var intr *vm.Interrupted
+		if errors.As(err, &intr) {
+			// The lock of a pack that was never written is not left for gc.
+			unlock()
+			unlock = func() {}
+			removeUnheldLock(stub + ".lock")
+			return "", err
+		}
 		fmt.Fprintf(e.Stderr, "boxer: image cache failed, pulling directly: %v\n", err)
-		return ""
+		return "", nil
 	}
 	e.event(obs.Pack, obs.OK, time.Since(start), map[string]any{"kind": "image", "image": image, "path": side})
-	return side
+	return side, nil
 }
 
 // GuestEnv is the repository's own `env` table, as KEY=VALUE. It is configuration, not secrets:

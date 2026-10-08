@@ -194,7 +194,7 @@ func TestAnUnrelatedCreateFailureKeepsThePack(t *testing.T) {
 	e.Stderr = io.Discard
 	image, _ := e.Image()
 	side := PackPath(image)
-	if p := e.packed(image); p != side {
+	if p, _ := e.packed(image); p != side {
 		t.Fatalf("pack: %q", p)
 	}
 	vmtest.FailVerb(t, "machine create", "Error: invalid volume /nope: no such file or directory")

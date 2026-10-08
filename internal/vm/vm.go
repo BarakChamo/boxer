@@ -309,11 +309,86 @@ func (c Client) retryWhileLocked(f func() (string, error)) (string, error) {
 // Pack pulls image once into a .smolmachine at stub+".smolmachine" and returns that path. Machines
 // created --from it boot from pre-extracted layers, so the pull happens once per image instead of
 // once per VM. The executable stub smolvm also writes is removed; only the sidecar is kept.
+//
+// `pack create` boots a throwaway machine of its own, `pack-<its pid>-<time>`, in a process that
+// outlives the CLI and that `machine ls` does not list. A CLI ended by a signal left it running
+// for good, with its disks. So an interrupt here is caught: the signal goes to the CLI, the
+// machine it booted is stopped and its directory removed, and the caller gets *Interrupted to
+// stop on. Ones left by a pack create that died some other way are reclaimed first.
 func (c Client) Pack(image, stub string) (string, error) {
+	c.ReclaimPackMachines()
 	return packAside(stub, func(tmp string) error {
-		_, err := c.output("pack", "create", "-I", image, "-o", tmp, "--no-sign")
-		return err
+		args := []string{"pack", "create", "-I", image, "-o", tmp, "--no-sign"}
+		c.log(args)
+		cmd := c.command(args...)
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+		defer signal.Stop(sigs)
+		if err := cmd.Start(); err != nil {
+			return c.wrap(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case err := <-done:
+			return c.failure(args, err, out.String(), errb.String())
+		case s := <-sigs:
+			_ = cmd.Process.Signal(s)
+			<-done
+			c.reclaimPackMachines(func(pid int) bool { return pid == cmd.Process.Pid })
+			return &Interrupted{Signal: s.(syscall.Signal)}
+		}
 	})
+}
+
+// Interrupted is an operation boxer abandoned because it was sent Signal.
+type Interrupted struct{ Signal syscall.Signal }
+
+func (i *Interrupted) Error() string { return "boxer: interrupted (" + i.Signal.String() + ")" }
+
+// ReclaimPackMachines stops and removes the throwaway machines of `pack create`s that are no
+// longer running, and returns their names. A pid that is alive may be another process by now,
+// and its machine is left alone: a leak is recoverable, and stopping a live pack is not.
+func (c Client) ReclaimPackMachines() []string {
+	return c.reclaimPackMachines(func(pid int) bool { return syscall.Kill(pid, 0) == syscall.ESRCH })
+}
+
+func (c Client) reclaimPackMachines(gone func(pid int) bool) []string {
+	base := smolvmMachinesDir()
+	dirs, _ := filepath.Glob(filepath.Join(base, "*", "name"))
+	var out []string
+	for _, f := range dirs {
+		b, err := os.ReadFile(f)
+		name := strings.TrimSpace(string(b))
+		rest, ok := strings.CutPrefix(name, "pack-")
+		if err != nil || !ok {
+			continue
+		}
+		pidText, _, _ := strings.Cut(rest, "-")
+		pid, err := strconv.Atoi(pidText)
+		if err != nil || pid <= 0 || !gone(pid) {
+			continue
+		}
+		// smolvm stops a pack machine by name but has no record to delete it from, so its
+		// directory goes by hand once the machine is down.
+		_ = c.Stop(name)
+		if os.RemoveAll(filepath.Dir(f)) == nil {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// smolvmMachinesDir is where smolvm keeps each machine's disks, the throwaway ones included: the
+// user cache directory, which is ~/Library/Caches on macOS and $XDG_CACHE_HOME on Linux.
+func smolvmMachinesDir() string {
+	d, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(d, "smolvm", "vms")
 }
 
 // packAside has smolvm write a pack in a hidden directory beside stub and moves it into place only
@@ -545,25 +620,33 @@ func (c Client) output(args ...string) (string, error) {
 	cmd := c.command(args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errb.String())
-		if msg == "" {
-			msg = strings.TrimSpace(out.String())
-		}
-		code := -1
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			code = ee.ExitCode()
-		}
-		if msg == "" {
-			if code == -1 {
-				return "", c.wrap(err) // smolvm never ran: a missing binary, not a refusal
-			}
-			msg = err.Error()
-		}
-		return "", &Error{Verb: args[0], Code: code, Stderr: msg, Kind: classifySmolvm(msg)}
+	if err := c.failure(args, cmd.Run(), out.String(), errb.String()); err != nil {
+		return "", err
 	}
 	return out.String(), nil
+}
+
+// failure turns a finished smolvm invocation into its error, or nil when it succeeded.
+func (c Client) failure(args []string, err error, stdout, stderr string) error {
+	if err == nil {
+		return nil
+	}
+	msg := strings.TrimSpace(stderr)
+	if msg == "" {
+		msg = strings.TrimSpace(stdout)
+	}
+	code := -1
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		code = ee.ExitCode()
+	}
+	if msg == "" {
+		if code == -1 {
+			return c.wrap(err) // smolvm never ran: a missing binary, not a refusal
+		}
+		msg = err.Error()
+	}
+	return &Error{Verb: args[0], Code: code, Stderr: msg, Kind: classifySmolvm(msg)}
 }
 
 func (c Client) wrap(err error) error {

@@ -3,10 +3,13 @@ package vm_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -375,6 +378,88 @@ func TestOnlySmolvmsLastLineIsItsOwn(t *testing.T) {
 	}
 	if vm.SmolvmFailureForTest("output\nError: agent operation failed: connection closed\n") == "" {
 		t.Error("smolvm's own last line was missed")
+	}
+}
+
+// packMachines points the user cache directory, where smolvm keeps machine disks, at a temporary
+// one and returns smolvm's machine directory inside it.
+func packMachines(t *testing.T) string {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "Library", "Caches"))
+	vms := filepath.Join(home, "Library", "Caches", "smolvm", "vms")
+	if err := os.MkdirAll(vms, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return vms
+}
+
+// An interrupted pack stops the throwaway machine smolvm booted for it, which outlives the CLI
+// and which no listing shows, and says it was interrupted rather than failing over to a pull.
+func TestAnInterruptedPackLeavesNoMachine(t *testing.T) {
+	c, log := vmtest.Install(t)
+	vms := packMachines(t)
+	t.Setenv("FAKE_PACK_VMS", vms)
+	t.Setenv("FAKE_PACK_SLEEP", "5")
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Pack("alpine", filepath.Join(t.TempDir(), "p"))
+		done <- err
+	}()
+	for i := 0; ; i++ {
+		if m, _ := filepath.Glob(filepath.Join(vms, "*", "name")); len(m) > 0 {
+			break
+		}
+		if i > 200 {
+			t.Fatal("the fake never booted its pack machine")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	err := <-done
+	var intr *vm.Interrupted
+	if !errors.As(err, &intr) || intr.Signal != syscall.SIGTERM {
+		t.Fatalf("want an interruption, got %v", err)
+	}
+	if left, _ := os.ReadDir(vms); len(left) != 0 {
+		t.Fatalf("the pack machine's directory is still there: %v", left)
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "machine stop -n pack-") {
+		t.Fatalf("the pack machine was not stopped:\n%s", b)
+	}
+}
+
+// A pack machine whose `pack create` is gone is reclaimed; one whose creator is alive, and any
+// other machine, are not.
+func TestOrphanedPackMachinesAreReclaimed(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	vms := packMachines(t)
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for dir, name := range map[string]string{
+		"a": fmt.Sprintf("pack-%d-1", dead.Process.Pid),
+		"b": fmt.Sprintf("pack-%d-1", os.Getpid()),
+		"c": "sb-0123456789ab",
+	} {
+		if err := os.MkdirAll(filepath.Join(vms, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(vms, dir, "name"), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := c.ReclaimPackMachines()
+	if len(got) != 1 || got[0] != fmt.Sprintf("pack-%d-1", dead.Process.Pid) {
+		t.Fatalf("reclaimed %v", got)
+	}
+	for dir, want := range map[string]bool{"a": false, "b": true, "c": true} {
+		if _, err := os.Stat(filepath.Join(vms, dir)); (err == nil) != want {
+			t.Errorf("%s: present=%v, want %v", dir, err == nil, want)
+		}
 	}
 }
 

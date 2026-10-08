@@ -409,7 +409,7 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 		created, err := e.Ensure(true, *recreate || *rebuild)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
-			return 1
+			return failCode(err)
 		}
 		img, why := e.Image()
 		state := "running"
@@ -510,11 +510,21 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 			// The error is the backend's, not the command's, so its status is not the command's
 			// either: podman's 125 for a refused exec would read as a command that exited 125.
 			// Refused or failed is 1, as the exit-code table says.
-			return 1
+			return failCode(err)
 		}
 		return withTestResults(e, chosen, *junitPaths, *failOnTests, started, code, stderr)
 	}
 	return 2
+}
+
+// failCode is the exit status of a command that failed with err: 1, or 128 plus the signal when
+// boxer was interrupted, as a shell reports it.
+func failCode(err error) int {
+	var intr *vm.Interrupted
+	if errors.As(err, &intr) {
+		return 128 + int(intr.Signal)
+	}
+	return 1
 }
 
 func hostRun(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -955,6 +965,14 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		box.PruneURLs(live, box.PruneURLsAfter)
 		box.SweepState(live, time.Now())
+		// The throwaway machine of a `pack create` that was killed, which no listing shows.
+		if c, ok := client.(vm.Client); ok {
+			for _, name := range c.ReclaimPackMachines() {
+				if !*asJSON {
+					fmt.Fprintf(stdout, "deleted %s (left by an interrupted pack create)\n", name)
+				}
+			}
+		}
 	}
 	// Volumes go with their worktree, and only then, whatever happened to the sandbox.
 	for _, key := range box.OrphanVolumes() {

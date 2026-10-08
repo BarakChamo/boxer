@@ -223,6 +223,9 @@ its own repository's `idle_timeout` is stopped, or deleted with
 is provisioning, a parent whose fork child is in use, and a pack a create is using. It never
 deletes a [named pack](#boxer-pack). It looks only at the configured backend; a sandbox left on
 another one after `backend` changed is named the next time this worktree's sandbox is created.
+On smolvm it also stops and removes the machine a killed `pack create` booted, which smolvm does
+not list. boxer does this itself when it is interrupted while caching an image, and before every
+image cache.
 
 | Flag | Default | |
 | --- | --- | --- |

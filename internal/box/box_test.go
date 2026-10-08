@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -542,7 +543,7 @@ func TestUnusablePackIsDeletedAndTheImagePulled(t *testing.T) {
 	if err := os.WriteFile(side, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.packed(image); got != side {
+	if got, _ := e.packed(image); got != side {
 		t.Fatalf("an empty pack must be rewritten, not used: %q", got)
 	}
 
@@ -1619,6 +1620,49 @@ func TestARunWhoseSandboxStoppedIsARefusal(t *testing.T) {
 	var be *Error
 	if !errors.As(err, &be) || be.Cause != "NO_SANDBOX" || !strings.HasPrefix(err.Error(), "boxer: ") {
 		t.Fatalf("want NO_SANDBOX, got %v", err)
+	}
+}
+
+// `boxer up` interrupted while it caches the image stops there, rather than pulling instead, and
+// leaves no state for the sandbox it never made: no pack lock, no last-used stamp, no scope lock.
+func TestAnInterruptedFirstUpLeavesNothing(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	t.Setenv("FAKE_PACK_SLEEP", "2")
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Ensure(true, false)
+		done <- err
+	}()
+	image, _ := e.Image()
+	lock := packLock(PackPath(image))
+	for i := 0; ; i++ {
+		if _, err := os.Stat(lock); err == nil {
+			break
+		}
+		if i > 300 {
+			t.Fatal("the pack never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond) // the pack is under way, its signal handler in place
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
+	var intr *vm.Interrupted
+	if !errors.As(err, &intr) {
+		t.Fatalf("want an interruption, got %v", err)
+	}
+	for _, p := range []string{lock, filepath.Join(stateRoot(), "last-used", e.Scope.Key), filepath.Join(stateRoot(), "locks", e.Scope.Key)} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s was left behind", p)
+		}
 	}
 }
 

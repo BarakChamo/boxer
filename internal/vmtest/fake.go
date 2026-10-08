@@ -120,6 +120,12 @@ case "$verb" in
     # pack create leaves behind, and refuses to build a machine from it.
     # The second line names the guest state this pack carries, kept in the fake's own state: the
     # pack is written somewhere temporary and moved, so nothing may live beside it.
+    # smolvm boots a throwaway machine, pack-<its pid>-<time>, whose directory is all that marks
+    # it; FAKE_PACK_VMS is where it goes, and FAKE_PACK_SLEEP holds the pack open to interrupt.
+    if [ -n "$FAKE_PACK_VMS" ]; then
+      mkdir -p "$FAKE_PACK_VMS/p$$"; echo "pack-$$-1" > "$FAKE_PACK_VMS/p$$/name"
+    fi
+    [ -n "$FAKE_PACK_SLEEP" ] && sleep "$FAKE_PACK_SLEEP" >/dev/null 2>&1
     id=$(printf '%s' "$out" | cksum | cut -d' ' -f1)
     printf 'fake-pack\n' > "$out"; printf 'fake-pack\n%s\n' "$id" > "$out.smolmachine"
     # A pack of a machine carries that machine's guest state. The markers are what decide whether
