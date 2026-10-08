@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [1.5.0] - 2026-10-08
 
-Fixes from two rounds of pre-launch testing of 1.4.2 against real smolvm, docker, podman and Apple
+Fixes from three rounds of pre-launch testing of 1.4.2 against real smolvm, docker, podman and Apple
 container, each finding reproduced and covered by a test that fails without the fix. This release
 adds to stable contracts (a flag, JSON fields, causes, exit codes), so it is a minor release under
 [docs/release.md](docs/release.md). Upgrading: approve each repository's configuration once more
@@ -47,6 +47,14 @@ with `boxer trust` (or set `BOXER_TRUST=1` in CI).
 - `pkg/boxer.Open` returns a configuration that does not load as a `*boxer.Error` with cause
   `CONFIG_INVALID`.
 - `gc --json` always includes `stopped`; refusals leave out empty `scope` and `worktree` lines.
+- `boxer trust --show` names the host variables and the held values, and exits 1 while approval is
+  pending. An agent cannot approve: the hook refuses `boxer trust` (but not `--show`) and setting
+  `BOXER_TRUST`, `BOXER_BACKEND`, `BOXER_ISOLATION`, `BOXER_SMOLFILE`, `BOXER_URLS` or
+  `BOXER_PORTLESS` on a command line, and boxer's messages tell an agent to ask the person.
+- More values are refused at load: a task `timeout` of zero or less, a `network.dns` that is not an
+  address, a relative mount target, an `image` with whitespace, a malformed task name, and a
+  `boxer.toml` or `devcontainer.json` that is not a regular file or is over 1 MB.
+- An unknown `BOXER_OUTPUT` warns; `pack ls` prints times in UTC.
 
 ### Security
 - **Trust is applied before anything reads the configuration.** A refusal carried keys the guest
@@ -80,7 +88,19 @@ with `boxer trust` (or set `BOXER_TRUST=1` in CI).
     without arguments (`echo 'npm i' | pwsh`), `proot`, Copilot's PowerShell commands, and
     `FOO+=1 npm i`.
 - The security page says plainly that interpreters and schedulers boxer does not intercept
-  (`perl -e`, `osascript`, `expect`, `at`, `tmux send-keys`) run on the host, with what they start.
+  (`perl -e`, `osascript`, `expect`, `at`, `tmux send-keys`) run on the host, with what they start,
+  and so do the programs task runners (`just`, `task`, `turbo`, `nx`) start.
+- **An agent could approve its own planted configuration** by running `boxer trust` or
+  `BOXER_TRUST=1 boxer up`, which the hook let through as passthrough.
+- The reader also catches `env -S` in every spelling (and under `genv`), `rsync -e`/`--rsh`/
+  `RSYNC_RSH`, `hash -p`, bare `sudo -s`/`-i`, `su` and `doas -s`, and `xvfb-run`,
+  `dbus-run-session`, `sem`, `ccache`, `distcc`, `perf` and `toybox`. `command -v` and harmless
+  git keys (`url.*.insteadOf`, `remote.*.url`, `submodule.recurse`, `merge.tool`,
+  `core.hooksPath=/dev/null`) stay on the host.
+- `auto_reclaim`, a shorter `reclaim_every` and `prep.target` are held back until approved.
+- A FIFO or other special file as `boxer.toml`, `devcontainer.json` or a test report hung boxer,
+  the hook included; the file boxer checks is now the one it reads. Test-report patterns that are
+  absolute or contain `..` are refused before matching, so a warning no longer lists host paths.
 
 ### Fixed
 - The documented docker CI job runs again: a held-back network on docker or podman is `off`, not
@@ -116,12 +136,35 @@ with `boxer trust` (or set `BOXER_TRUST=1` in CI).
   and the documented husky snippet no longer fails on `git checkout -- file`.
 - smolvm failures report smolvm's own error lines rather than its last progress line. The MCP
   server answers an oversized request with an error and keeps serving.
-- Error lines: `NO_SUCH_TASK` points to `boxer tasks`, a bare repository is named as one, a host
+- Error lines: `NO_SUCH_TASK` points to `boxer tasks` (or a `[tasks]` table), a bare repository is named as one, a host
   port clash names the port, `run -c` without a line prints run's usage, `shim install --harness`
   takes `claude-code` and `gemini-cli`, and `gc` says when it has nothing to reclaim.
 - `evals/smoke.sh` keeps its state apart from the host's: its exit trap ran `boxer down --all`,
   which deleted every boxer sandbox on the machine, and its `gc --all` cells reaped the
   operator's stopped sandboxes and packs. Those cells now skip by name on a host with others.
+- **Round three, lifecycle:** an interrupted `up` deletes the sandbox it had begun, always prints
+  an `INTERRUPTED` refusal, and leaves no machine or boot process holding its ports; `down` ends a
+  sandbox's leftover boot process even when smolvm no longer lists it; `up --recreate` keeps the
+  sandbox when a fixed host port is in use, and every backend refuses a busy host port before
+  creating; a failed command names only the egress refusals it caused; smolvm reports a program it
+  cannot execute as 126; the stop after an interrupt is bounded, and a second signal ends boxer.
+- `boxer run --tty` gives the guest a terminal again when the host has one; 1.5.0's guest-terminal
+  fallback for `boxer-bash` had taken it from every interactive run. `boxer-bash` falls back to `sh`
+  on an image without bash.
+- A plain `up` after a Dockerfile edit names the image the sandbox actually runs and says to
+  `--rebuild`; `up --recreate` with `build` keeps the image it just built.
+- Fixed port forwards appear in `status --json`, `boxer url` and MCP `boxer_status`.
+- No drift warning for another spelling or order of the same ports, mounts or hosts, for memory in
+  other units, or for `network.dns` where the backend ignores it.
+- Install and uninstall: rolling back through a symlinked file keeps the target's mode and puts a
+  removed link back; a rollback restores directory modes; husky 9 hooks without an executable bit
+  are accepted; boxer's section in a CRLF AGENTS.md is found; a file's missing final newline is
+  kept; `shim install DIR --harness` honours the flag; a multi-harness refusal's fix repeats the
+  whole command; in a linked worktree `integrations` reports Codex from the main repository.
+- MCP: a relative `cwd` is taken from the worktree, a batch gets `-32600`, and runs include the
+  JUnit summary. `capsule replay` compares hosts with presets expanded. A docker context other than
+  the runtime's own is named in the fix when docker does not answer. The MCP tests no longer
+  re-execute their own binary, which left a directory behind on every run.
 - The release gate's skill validator is `skills-ref` from PyPI; `@agentskills/skills-ref` does not
   exist on npm, and CI hid the failure. Several tests that failed only on a loaded host under
   `-race` wait long enough now.
