@@ -92,8 +92,8 @@ func findDevcontainer(root string) string {
 // mergeDevcontainer reads path and fills in anything boxer.toml has not already set. It is the
 // lowest layer on purpose: a repository that says both means the boxer file, which is the only
 // way to override a devcontainer value you disagree with.
-func (c *Config) mergeDevcontainer(path, workspace string, hostEnv func(string) (string, bool)) error {
-	raw, err := os.ReadFile(path)
+func (c *Config) mergeDevcontainer(path, root, workspace string, hostEnv func(string) (string, bool)) error {
+	raw, err := readConfigFile(path, root)
 	if err != nil {
 		return err
 	}

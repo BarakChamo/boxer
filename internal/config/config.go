@@ -3,7 +3,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -404,10 +407,7 @@ func loadWith(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool)
 			continue
 		}
 		if dc := findDevcontainer(root); dc != "" {
-			if err := outsideRoot(dc, root); err != nil {
-				return cfg, err
-			}
-			if err := cfg.mergeDevcontainer(dc, workspace, hostEnv); err != nil {
+			if err := cfg.mergeDevcontainer(dc, root, workspace, hostEnv); err != nil {
 				return cfg, cfg.invalid(err)
 			}
 			break
@@ -415,12 +415,7 @@ func loadWith(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool)
 	}
 	dcBuild := cfg.Sources["build"]
 	for _, p := range paths {
-		if root, ok := repoFiles[p]; ok {
-			if err := outsideRoot(p, root); err != nil {
-				return cfg, err
-			}
-		}
-		if err := cfg.merge(p); err != nil {
+		if err := cfg.merge(p, repoFiles[p]); err != nil {
 			return cfg, cfg.invalid(err)
 		}
 	}
@@ -440,28 +435,95 @@ func loadWith(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool)
 	return cfg, cfg.invalid(cfg.Validate())
 }
 
-// outsideRoot refuses a repository file that resolves to somewhere outside root. A missing file is
-// not refused here; the reader that comes next decides what absence means.
-func outsideRoot(p, root string) error {
+// MaxConfigBytes is the most boxer reads of a configuration file. A real one is a few kilobytes;
+// the cap is for a guest that wrote a huge one to stall every command that reads it.
+const MaxConfigBytes = 1 << 20
+
+// Why ReadGuestFile refused a file. Each is wrapped with the path, so errors.Is tells them apart.
+var (
+	ErrOutside    = errors.New("it resolves to a file outside the repository")
+	ErrNotRegular = errors.New("it is not a regular file")
+	ErrTooLarge   = errors.New("it is too large")
+)
+
+// ReadGuestFile reads at most max bytes of p, a file code in the sandbox can write, on the host.
+// A FIFO hung every command that read one (a hook, status, the gc sweep that reads every other
+// repository's file too), so anything but a regular file is refused before a byte is read. With
+// root set, the file must also be inside root: the descriptor that is read is the one checked,
+// because a guest that swapped the path between a check and a second open got a host file read
+// and quoted back in a parse error. A missing file is an error os.IsNotExist recognises.
+func ReadGuestFile(p, root string, max int64) ([]byte, error) {
+	if st, err := os.Lstat(p); err != nil {
+		return nil, err
+	} else if st.Mode()&os.ModeSymlink == 0 && !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w", p, ErrNotRegular)
+	}
+	// Non-blocking, so a path swapped for a FIFO after the Lstat still opens at once; fstat below
+	// refuses it.
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w", p, ErrNotRegular)
+	}
+	if root != "" && !opened(st, p, root) {
+		return nil, fmt.Errorf("%s: %w", p, ErrOutside)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("%s: %w", p, ErrTooLarge)
+	}
+	return b, nil
+}
+
+// opened reports whether st, the file already open, is the one p resolves to inside root now.
+func opened(st os.FileInfo, p, root string) bool {
 	real, err := filepath.EvalSymlinks(p)
 	if err != nil {
-		return nil
+		return false
 	}
 	if r, err := filepath.EvalSymlinks(root); err == nil {
 		root = r
 	}
-	if rel, err := filepath.Rel(root, real); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil
+	rel, err := filepath.Rel(root, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
 	}
-	return &Error{Reason: p + " is a link to a file outside the repository, so boxer did not read it",
-		Fix: "replace " + p + " with a regular file in the repository, then run `boxer doctor`"}
+	at, err := os.Stat(real)
+	return err == nil && os.SameFile(st, at)
+}
+
+// readConfigFile is ReadGuestFile for a configuration file, with each refusal a CONFIG_INVALID.
+func readConfigFile(p, root string) ([]byte, error) {
+	b, err := ReadGuestFile(p, root, MaxConfigBytes)
+	switch {
+	case errors.Is(err, ErrOutside):
+		return nil, &Error{Reason: p + " is a link to a file outside the repository, so boxer did not read it",
+			Fix: "replace " + p + " with a regular file in the repository, then run `boxer doctor`"}
+	case errors.Is(err, ErrNotRegular):
+		return nil, &Error{Reason: p + " is not a regular file (a FIFO, a device or a directory), so boxer did not read it",
+			Fix: "replace " + p + " with a regular file, then run `boxer doctor`"}
+	case errors.Is(err, ErrTooLarge):
+		return nil, &Error{Reason: fmt.Sprintf("%s is larger than %d bytes, so boxer did not read it", p, MaxConfigBytes),
+			Fix: "shorten " + p + ", then run `boxer doctor`"}
+	}
+	return b, err
 }
 
 // LoadFiles is Load with explicit files, for tests and `doctor --config`.
 func LoadFiles(paths ...string) (Config, error) {
 	cfg := Defaults()
 	for _, p := range paths {
-		if err := cfg.merge(p); err != nil {
+		if err := cfg.merge(p, ""); err != nil {
 			return cfg, cfg.invalid(err)
 		}
 	}
@@ -491,6 +553,9 @@ func (e *Error) Error() string {
 func (c *Config) invalid(err error) error {
 	if err == nil {
 		return nil
+	}
+	if e, ok := err.(*Error); ok {
+		return e
 	}
 	reason := err.Error()
 	first := strings.FieldsFunc(reason+" ", func(r rune) bool { return r == ' ' || r == '=' })[0]
@@ -546,8 +611,9 @@ var knownKeys = func() map[string]bool {
 	return m
 }()
 
-func (c *Config) merge(path string) error {
-	data, err := os.ReadFile(path)
+// merge reads one file over c. root is the repository it belongs to, or "" for the user's own.
+func (c *Config) merge(path, root string) error {
+	data, err := readConfigFile(path, root)
 	if os.IsNotExist(err) {
 		return nil
 	}
