@@ -1246,7 +1246,11 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 	if *harnesses != "" {
 		var bins []string
 		for _, h := range strings.Split(*harnesses, ",") {
-			def, ok := inside.Harnesses[strings.TrimSpace(h)]
+			h = strings.TrimSpace(h)
+			def, ok := inside.Harnesses[h]
+			if !ok { // the install name, as every other command spells it: claude-code, gemini-cli
+				def, ok = inside.Harnesses[harnessCLIs[h]]
+			}
 			if !ok {
 				fmt.Fprintf(stderr, "unknown harness %q; known: %s\n", h, strings.Join(inside.Names(), ", "))
 				return 2

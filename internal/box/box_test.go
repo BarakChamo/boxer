@@ -227,6 +227,20 @@ func TestOutsideRepo(t *testing.T) {
 	}
 }
 
+// A bare repository resolves to no toplevel, like a plain directory, but `git init` there is wrong.
+func TestBareRepoSaysSo(t *testing.T) {
+	vmtest.Install(t)
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", "--bare", dir).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	_, err := Resolve(dir, "", scope.Identity{})
+	be, ok := err.(*Error)
+	if !ok || be.Cause != "NO_REPOSITORY" || !strings.Contains(be.Reason, "bare") || !strings.Contains(be.Fix, "git worktree add") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestCreatePacksImageOncePerHost(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	_, log := vmtest.Install(t)

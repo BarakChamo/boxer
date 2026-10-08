@@ -135,6 +135,10 @@ func Resolve(cwd, harness string, id scope.Identity) (*Env, error) {
 		e.Warnings = append(e.Warnings, trustWarn)
 	}
 	if g.Toplevel == "" {
+		// A bare repository has no working tree to mount; `git init` there is the wrong advice.
+		if out, _ := scope.GitCommand(cwd, "rev-parse", "--is-bare-repository").Output(); strings.TrimSpace(string(out)) == "true" {
+			return e, &Error{Reason: "this is a bare repository, which has no working tree to sandbox", Cause: "NO_REPOSITORY", Fix: "git worktree add ../<name> <branch>, then cd there"}
+		}
 		return e, &Error{Reason: "not inside a git repository", Cause: "NO_REPOSITORY", Fix: "cd into a git worktree, or `git init`"}
 	}
 	if !g.Linked {
