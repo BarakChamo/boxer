@@ -223,7 +223,7 @@ func (a Apple) Exec(o ExecOpts, argv ...string) (int, error) {
 	// -i for the same reason docker gets it: without it stdin is closed, and `boxer run -- wc -l`
 	// reads nothing from a pipe.
 	args := []string{"exec", "-i", "-e", InsideEnv + "=1"}
-	if o.TTY {
+	if o.TTY && stdinIsTerminal(o.Stdin) {
 		args = append(args, "-t")
 	}
 	if o.User != "" {
@@ -244,6 +244,9 @@ func (a Apple) Exec(o ExecOpts, argv ...string) (int, error) {
 	}
 	args = append(args, secretArgs...)
 	args = append(args, o.Name)
+	if o.TTY && !stdinIsTerminal(o.Stdin) { // container refuses -t then too (ENOTTY): see guestPTY
+		argv = guestPTY(argv)
+	}
 	// Not with a terminal: `timeout` runs the command in a process group of its own, out of the
 	// terminal's foreground, and an interactive program stops on its first read.
 	if o.Timeout > 0 && !o.TTY {

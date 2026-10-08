@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 // Docker drives an OCI daemon — `docker`, or anything that speaks its CLI. It is boxer's second
@@ -280,9 +282,39 @@ func (d Docker) Delete(name string) error {
 	return err
 }
 
+// stdinIsTerminal reports whether the runtime CLI's stdin will be a terminal: os/exec hands it a
+// file as it is, and anything else through a pipe. The kernel is asked for terminal attributes, as
+// cli.IsTerminal does (the core may not import the CLI): /dev/null is a character device too.
+func stdinIsTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	var t syscall.Termios
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), getTermios, uintptr(unsafe.Pointer(&t)))
+	return errno == 0
+}
+
+// guestPTY gives argv a terminal inside the guest, for a caller that asked for one over a stdin
+// that is not a terminal. docker and podman refuse `exec -t` then ("cannot attach stdin to a
+// TTY-enabled container because stdin is not a terminal"), and that is exactly how a harness
+// drives boxer-bash: over pipes, wanting a prompt. script(1) opens the terminal in the guest
+// instead and keeps the command's exit status (-e). An image without it (Alpine's busybox has
+// none) runs the command without a terminal, and says so.
+func guestPTY(argv []string) []string {
+	q := make([]string, len(argv))
+	for i, a := range argv {
+		q[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	line := `if command -v script >/dev/null 2>&1; then exec script -qec "$1" /dev/null; fi
+echo "boxer: warning: the guest has no script(1) to open a terminal with, so this runs without one" >&2
+shift; exec "$@"`
+	return append([]string{"sh", "-c", line, "boxer-pty", strings.Join(q, " ")}, argv...)
+}
+
 func (d Docker) Exec(o ExecOpts, argv ...string) (int, error) {
 	args := []string{"exec", "-i", "-e", InsideEnv + "=1"}
-	if o.TTY {
+	if o.TTY && stdinIsTerminal(o.Stdin) {
 		args = append(args, "-t")
 	}
 	if o.User != "" {
@@ -306,6 +338,9 @@ func (d Docker) Exec(o ExecOpts, argv ...string) (int, error) {
 	}
 	args = append(args, secretArgs...)
 	args = append(args, o.Name)
+	if o.TTY && !stdinIsTerminal(o.Stdin) {
+		argv = guestPTY(argv)
+	}
 	// Not with a terminal: `timeout` runs the command in a process group of its own, out of the
 	// terminal's foreground, and an interactive program stops on its first read.
 	if o.Timeout > 0 && !o.TTY {

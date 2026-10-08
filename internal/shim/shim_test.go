@@ -78,6 +78,25 @@ func TestShellWrapperExecsBashInTheSandbox(t *testing.T) {
 	if strings.Contains(string(out), "PROMPT_COMMAND=") {
 		t.Fatalf("an unset PROMPT_COMMAND was passed anyway: %q", out)
 	}
+	// Only an interactive shell is forced a terminal. `-c` is how harnesses call a shell, over a
+	// stdin that is not a terminal, and docker refused the forced one outright.
+	for _, tc := range []struct {
+		args []string
+		tty  bool
+	}{
+		{[]string{"-c", "echo hi"}, false},
+		{[]string{"-lc", "echo hi"}, false},
+		{[]string{"script.sh"}, false},
+		{[]string{"--norc"}, true},
+		{nil, true},
+	} {
+		cmd = exec.Command(path, tc.args...)
+		cmd.Env = []string{"PATH=" + bindir + ":/usr/bin:/bin"}
+		out, _ = cmd.Output()
+		if strings.Contains(string(out), "boxer run --tty --") != tc.tty {
+			t.Errorf("%q: want a forced terminal %v, got %q", tc.args, tc.tty, out)
+		}
+	}
 }
 
 // A boxer that resolves its own shims calls into itself: the shim runs `boxer run`, and the inner

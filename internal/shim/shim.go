@@ -155,10 +155,19 @@ func DefaultDir() string {
 // after it arrives. Without rc files the environment's prompt is the one that survives.
 // Any harness that lets you name its shell binary (OpenHands' terminal tool, for one) runs every
 // command in the sandbox with no other integration. boxer run passes the PTY through.
+//
+// Only an interactive shell is given a terminal it did not have. `boxer-bash -c '<line>'` and
+// `boxer-bash script.sh` are how most harnesses call a shell, they print no prompt, and a forced
+// terminal there echoed piped input back into the output and turned every newline into CRLF;
+// `boxer run` still gives them one when the caller's own stdin and stdout are terminals.
 const shellTemplate = `#!/bin/sh
 # boxer shell wrapper: the sandbox's bash, for harnesses with a configurable shell path.
 export PATH
-exec boxer run --tty -- env \
+tty=--tty
+for a in "$@"; do
+  case $a in --*) ;; -*c*) tty=; break ;; -*) ;; *) tty=; break ;; esac
+done
+exec boxer run $tty -- env \
   ${PROMPT_COMMAND+PROMPT_COMMAND="$PROMPT_COMMAND"} ${TERM+TERM="$TERM"} \
   ${GIT_PAGER+GIT_PAGER="$GIT_PAGER"} ${PAGER+PAGER="$PAGER"} \
   bash --noediting --norc "$@"
