@@ -1279,12 +1279,13 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 	harnesses := fs.String("harness", "", "comma-separated harness names: write shims named after their binaries that exec boxer shell")
 	shell := fs.Bool("shell", false, "write boxer-bash: a bash whose every command runs in the sandbox, for harnesses with a configurable shell path")
 	fs.SetOutput(stderr)
-	if err := fs.Parse(args[1:]); err != nil {
+	pos, err := parseAnywhere(fs, args[1:])
+	if err != nil {
 		return 2
 	}
 	dir := shim.DefaultDir()
-	if fs.NArg() > 0 {
-		dir = fs.Arg(0)
+	if len(pos) > 0 {
+		dir = pos[0]
 	}
 	if *shell {
 		path, err := shim.InstallShell(dir)
