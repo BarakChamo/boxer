@@ -338,7 +338,7 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 		if owned, err := vm.OwnsName(hostVM, *scopeName); err != nil {
 			return refuse(err)
 		} else if !owned {
-			return refuse(&box.Error{Reason: fmt.Sprintf("%s has no sandbox boxer made called %q", hostVM.Name(), *scopeName),
+			return refuse(&box.Error{Reason: vm.NotOwned(hostVM, *scopeName).Error(),
 				Cause: "NO_SUCH_SCOPE", Fix: "boxer ls"})
 		}
 		if err := hostVM.Delete(*scopeName); err != nil {
