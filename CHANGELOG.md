@@ -15,22 +15,29 @@ each finding reproduced and covered by a test that fails without the fix.
   `on_missing_id = "fail"`) or `require_worktree = "require"` let intercepted commands run on the
   host without `boxer trust`. An unapproved `telemetry.path` was written to on the same path, and
   `boxer shim install` built shims from the unapproved configuration.
-- `network.ports`, `backend`, `isolation`, `cache`, `smolfile`, `[urls]` and `telemetry.endpoint`
-  are now held back until approved: a guest could publish a port on every interface or move the
-  sandbox off smolvm. Approvals are kept per worktree; approvals given under 1.4.2 must be given
+- `network.ports`, `backend`, `isolation`, `integration = "inside"`, `network.dns`, `cache`,
+  `smolfile`, `[urls]` and `telemetry.endpoint` are now held back until approved: a guest could
+  publish a port on every interface, move the sandbox off smolvm, or have the host's harness
+  credentials mounted into the sandbox. `boxer logs` and `boxer watch` no longer read an
+  unapproved `telemetry.path`. Approvals are kept per worktree; approvals given under 1.4.2 must be given
   again.
 - **The hook fails closed.** Empty, truncated or non-JSON input, or a command, tool, event or
   `cwd` of the wrong type, was allowed and ran on the host. It is now refused. A harmless type
   change, such as a numeric session id, is still read.
-- Lines where passthrough `git` or `ssh` would run another program are sandboxed: `git -c` keys
-  that name a program in any case (`Alias.x='!npm i'` got past the 1.4.2 check), `--config-env`,
-  `rebase -x`, `bisect run` and similar options, most `GIT_*` variables, and `ssh -o
-  ProxyCommand=`, `LocalCommand=` and `-F`. `GIT_SSH_COMMAND`, `EDITOR` and `PAGER` are read as
-  command lines.
+- Passthrough `git` and `ssh` are read for the program they are told to run. A git key or
+  variable that names a command line (an editor, pager, ssh command or `!` alias, in any letter
+  case: `Alias.x='!npm i'` got past the 1.4.2 check) is read as one, through `-c`, `git config` and
+  `GIT_*` variables, so `git -c core.pager=cat log` stays on the host and `core.sshCommand=npm` does
+  not. Keys and options boxer cannot follow (`core.fsmonitor`, `filter.*`, `--config-env`,
+  `rebase -x`, `bisect run`, an unknown global option such as the `--attr-source` that hid a later
+  `-c`) and `ssh -o ProxyCommand=`, `LocalCommand=` and `-F` are sandboxed.
 - Intercepted programs match their versioned and alias names: `pip3`, `python3.12`, `node22`,
-  `nodejs`, `go1.22`, `uvx`, `pnpx`, `yarnpkg`, `gmake`, `cargo-*` and `corepack`. Version managers
-  and runners (`mise exec`, `poetry run`, `op run`, `nix-shell`, ...) and non-POSIX shells are
-  sandboxed, and so are Copilot's PowerShell commands. `FOO+=1 npm i` no longer runs npm on the host.
+  `nodejs`, `go1.22`, `uvx`, `pnpx`, `yarnpkg`, `gmake`, `cargo-*` and `corepack`. Runners
+  (`mise exec`, `poetry run`, `bundle exec`, `aws-vault exec`, `watchexec`, `parallel`, debuggers)
+  are read for the program they start: `poetry run python` is sandboxed, `poetry run black .` is
+  not, and on a harness without a rewrite hook an intercepted program a runner starts is refused,
+  since a PATH shim never sees it. Non-POSIX shells and Copilot's PowerShell commands are
+  sandboxed. `FOO+=1 npm i` no longer runs npm on the host.
 - `boxer integrations` no longer writes anything. With `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or
   `COPILOT_HOME` set, its user-level check wrote boxer's hooks into the real files.
 

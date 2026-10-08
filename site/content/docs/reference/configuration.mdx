@@ -183,21 +183,30 @@ matches. That includes:
 Text in quotes is text: `git commit -m "fix npm test"` stays on the host. A line boxer cannot read
 goes to the sandbox: an unclosed quote, a wrapper option boxer does not know (it may take a value
 boxer would misread as the program), and an `alias`, whose new name boxer cannot follow. The same
-goes for a passthrough program told to run another one:
+goes for a passthrough program told to run another one in a way boxer cannot read:
 
-- `git -c` with any key but a few display and identity keys (`user.*`, `color.*`, `core.quotepath`
-  and similar), since keys such as `alias.*`, `core.sshCommand`, `core.fsmonitor`, `core.pager` and
-  `credential.helper` name a program; `--config-env` and `--exec-path=`
+- `git -c` or `git config` with a key that runs something boxer cannot follow, such as
+  `core.fsmonitor`, `filter.*` or an unknown key; `--config-env`, `--exec-path=` and a git global
+  option boxer does not know
 - git options that run a command: `rebase -x`, `bisect run`, `submodule foreach`, `filter-branch`,
-  `--upload-pack`, `--receive-pack`, `clone -u`, `--template` and similar
-- any `GIT_` variable but a few harmless ones (`GIT_TERMINAL_PROMPT`, `GIT_AUTHOR_*`,
-  `GIT_COMMITTER_*`, `GIT_TRACE*`, `GIT_DIR` and similar), such as `GIT_CONFIG_PARAMETERS` and
-  `GIT_EXEC_PATH`
-- `ssh -o` with `ProxyCommand`, `LocalCommand`, `KnownHostsCommand`, `Match` and similar options,
-  in any letter case, and `ssh -F` with a file other than `/dev/null`
-- a runner given a program: `mise exec`, `asdf exec`, `poetry run`, `rustup run`, `op run`,
-  `aws-vault exec`, `nix-shell`, `watchexec`, `parallel`, `gdb`, `valgrind` and others
-- `pwsh`, `powershell`, `nu`, `xonsh` and `elvish`, whose languages are not POSIX shell
+  `--upload-pack`, `--receive-pack`, `clone -u`, and `--template` on `init` and `clone`
+- a `GIT_` variable that is neither harmless (`GIT_TERMINAL_PROMPT`, `GIT_AUTHOR_*`, `GIT_TRACE*`,
+  `GIT_SSL_NO_VERIFY`, `GIT_DIR` and similar) nor a command line, such as `GIT_CONFIG_PARAMETERS`
+  and `GIT_EXEC_PATH`
+- `ssh -o` with `ProxyCommand`, `LocalCommand`, `KnownHostsCommand`, `Match` and similar options
+  (a jump host is `ssh -J`, which stays on the host), in any letter
+  case, and `ssh -F` with a file other than `/dev/null`
+- `pwsh`, `powershell`, `nu`, `xonsh` and `elvish`, whose languages are not POSIX shell, and an
+  interactive environment shell such as bare `nix develop` or `poetry shell`, which reads its
+  commands from stdin
+
+Where the program is a command line boxer can read, it is read instead, and the line goes to the
+sandbox only when that program is intercepted: git keys and variables that name an editor, pager,
+ssh command or `!` alias (`core.pager=cat log` stays on the host, `alias.x='!npm i'` does not),
+and runners given a program (`poetry run`, `bundle exec`, `mise exec`,
+`aws-vault exec`, `watchexec`, `parallel`, `hyperfine`, `gdb`, `lldb` and others). `poetry run
+black .` runs on the host; `poetry run python` runs in the sandbox. On a harness without a rewrite
+hook, an intercepted program a runner starts is refused, since a PATH shim never sees it.
 
 boxer does not read git's own configuration files or hooks. A repository's `.git/config` and
 `.git/hooks` run on the host with git. A script run by path (`bash build.sh`,
