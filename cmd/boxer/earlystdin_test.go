@@ -6,7 +6,26 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/BarakChamo/boxer/internal/cli"
 )
+
+// A terminal must reach the runtime CLI as itself: wrapped in a pipe, docker, podman and Apple
+// container could not give the guest a terminal, and `boxer run --tty -- tty` said "not a tty".
+func TestATerminalIsHandedOnAsItIs(t *testing.T) {
+	ptm, tty, err := openPTY()
+	if err != nil {
+		t.Skipf("no pseudo-terminal here: %v", err)
+	}
+	defer ptm.Close()
+	defer tty.Close()
+	if !cli.IsTerminal(tty) {
+		t.Fatal("the pseudo-terminal does not read as a terminal")
+	}
+	if got := readEarly(tty); got != io.Reader(tty) {
+		t.Fatalf("a terminal was wrapped in %T, so the guest gets no terminal", got)
+	}
+}
 
 // The point of readEarly is that input written before anybody reads it is kept rather than lost.
 // A sandbox takes seconds to attach, and a caller that configures its shell immediately after

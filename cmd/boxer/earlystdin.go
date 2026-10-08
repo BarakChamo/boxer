@@ -3,6 +3,8 @@ package main
 import (
 	"io"
 	"os"
+
+	"github.com/BarakChamo/boxer/internal/cli"
 )
 
 // readEarly reads its source from the moment it is called and hands the bytes on when somebody
@@ -26,7 +28,14 @@ import (
 // is a file, so the CLI reads it directly and Wait waits for nothing but the CLI.
 // ponytail: a pipe holds 64 KB before the copy waits; typed input before the guest attaches is
 // far less, and input from a pipe is not lost by waiting.
+//
+// A terminal is handed on as it is. The runtime CLI can give the guest a terminal only when its
+// own stdin is one, and a pipe in front of the terminal turned every interactive `boxer run --tty`
+// into a command without one. The CLI attaches the terminal itself, so nothing typed is lost.
 func readEarly(src io.Reader) io.Reader {
+	if f, ok := src.(*os.File); ok && cli.IsTerminal(f) {
+		return src
+	}
 	r, w, err := os.Pipe()
 	if err != nil {
 		return src
