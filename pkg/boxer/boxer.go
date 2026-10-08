@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BarakChamo/boxer/internal/box"
+	"github.com/BarakChamo/boxer/internal/config"
 	"github.com/BarakChamo/boxer/internal/scope"
 	"github.com/BarakChamo/boxer/internal/vm"
 )
@@ -43,9 +44,16 @@ type Box struct {
 }
 
 // Open resolves the sandbox for cwd (the process working directory when empty). The error is a
-// *Error when boxer refused (no repository, worktree required, scope unresolved).
+// *Error when boxer refused (no repository, worktree required, scope unresolved, a configuration
+// that does not load: CONFIG_INVALID).
 func Open(cwd string, o Options) (*Box, error) {
 	e, err := box.Resolve(cwd, o.Harness, scope.Identity{SessionID: o.SessionID, AgentID: o.AgentID})
+	var berr *Error
+	var cerr *config.Error
+	if !errors.As(err, &berr) && errors.As(err, &cerr) {
+		// The CLI reports this cause from the same error; a caller of the library matches on it.
+		return nil, &Error{Reason: cerr.Reason, Cause: "CONFIG_INVALID", Fix: cerr.Fix}
+	}
 	if err != nil {
 		return nil, err
 	}
