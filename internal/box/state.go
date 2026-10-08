@@ -159,10 +159,19 @@ func provisioned(key string) string {
 	if err != nil {
 		return ""
 	}
-	if s := strings.TrimSpace(string(b)); s != "" {
-		return s
+	if f := strings.Fields(string(b)); len(f) > 0 {
+		return f[0]
 	}
 	return "ok" // an empty file is the form before the outcome was recorded
+}
+
+// provisionedSetup reports whether the scope's last provisioning ran the setup list whose hash is
+// setup. A running sandbox is otherwise taken as ready without looking at setup at all, so a list
+// changed under it never ran. A record from before the hash was kept is taken as matching.
+func provisionedSetup(key, setup string) bool {
+	b, _ := os.ReadFile(filepath.Join(stateRoot(), "provisioned", key))
+	f := strings.Fields(string(b))
+	return len(f) < 2 || f[1] == setup
 }
 
 func setProvisioned(key, outcome string) {

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -542,7 +543,7 @@ func TestUnusablePackIsDeletedAndTheImagePulled(t *testing.T) {
 	if err := os.WriteFile(side, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.packed(image); got != side {
+	if got, _ := e.packed(image); got != side {
 		t.Fatalf("an empty pack must be rewritten, not used: %q", got)
 	}
 
@@ -1203,6 +1204,21 @@ func TestFailedRunNamesTheDeniedHost(t *testing.T) {
 	if strings.Contains(errOut.String(), "ancient.example.com") {
 		t.Fatalf("an older denial must not be blamed on this command:\n%s", errOut.String())
 	}
+	// A denial in the second the previous command ended belongs to it, not to this one: smolvm's
+	// whole-second stamps blamed it on whichever command failed next.
+	errOut.Reset()
+	if code, _ := e.Run([]string{"true"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 0 {
+		t.Fatal("expected success")
+	}
+	rec, _ := ReadRunRecord(e.Scope.Key)
+	vmtest.SetEgress(t, stamp(rec.Time, "previous.example.com"))
+	if code, _ := e.Run([]string{"false"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 1 {
+		t.Fatal("expected failure")
+	}
+	if strings.Contains(errOut.String(), "previous.example.com") {
+		t.Fatalf("the previous command's denial was blamed on this one:\n%s", errOut.String())
+	}
+	vmtest.SetEgress(t, stamp(time.Now().Add(-time.Hour), "ancient.example.com"))
 	// doctor asks what is wrong here, not what went wrong in one command, so it takes the lot.
 	if hosts := DeniedHosts(e.VM, e.Scope.Key, e.Cfg, time.Time{}); len(hosts) != 1 || hosts[0] != "ancient.example.com" {
 		t.Fatalf("the whole history: %v", hosts)
@@ -1531,5 +1547,230 @@ func TestBoxersGitRunsNothingTheRepositoryNames(t *testing.T) {
 	gitState(dir)
 	if _, err := os.Stat(ran); err == nil {
 		t.Fatal("boxer's git status ran a command the repository's config named")
+	}
+}
+
+// A setting the backend takes only at create, changed under a running sandbox, is named with the
+// fix rather than silently ignored, and the worktree is still reported where it really is.
+func TestAChangedCreateTimeSettingIsNamed(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	e.Stderr = &errb
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(errb.String(), "changed") {
+		t.Fatalf("a fresh sandbox has drifted: %s", errb.String())
+	}
+	was := e.MountAt()
+	e2, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2.Stderr = &errb
+	e2.Cfg.Network.Mode = "off"
+	e2.Cfg.MountAt = "/src"
+	if _, err := e2.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errb.String(), "changed mount_at, network since") || !strings.Contains(errb.String(), "fix: boxer up --recreate") {
+		t.Fatalf("no drift warning:\n%s", errb.String())
+	}
+	if e2.MountAt() != was {
+		t.Fatalf("the worktree is reported at %s, but it is mounted at %s", e2.MountAt(), was)
+	}
+	errb.Reset()
+	if _, err := e2.Ensure(true, true); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(errb.String(), "changed") || e2.MountAt() != "/src" {
+		t.Fatalf("after --recreate: %s at %s", errb.String(), e2.MountAt())
+	}
+}
+
+// A run ended by SIGTERM stops the command in the guest, which the runtime's own exec never did,
+// and exits as a shell would: 128 plus the signal, with a boxer line saying what happened.
+func TestAnInterruptedRunStopsTheGuestCommand(t *testing.T) {
+	_, log := vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	var out, errb bytes.Buffer
+	// The fake runs the command in place of smolvm, so its parent is this process: the TERM it
+	// sends is the one a person would.
+	code, err := e.Run([]string{"sh", "-c", "kill -TERM $PPID; exec sleep 5"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb})
+	if err != nil || code != 128+15 {
+		t.Fatalf("want 143 and no error, got %d %v\n%s", code, err, errb.String())
+	}
+	if !strings.Contains(errb.String(), "boxer: interrupted; stopped the command in the sandbox") {
+		t.Fatalf("stderr: %s", errb.String())
+	}
+	b, _ := os.ReadFile(log)
+	if !strings.Contains(string(b), "-e BOXER_RUN=") || !strings.Contains(string(b), "boxer-stop BOXER_RUN=") {
+		t.Fatalf("the command was not marked, or not stopped by its mark:\n%s", b)
+	}
+}
+
+// A sandbox stopped between the check and the command (a `boxer down` in another terminal) is a
+// refusal with a cause, not smolvm's raw "Use 'smolvm machine start'".
+func TestARunWhoseSandboxStoppedIsARefusal(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	vmtest.FailVerb(t, "machine exec", "machine '"+e.Scope.Key+"' is not running. Use 'smolvm machine start'")
+	_, err = e.Run([]string{"true"}, RunOpts{Stdin: strings.NewReader("")})
+	var be *Error
+	if !errors.As(err, &be) || be.Cause != "NO_SANDBOX" || !strings.HasPrefix(err.Error(), "boxer: ") {
+		t.Fatalf("want NO_SANDBOX, got %v", err)
+	}
+}
+
+// `boxer up` interrupted while it caches the image stops there, rather than pulling instead, and
+// leaves no state for the sandbox it never made: no pack lock, no last-used stamp, no scope lock.
+func TestAnInterruptedFirstUpLeavesNothing(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	t.Setenv("FAKE_PACK_SLEEP", "2")
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Ensure(true, false)
+		done <- err
+	}()
+	image, _ := e.Image()
+	lock := packLock(PackPath(image))
+	for i := 0; ; i++ {
+		if _, err := os.Stat(lock); err == nil {
+			break
+		}
+		if i > 300 {
+			t.Fatal("the pack never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond) // the pack is under way, its signal handler in place
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
+	var intr *vm.Interrupted
+	if !errors.As(err, &intr) {
+		t.Fatalf("want an interruption, got %v", err)
+	}
+	for _, p := range []string{lock, filepath.Join(stateRoot(), "last-used", e.Scope.Key), filepath.Join(stateRoot(), "locks", e.Scope.Key)} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s was left behind", p)
+		}
+	}
+}
+
+// A setup list changed under a running sandbox runs on the next command, as documented. The
+// running sandbox used to be taken as ready without setup being looked at.
+func TestAChangedSetupListRunsOnARunningSandbox(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, "setup = [\"echo one\"]\n"+vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	e.Stderr = &errb
+	if _, err := e.Ensure(true, false); err != nil || !strings.Contains(errb.String(), "setup: echo one") {
+		t.Fatalf("first setup: %v\n%s", err, errb.String())
+	}
+	errb.Reset()
+	if _, err := e.Ensure(true, false); err != nil || strings.Contains(errb.String(), "setup:") {
+		t.Fatalf("an unchanged list ran again: %v\n%s", err, errb.String())
+	}
+	e.Cfg.Setup = []string{"echo two"}
+	if _, err := e.Ensure(true, false); err != nil || !strings.Contains(errb.String(), "setup: echo two") {
+		t.Fatalf("the changed list did not run: %v\n%s", err, errb.String())
+	}
+}
+
+// A program the sandbox does not have exits 127 on every backend, with a boxer line naming it.
+// The texts are what each runtime printed for `run -- nosuchprog`.
+func TestAMissingProgramExits127(t *testing.T) {
+	for text, want := range map[string]bool{
+		"executable file `nosuchprog` not found in $PATH: No such file or directory\n":                                                        true, // smolvm, 255
+		"OCI runtime exec failed: exec failed: unable to start container process: exec: \"nosuchprog\": executable file not found in $PATH\n": true, // docker
+		"Error: failed to find target executable nosuchprog\nError: failed to start process 1 in container x\n":                               true, // Apple container, 1
+		"Error: failed to find target executable other\n":                                                                                     false,
+		"lots\nof\ntest\noutput\nnosuchprog not found in $PATH\n":                                                                             false,
+		"": false,
+	} {
+		if got := missingProgram("nosuchprog", text); got != want {
+			t.Errorf("%q: %v, want %v", text, got, want)
+		}
+	}
+	// End to end through Run: the fake runs the command on the host, so a program that prints
+	// smolvm's text and exits 255 is what smolvm does.
+	vmtest.Install(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ghostprog"), []byte("#!/bin/sh\necho 'executable file `ghostprog` not found in $PATH: No such file or directory' >&2\nexit 255\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	var out, errb bytes.Buffer
+	code, err := e.Run([]string{"ghostprog"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb})
+	if err != nil || code != 127 || !strings.Contains(errb.String(), "boxer: ghostprog: command not found in the sandbox") {
+		t.Fatalf("%d %v\n%s", code, err, errb.String())
+	}
+}
+
+// noAllowlist is the fake smolvm declaring what docker declares: no per-host egress allowlist.
+type noAllowlist struct{ vm.Client }
+
+func (noAllowlist) Declare() vm.Caps {
+	return vm.Caps{Boundary: "namespace", HostMounts: true, SecretEnv: true, ProvesOwnership: true}
+}
+
+// A recreate into a configuration the backend refuses keeps the working sandbox. It used to
+// delete it first and then refuse, which left the worktree with nothing.
+func TestARefusedRecreateKeepsTheSandbox(t *testing.T) {
+	client, _ := vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	e.VM = noAllowlist{client}
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	e.Cfg.Network.Mode = "allowlist"
+	_, err = e.Ensure(true, true)
+	var be *Error
+	if !errors.As(err, &be) || be.Cause != "UNSUPPORTED" {
+		t.Fatalf("want UNSUPPORTED, got %v", err)
+	}
+	if _, ok, err := client.Status(e.Scope.Key); err != nil || !ok {
+		t.Fatalf("the sandbox was deleted before the refusal: %v %v", ok, err)
 	}
 }

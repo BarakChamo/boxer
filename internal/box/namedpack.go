@@ -63,7 +63,7 @@ func NamedPacks() []NamedPack {
 			Name:    strings.TrimSuffix(ent.Name(), ".smolmachine"),
 			Path:    filepath.Join(NamedPackDir(), ent.Name()),
 			Bytes:   info.Size(),
-			SavedAt: info.ModTime(),
+			SavedAt: info.ModTime().UTC(),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SavedAt.After(out[j].SavedAt) })

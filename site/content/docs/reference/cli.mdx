@@ -107,7 +107,7 @@ repository declared, regardless of what [`intercept`](/docs/reference/configurat
 ## `boxer down`
 
 ```sh
-boxer down [--all | --scope NAME] [--json]
+boxer down [--volumes | --all | --scope NAME] [--json]
 ```
 
 Deletes this scope's sandbox. A scope with no sandbox is not an error. A `--scope` name that matches
@@ -116,6 +116,7 @@ it cannot delete, reports it with an `error`, and exits 1.
 
 | Flag | Default | |
 | --- | --- | --- |
+| `--volumes` | `false` | Also delete this worktree's named [`volumes`](/docs/reference/configuration#volumes). Works when the sandbox is already gone |
 | `--all` | `false` | Every boxer sandbox on the configured backend |
 | `--scope NAME` | | One sandbox by key or two-word name, without resolving a worktree. Works after the worktree is gone |
 | `--json` | `false` | Print what was removed |
@@ -223,6 +224,9 @@ its own repository's `idle_timeout` is stopped, or deleted with
 is provisioning, a parent whose fork child is in use, and a pack a create is using. It never
 deletes a [named pack](#boxer-pack). It looks only at the configured backend; a sandbox left on
 another one after `backend` changed is named the next time this worktree's sandbox is created.
+On smolvm it also stops and removes the machine a killed `pack create` booted, which smolvm does
+not list. boxer does this itself when it is interrupted while caching an image, and before every
+image cache.
 
 | Flag | Default | |
 | --- | --- | --- |
@@ -623,6 +627,7 @@ recorded, else `dev`.
 | `3` | For `status`, the sandbox exists and is stopped |
 | `4` | For `status`, `url` and `open`, this scope has no sandbox |
 | *n* | For `run`, the command's own exit code |
+| `130`, `143` | For `run`, boxer was interrupted (`SIGINT`, `SIGTERM`). It sends the same signal to the command and everything it started in the sandbox, and kills what is left three seconds later |
 
 A refusal prints `boxer: <reason>` on stderr with `scope`, `worktree`, `cause` and `fix` lines. The
 causes are listed under [errors](/docs/reference/json#errors). With

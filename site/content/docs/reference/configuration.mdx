@@ -23,6 +23,12 @@ test = "npm test"
 Every key is optional. `boxer doctor` prints each resolved value and the file or variable it came
 from.
 
+Some keys are fixed when the sandbox is created: `image`, `build`, `smolfile`, `network.mode`,
+`network.allow_hosts`, `network.dns`, `network.ports`, `mounts`, `volumes`, `mount_at`, `cpus`
+and `memory`. Changing one does not change a sandbox that already exists. `up`, `run` and
+`status` print a `boxer: warning:` naming each one that changed, and `boxer up --recreate` applies
+them.
+
 ## Files and precedence
 
 boxer merges these in order, each overriding the one before.
@@ -303,13 +309,15 @@ build take a second, and a file the Dockerfile copies can change without the Doc
 
 | Backend | Built by | Boots |
 | --- | --- | --- |
-| `docker`, `podman` | `docker build`, `podman build` | the tag `boxer-<hash>` |
-| `container` | `container build` | the tag `boxer-<hash>` |
+| `docker`, `podman` | `docker build`, `podman build` | the tag `boxer-<hash>-<scope>` |
+| `container` | `container build` | the tag `boxer-<hash>-<scope>` |
 | `smolvm` | the host's `docker build`, then `docker save` | the archive, under boxer's state directory |
 
 On smolvm, docker must be installed on the host even though the sandbox is a microVM. The last two
-archives per Dockerfile are kept. The tag hashes the Dockerfile's content, so every worktree of a
-repository shares one image. Build arguments are not passed. Cannot be set with `smolfile`. Fails
+archives per Dockerfile are kept. The tag is the Dockerfile's content hash and the scope, so two
+worktrees building at once never re-point each other's tag, and they share layers through the
+builder's cache. The tag is removed when its sandbox is, by `down`, `--recreate` and
+`--rebuild`. Build arguments are not passed. Cannot be set with `smolfile`. Fails
 with cause `BUILD_FAILED` when the build does.
 
 ```toml
@@ -381,7 +389,8 @@ mounts = ["~/.m2:/root/.m2:ro"]
 Named directories that outlive the sandbox, as `name:/guest/path`. Each is a directory on the host,
 `~/.local/state/boxer/volumes/<scope>/<name>`, bind-mounted read-write on every backend. It survives
 `boxer down`, `boxer rm`, `--recreate`, `--rebuild` and idle reclaim, so a database keeps its data.
-It is deleted by `boxer rm --volumes`, or by `boxer gc` once its worktree has been gone for 7 days.
+It is deleted by `boxer rm --volumes`, by `boxer down --volumes` in its worktree, which works after
+the sandbox is gone, or by `boxer gc` once its worktree has been gone for 7 days.
 The week covers a drive that was unplugged, or a repository moved and moved back: the first sweep
 that finds the worktree missing only marks the volumes, and a worktree that comes back clears the
 mark. Volumes belong to the worktree's path, so a repository moved for good starts with empty ones
@@ -496,8 +505,9 @@ image_setup = ["apt-get update && apt-get install -y build-essential"]
 Commands that prepare this worktree, run in the guest as `user`, once per worktree and again when
 the list changes or on `boxer up --rebuild`. A pack never skips them, because the worktree is
 mounted from the host. They must write into the worktree: a recreated sandbox does not run them
-again, so anything installed elsewhere is lost. A failure is `SETUP_FAILED`, and the next command
-in that sandbox runs `setup` again rather than taking a running sandbox as ready.
+again, so anything installed elsewhere is lost. A changed list runs on the next `up` or `run`. A
+failure is `SETUP_FAILED`. The sandbox stays usable, so you can find out why, and `boxer up` runs
+`setup` again. A `setup` that was interrupted runs again on the next command.
 
 ```toml
 setup = ["npm ci"]

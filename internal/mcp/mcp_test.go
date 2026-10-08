@@ -457,3 +457,19 @@ func TestMountRelativeCwdCannotEscapeTheRepository(t *testing.T) {
 		t.Fatalf("mount-relative cwd escaped: %v %s", isErr, out)
 	}
 }
+
+// A request line over the limit is answered with an error and the session goes on: the scanner
+// it was read with stopped the server, and every later call went unanswered.
+func TestAnOversizedRequestIsAnsweredAndTheSessionContinues(t *testing.T) {
+	huge := `{"jsonrpc":"2.0","id":9,"method":"ping","params":{"pad":"` + strings.Repeat("x", maxRequest) + `"}}`
+	out := serve(t, huge, `{"jsonrpc":"2.0","id":2,"method":"ping"}`, `{"jsonrpc":"2.0","id":3,"method":"ping"}`)
+	if len(out) != 3 || !strings.Contains(out[0], "-32600") || !strings.Contains(out[1], `"id":2`) || !strings.Contains(out[2], `"id":3`) {
+		t.Fatalf("responses: %v", out)
+	}
+	// The last line need not end in a newline.
+	var buf bytes.Buffer
+	s := &Server{Harness: "test", Resolve: box.Resolve, Version: "t"}
+	if err := s.Serve(strings.NewReader(`{"jsonrpc":"2.0","id":4,"method":"ping"}`), &buf); err != nil || !strings.Contains(buf.String(), `"id":4`) {
+		t.Fatalf("unterminated last line: %v %s", err, buf.String())
+	}
+}

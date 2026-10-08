@@ -89,8 +89,7 @@ var tools = []map[string]any{
 // Serve runs until r is exhausted. EOF is the session's end.
 func (s *Server) Serve(r io.Reader, w io.Writer) error {
 	defer s.sessionEnd()
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	br := bufio.NewReaderSize(r, 1<<20)
 	enc := json.NewEncoder(w)
 	var mu sync.Mutex
 	var werr error
@@ -105,9 +104,21 @@ func (s *Server) Serve(r io.Reader, w io.Writer) error {
 	// left ping, and every other call, unanswered until it finished.
 	var calls sync.WaitGroup
 	defer calls.Wait()
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
+	for {
+		line, tooLong, rerr := readLine(br, maxRequest)
+		if tooLong {
+			// One oversized request is the client's mistake, not the end of the session: a
+			// bufio.Scanner stopped the server on it, and every later call went unanswered.
+			send(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32600, "request larger than 16 MB"}})
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				return nil
+			}
+			return rerr
+		}
+		line = bytes.TrimSpace(line)
+		if tooLong || len(line) == 0 {
 			continue
 		}
 		var req request
@@ -131,7 +142,32 @@ func (s *Server) Serve(r io.Reader, w io.Writer) error {
 			return err
 		}
 	}
-	return sc.Err()
+}
+
+// maxRequest bounds one request line, which the server holds in memory whole.
+const maxRequest = 16 << 20
+
+// readLine reads one newline-terminated line of at most max bytes. A longer line is read to its
+// end and discarded, and tooLong says so. A last line without a newline is returned with io.EOF.
+func readLine(br *bufio.Reader, max int) (line []byte, tooLong bool, err error) {
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if !tooLong {
+			if len(line)+len(chunk) > max {
+				tooLong, line = true, nil
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		switch {
+		case err == bufio.ErrBufferFull:
+			continue
+		case err == io.EOF && len(line) > 0:
+			return line, tooLong, nil // the next read reports the EOF
+		default:
+			return line, tooLong, err
+		}
+	}
 }
 
 func (s *Server) handle(req request) response {

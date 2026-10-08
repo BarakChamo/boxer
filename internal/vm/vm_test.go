@@ -3,9 +3,13 @@ package vm_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -374,5 +378,138 @@ func TestOnlySmolvmsLastLineIsItsOwn(t *testing.T) {
 	}
 	if vm.SmolvmFailureForTest("output\nError: agent operation failed: connection closed\n") == "" {
 		t.Error("smolvm's own last line was missed")
+	}
+}
+
+// A failed smolvm verb is reported by its "Error:" lines, not by the progress line it printed
+// last: a failed create was once recorded as "Extracting .smolmachine assets...".
+func TestSmolvmsErrorIsNotItsNarration(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	vmtest.FailVerb(t, "machine create", "bad volume spec\nExtracting .smolmachine assets...")
+	err := c.Create(vm.CreateSpec{Name: "sb-n", Image: "alpine"})
+	if err == nil || !strings.Contains(err.Error(), "Error: bad volume spec") || strings.Contains(err.Error(), "Extracting") {
+		t.Fatalf("got %v", err)
+	}
+	if got := vm.SmolvmFailureForTest("out\nError: agent operation failed: connection closed\nCleaning up...\n"); !strings.HasPrefix(got, "Error: agent") {
+		t.Fatalf("exec failure behind narration: %q", got)
+	}
+}
+
+// packMachines points the user cache directory, where smolvm keeps machine disks, at a temporary
+// one and returns smolvm's machine directory inside it.
+func packMachines(t *testing.T) string {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "Library", "Caches"))
+	vms := filepath.Join(home, "Library", "Caches", "smolvm", "vms")
+	if err := os.MkdirAll(vms, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return vms
+}
+
+// An interrupted pack stops the throwaway machine smolvm booted for it, which outlives the CLI
+// and which no listing shows, and says it was interrupted rather than failing over to a pull.
+func TestAnInterruptedPackLeavesNoMachine(t *testing.T) {
+	c, log := vmtest.Install(t)
+	vms := packMachines(t)
+	t.Setenv("FAKE_PACK_VMS", vms)
+	t.Setenv("FAKE_PACK_SLEEP", "5")
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Pack("alpine", filepath.Join(t.TempDir(), "p"))
+		done <- err
+	}()
+	for i := 0; ; i++ {
+		if m, _ := filepath.Glob(filepath.Join(vms, "*", "name")); len(m) > 0 {
+			break
+		}
+		if i > 200 {
+			t.Fatal("the fake never booted its pack machine")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	err := <-done
+	var intr *vm.Interrupted
+	if !errors.As(err, &intr) || intr.Signal != syscall.SIGTERM {
+		t.Fatalf("want an interruption, got %v", err)
+	}
+	if left, _ := os.ReadDir(vms); len(left) != 0 {
+		t.Fatalf("the pack machine's directory is still there: %v", left)
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "machine stop -n pack-") {
+		t.Fatalf("the pack machine was not stopped:\n%s", b)
+	}
+}
+
+// A pack machine whose `pack create` is gone is reclaimed; one whose creator is alive, and any
+// other machine, are not.
+func TestOrphanedPackMachinesAreReclaimed(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	vms := packMachines(t)
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for dir, name := range map[string]string{
+		"a": fmt.Sprintf("pack-%d-1", dead.Process.Pid),
+		"b": fmt.Sprintf("pack-%d-1", os.Getpid()),
+		"c": "sb-0123456789ab",
+	} {
+		if err := os.MkdirAll(filepath.Join(vms, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(vms, dir, "name"), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := c.ReclaimPackMachines()
+	if len(got) != 1 || got[0] != fmt.Sprintf("pack-%d-1", dead.Process.Pid) {
+		t.Fatalf("reclaimed %v", got)
+	}
+	for dir, want := range map[string]bool{"a": false, "b": true, "c": true} {
+		if _, err := os.Stat(filepath.Join(vms, dir)); (err == nil) != want {
+			t.Errorf("%s: present=%v, want %v", dir, err == nil, want)
+		}
+	}
+}
+
+// smolvm's `exec -i` spins forever on a /dev/null stdin, which is what an agent's shell gives
+// every command. The guest gets an empty pipe instead; real input still arrives as it was.
+func TestExecNeverHandsSmolvmDevNull(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	file := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(file, []byte("from a file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	regular, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer regular.Close()
+	for _, tc := range []struct {
+		name  string
+		stdin io.Reader
+		want  string
+	}{
+		{"devnull", null, "pipe:"},
+		{"nil", nil, "pipe:"},
+		{"reader", strings.NewReader("piped"), "pipe:piped"},
+		{"file", regular, "file:from a file"},
+	} {
+		var out bytes.Buffer
+		code, err := c.Exec(vm.ExecOpts{Name: "sb-in", Stdin: tc.stdin, Stdout: &out, Stderr: &out},
+			"sh", "-c", "if [ -p /dev/stdin ]; then printf pipe:; elif [ -f /dev/stdin ]; then printf file:; else printf other:; fi; cat")
+		if err != nil || code != 0 || out.String() != tc.want {
+			t.Errorf("%s: %q %d %v, want %q", tc.name, out.String(), code, err, tc.want)
+		}
 	}
 }

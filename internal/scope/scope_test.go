@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -107,5 +108,46 @@ func TestGitCommandRunsNothingTheConfigNames(t *testing.T) {
 	// It still answers: HEAD resolves.
 	if out, err := GitCommand(dir, "rev-parse", "HEAD").CombinedOutput(); err != nil || len(out) < 7 {
 		t.Fatalf("rev-parse: %v %s", err, out)
+	}
+}
+
+// A diff runs neither the external diff nor a textconv driver the config names, and still
+// produces the diff. Blanking diff.external instead made git 2.50 fail every diff with
+// "cannot run :", and capsules lost their patch.
+func TestGitCommandDiffsWithoutRunningTheConfig(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := GitCommand(dir, args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init", "-q")
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("*.txt diff=evil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "-A")
+	run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "x")
+	ran := filepath.Join(t.TempDir(), "ran")
+	run("config", "diff.external", "touch "+ran+";")
+	run("config", "diff.evil.textconv", "touch "+ran+"; cat")
+	t.Setenv("GIT_EXTERNAL_DIFF", "touch "+ran+";")
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range [][]string{{"diff", "HEAD"}, {"log", "-p", "-1"}, {"show", "HEAD"}} {
+		out, err := GitCommand(dir, verb...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", verb, err, out)
+		}
+		if verb[0] == "diff" && !strings.Contains(string(out), "+two") {
+			t.Fatalf("diff has no change: %s", out)
+		}
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("GitCommand ran a diff program the config named")
 	}
 }

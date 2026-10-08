@@ -194,7 +194,7 @@ func TestAnUnrelatedCreateFailureKeepsThePack(t *testing.T) {
 	e.Stderr = io.Discard
 	image, _ := e.Image()
 	side := PackPath(image)
-	if p := e.packed(image); p != side {
+	if p, _ := e.packed(image); p != side {
 		t.Fatalf("pack: %q", p)
 	}
 	vmtest.FailVerb(t, "machine create", "Error: invalid volume /nope: no such file or directory")
@@ -234,6 +234,27 @@ func TestAFailedSaveKeepsTheEarlierPack(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(side), "*saving*")); len(left) != 0 {
 		t.Fatalf("a failed save left its temporary behind: %v", left)
+	}
+}
+
+// A sandbox's image tag goes with it even after the Dockerfile changed, when the tag this
+// configuration builds is a new one: every --rebuild used to leave the old tag behind. Only
+// boxer's own tag for this scope is removed.
+func TestTheTagASandboxRanIsRemovedWithIt(t *testing.T) {
+	vmtest.Install(t)
+	log := fakeDocker(t, "00")
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"build = \"Dockerfile\"\n")
+	e, _ := Resolve(dir, "", scope.Identity{})
+	k := strings.TrimPrefix(e.Scope.Key, "sb-")
+	old := "boxer-0123456789ab-" + k
+	for _, was := range []string{old, "boxer-0123456789ab-ffffffffffff", "node:24"} {
+		e.forgetBuildTag(was)
+	}
+	b, _ := os.ReadFile(log)
+	got := string(b)
+	if !strings.Contains(got, "image rm "+e.scopeTag()) || strings.Count(got, "image rm "+old) != 1 ||
+		strings.Contains(got, "ffffffffffff") || strings.Contains(got, "node:24") {
+		t.Fatalf("removed:\n%s", got)
 	}
 }
 

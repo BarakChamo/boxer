@@ -89,8 +89,12 @@ func (e *Env) deleteVM() error {
 	// The ports, read before the machine is gone: a route to one of them is this sandbox's even
 	// when this process cannot see the registry entry that recorded it.
 	var ports map[string]string
-	if e.Cfg.URLs.Enabled {
-		if m, ok, err := e.Exists(); err == nil && ok {
+	// The image it was made from too: after the Dockerfile changed, the tag this configuration
+	// would build is a different one, and the old tag was left behind by every rebuild.
+	image := ""
+	if m, ok := e.seenMachine(); ok {
+		image = m.Image
+		if e.Cfg.URLs.Enabled {
 			ports = e.hostPorts(m)
 		}
 	}
@@ -106,7 +110,7 @@ func (e *Env) deleteVM() error {
 	vm.ForgetOwned(e.VM, e.Scope.Key)
 	if err == nil {
 		ForgetScope(e.Scope.Key)
-		e.forgetBuildTag()
+		e.forgetBuildTag(image)
 	}
 	return err
 }

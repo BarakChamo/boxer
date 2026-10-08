@@ -155,10 +155,12 @@ func (e *Env) scopeTag() string {
 	return e.buildTag()
 }
 
-// forgetBuildTag removes this scope's image tag when its sandbox goes. Tags are per worktree, so
+// forgetBuildTag removes this scope's image tags when its sandbox goes. Tags are per worktree, so
 // without this every worktree that ever built left one behind; the layers stay in the builder's
-// cache for the next build, and smolvm's archives are pruned on their own.
-func (e *Env) forgetBuildTag() {
+// cache for the next build, and smolvm's archives are pruned on their own. was is the image the
+// sandbox ran, which is a different tag from the one this configuration builds once the
+// Dockerfile has changed; it is removed only when it is boxer's tag for this scope.
+func (e *Env) forgetBuildTag(was string) {
 	if e.Cfg.Build == "" {
 		return
 	}
@@ -167,10 +169,15 @@ func (e *Env) forgetBuildTag() {
 	case "docker", "podman", "container":
 		bin = e.Cfg.Backend
 	}
-	tag := e.scopeTag()
-	verb := []string{"image", "rm", tag}
-	if bin == "container" {
-		verb = []string{"image", "delete", tag}
+	tags := []string{e.scopeTag()}
+	if k := strings.TrimPrefix(e.Scope.Key, "sb-"); was != tags[0] && strings.HasPrefix(was, "boxer-") && strings.HasSuffix(was, "-"+k) {
+		tags = append(tags, was)
 	}
-	_ = exec.Command(bin, verb...).Run() // best effort: a tag already gone is fine
+	for _, tag := range tags {
+		verb := []string{"image", "rm", tag}
+		if bin == "container" {
+			verb = []string{"image", "delete", tag}
+		}
+		_ = exec.Command(bin, verb...).Run() // best effort: a tag already gone is fine
+	}
 }

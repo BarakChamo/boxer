@@ -174,10 +174,22 @@ func ResolveTagged(isolation, onMissingID string, g Git, id Identity, tag string
 // for boxer's own calls; a person's own git is theirs.
 // ponytail: a clean filter named in .gitattributes and .git/config can still run during status;
 // closing that needs the worktree's .git kept out of the guest's reach.
+//
+// An external diff and a textconv driver are programs the config names too, and git runs them for
+// anything that prints a diff. They are refused with --no-ext-diff and --no-textconv on the verbs
+// that diff, not by blanking diff.external: git 2.50 takes an empty diff.external or
+// GIT_EXTERNAL_DIFF as a program called "" and fails every diff, which left `capsule new` without
+// its patch.
 func GitCommand(dir string, args ...string) *exec.Cmd {
 	base := []string{"-C", dir, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-		"-c", "core.pager=cat", "-c", "diff.external=", "-c", "core.sshCommand=false"}
+		"-c", "core.pager=cat", "-c", "core.sshCommand=false"}
+	if len(args) > 0 {
+		switch args[0] {
+		case "diff", "log", "show":
+			args = append([]string{args[0], "--no-ext-diff", "--no-textconv"}, args[1:]...)
+		}
+	}
 	cmd := exec.Command("git", append(base, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat", "GIT_EXTERNAL_DIFF=")
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat")
 	return cmd
 }

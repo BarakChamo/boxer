@@ -329,3 +329,13 @@ func TestATimeoutEndsTheWholeCommandOnBusybox(t *testing.T) {
 		t.Fatalf("under a deadline, stdin and the exit code pass through: %d %q", code, out.String())
 	}
 }
+
+// A container that was created and never started is stopped to boxer, like an exited one: passed
+// through as "created", `watch` reported it as a sandbox being created.
+func TestACreatedContainerIsStopped(t *testing.T) {
+	for in, want := range map[string]string{"created": "stopped", "exited": "stopped", "running": "running"} {
+		if got := vm.DockerStateForTest(in); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}

@@ -432,6 +432,19 @@ func stopRmCmd(verb string, args []string, stdin io.Reader, stdout, stderr io.Wr
 	default:
 		var err error
 		if targets, err = selectMachines(ms, names, *gone, *stopped); err != nil {
+			if !listed {
+				// The name may well be on the backend that did not answer: "no sandbox named"
+				// would send the reader looking for a typo.
+				fix := "boxer doctor"
+				if !*everywhere {
+					fix = box.StartBackend(hostBackend(), runtime.GOOS)
+				}
+				err = &box.Error{Reason: fmt.Sprintf("could not look for %s: a backend is not answering (above)", strings.Join(names, ", ")),
+					Cause: "BACKEND_UNAVAILABLE", Fix: fix}
+				emit(stdout, errorRow(err), *asJSON)
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
 			fmt.Fprintf(stderr, "boxer: %v\n", err)
 			return 1
 		}
