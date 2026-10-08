@@ -6,10 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-10-08
+
 Fixes from two rounds of pre-launch testing of 1.4.2 against real smolvm, docker, podman and Apple
 container, each finding reproduced and covered by a test that fails without the fix. This release
 adds to stable contracts (a flag, JSON fields, causes, exit codes), so it is a minor release under
-[docs/release.md](docs/release.md).
+[docs/release.md](docs/release.md). Upgrading: approve each repository's configuration once more
+with `boxer trust` (or set `BOXER_TRUST=1` in CI).
 
 ### Added
 - `boxer down --volumes` deletes this worktree's named volumes, even after its sandbox is gone;

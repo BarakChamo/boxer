@@ -1,8 +1,8 @@
-# Status: pre-launch fixes on 1.4.2 (2026-10-08)
+# Status: 1.5.0 (2026-10-08)
 
-Two rounds of pre-launch testing found and fixed what [CHANGELOG.md](../CHANGELOG.md) lists under
-Unreleased. Each finding was reproduced on this machine and is covered by a test that fails
-without its fix. The last runs, on the final build of `prelaunch-fixes`, on an otherwise idle Mac
+Two rounds of pre-launch testing of 1.4.2 found and fixed what [CHANGELOG.md](../CHANGELOG.md)
+lists under 1.5.0. Each finding was reproduced on this machine and is covered by a test that fails
+without its fix. The last runs, on the release build, on an otherwise idle Mac
 (Apple Silicon):
 
 | Gate | Result |
