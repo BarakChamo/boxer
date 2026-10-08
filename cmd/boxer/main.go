@@ -26,7 +26,6 @@ import (
 	"github.com/BarakChamo/boxer/internal/hook"
 	"github.com/BarakChamo/boxer/internal/inside"
 	"github.com/BarakChamo/boxer/internal/install"
-	"github.com/BarakChamo/boxer/internal/junit"
 	"github.com/BarakChamo/boxer/internal/mcp"
 	"github.com/BarakChamo/boxer/internal/obs"
 	"github.com/BarakChamo/boxer/internal/scope"
@@ -567,7 +566,7 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 			// Refused or failed is 1, as the exit-code table says.
 			return failCode(err)
 		}
-		return withTestResults(e, chosen, *junitPaths, *failOnTests, started, code, stderr)
+		return e.WithTestResults(chosen, *junitPaths, *failOnTests, started, code, stderr)
 	}
 	return 2
 }
@@ -1846,57 +1845,6 @@ func emitWatch(enc *json.Encoder, w io.Writer, asJSON bool, change string, row m
 	who := attachment(row)
 	_, err := fmt.Fprintf(w, "%s  %-9s %-16s %-14s %s\n", time.Now().Format("15:04:05"), change, row.Scope, who, row.Worktree)
 	return err
-}
-
-// junitPatterns is where a run should look for reports: the flag, then the task's own list, then
-// the repository's [results] table. The first that names anything wins, because a caller that
-// passed --junit means that one.
-func junitPatterns(cfg config.Config, t config.Task, flagValue string) []string {
-	if flagValue != "" {
-		return strings.Split(flagValue, ",")
-	}
-	if len(t.JUnit) > 0 {
-		return t.JUnit
-	}
-	return cfg.Results.Auto
-}
-
-// withTestResults summarises the run's JUnit reports, attaches them to the run record, and decides
-// the exit code. Parsing happens on the host: the worktree is mounted, so a report the guest wrote
-// under it is already a file here.
-func withTestResults(e *box.Env, t config.Task, flagValue string, failFlag bool, started time.Time, code int, stderr io.Writer) int {
-	pats := junitPatterns(e.Cfg, t, flagValue)
-	if len(pats) == 0 {
-		return code
-	}
-	s, err := junit.Collect(e.Scope.Root, pats, started)
-	if err != nil {
-		fmt.Fprintf(stderr, "boxer: %v\n", err)
-		return code
-	}
-	for _, p := range s.Outside {
-		fmt.Fprintf(stderr, "boxer: warning: not reading test reports for pattern %q: it reaches outside the worktree; name a path inside it\n", p)
-	}
-	if len(s.Files) == 0 {
-		return code
-	}
-	fmt.Fprintf(stderr, "boxer: %s\n", s.Line())
-	for i, name := range s.Failed {
-		if i == 10 {
-			fmt.Fprintf(stderr, "boxer:   … %d more\n", len(s.Failed)-10)
-			break
-		}
-		fmt.Fprintf(stderr, "boxer:   FAIL %s\n", name)
-	}
-	box.AmendRunTests(e.Scope.Key, &box.TestSummary{
-		Tests: s.Tests, Failures: s.Failures, Errors: s.Errors, Skipped: s.Skipped, Failed: s.Failed,
-	})
-	// Never replace a non-zero code with a different one: the command's own exit status is the
-	// more specific answer, and a caller keying off it would be misled.
-	if code == 0 && s.Bad() && (failFlag || e.Cfg.Results.FailOnTestFailures) {
-		return 1
-	}
-	return code
 }
 
 // trustedForGC is the approved configuration for gc's rules. A held-back backend that is not

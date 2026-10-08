@@ -377,6 +377,50 @@ func TestRunATaskByName(t *testing.T) {
 	}
 }
 
+// A task run through the tool reported only its output, without the JUnit summary `boxer run
+// --task` prints from the task's reports.
+func TestATaskRunReportsItsTests(t *testing.T) {
+	vmtest.Install(t)
+	report := `<testsuite name="s"><testcase name="a"/><testcase name="b"><failure/></testcase></testsuite>`
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"[tasks.t]\ncmd = \"true\"\njunit = [\"r.xml\"]\n")
+	s := &Server{Resolve: box.Resolve, Version: "t"}
+	// Written before the run and dated after its start, so it counts as this run's report.
+	if err := os.WriteFile(filepath.Join(dir, "r.xml"), []byte(report), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, "r.xml"), future, future); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := s.call("boxer_run", map[string]any{"task": "t", "cwd": dir})
+	if !strings.Contains(out, "tests 1 passed, 1 failed") || !strings.Contains(out, "FAIL s/b") {
+		t.Fatalf("no test summary: %s", out)
+	}
+}
+
+// A relative cwd is the server's worktree's subdirectory, not another repository; a number where a
+// string belongs says so; a batch is an invalid request, not a parse error.
+func TestRelativeCwdTypesAndBatches(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"create_on = [\"session_start\"]\n")
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Resolve: box.Resolve, Version: "t"}
+	for _, cwd := range []string{"sub", "."} {
+		if out, isErr := s.call("boxer_status", map[string]any{"cwd": cwd}); isErr || strings.Contains(out, "note:") || !strings.Contains(out, "scope") {
+			t.Fatalf("a relative cwd %q: %s", cwd, out)
+		}
+	}
+	if out, isErr := s.call("boxer_run", map[string]any{"command": 5}); !isErr || out != "command must be a string" {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	lines := serve(t, `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`)
+	if len(lines) != 1 || !strings.Contains(lines[0], "-32600") {
+		t.Fatalf("a batch: %v", lines)
+	}
+}
+
 // The server runs in its own repository only: a cwd in another one is refused.
 func TestACwdInAnotherRepositoryIsRefused(t *testing.T) {
 	vmtest.Install(t)

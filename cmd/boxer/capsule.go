@@ -299,7 +299,7 @@ func capsuleVerdict(e *box.Env, c capsule, code int, started time.Time, stdout i
 		return 1
 	}
 	if len(c.Expect.FailingTests) > 0 {
-		s, err := junit.Collect(e.Scope.Root, junitPatterns(e.Cfg, config.Task{}, ""), started)
+		s, err := junit.Collect(e.Scope.Root, box.TestPatterns(e.Cfg, config.Task{}, ""), started)
 		if err == nil && len(s.Files) > 0 && !slices.Equal(s.Failed, c.Expect.FailingTests) {
 			fmt.Fprintf(stdout, "boxer: did NOT reproduce — expected failures %s, got %s\n",
 				strings.Join(c.Expect.FailingTests, ", "), strings.Join(s.Failed, ", "))

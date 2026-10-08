@@ -121,6 +121,11 @@ func (s *Server) Serve(r io.Reader, w io.Writer) error {
 		if tooLong || len(line) == 0 {
 			continue
 		}
+		// A batch is valid JSON this server does not take: say so, rather than call it unparseable.
+		if line[0] == '[' {
+			send(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32600, "batch requests are not supported; send one request per line"}})
+			continue
+		}
 		var req request
 		if err := json.Unmarshal(line, &req); err != nil {
 			send(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32700, "parse error"}})
@@ -300,6 +305,15 @@ func (s *Server) sessionEnd() {
 // and passes that back; a path under the mount maps to the host worktree. Any other path with no
 // worktree falls back to the server's own directory, with a note in the result.
 func (s *Server) resolve(cwd string) (*box.Env, string, error) {
+	// A relative cwd is relative to the server's worktree, as the tool's schema says; resolved
+	// against the process's own directory it was not recognised as this repository and refused.
+	if cwd != "" && !filepath.IsAbs(cwd) {
+		base, err := s.Resolve("", s.Harness, scope.Identity{})
+		if err != nil {
+			return nil, "", err
+		}
+		cwd = filepath.Join(base.Scope.Root, cwd)
+	}
 	e, err := s.Resolve(cwd, s.Harness, scope.Identity{})
 	if err == nil && cwd != "" && !sameRepository(cwd) {
 		// The server belongs to the repository it was started in. Another repository's
@@ -329,6 +343,15 @@ func (s *Server) resolve(cwd string) (*box.Env, string, error) {
 }
 
 func (s *Server) call(name string, args map[string]any) (text string, isErr bool) {
+	// A number where a string belongs was read as empty, and `command: 5` came back as "command
+	// (or task) is required".
+	for _, k := range []string{"cwd", "command", "task"} {
+		if v, ok := args[k]; ok && v != nil {
+			if _, isStr := v.(string); !isStr {
+				return k + " must be a string", true
+			}
+		}
+	}
 	cwd, _ := args["cwd"].(string)
 	cmd, _ := args["command"].(string)
 	start := time.Now()
@@ -378,6 +401,7 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 		taskName, _ := args["task"].(string)
 		argv := []string{"sh", "-c", cmd}
 		var timeout time.Duration
+		var task config.Task
 		switch {
 		case taskName != "" && strings.TrimSpace(cmd) != "":
 			return "give command or task, not both", true
@@ -386,6 +410,7 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 			if !ok {
 				return fmt.Sprintf("no task named %q in boxer.toml; tasks: %s", taskName, strings.Join(e.Cfg.TaskNames(), ", ")), true
 			}
+			task = t
 			argv = []string{"sh", "-c", t.Cmd}
 			if len(t.Env) > 0 {
 				pre := []string{"env"}
@@ -400,10 +425,13 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 		}
 		out := &headTail{max: outputCap}
 		e.Stderr = out
+		started := time.Now()
 		code, err := e.Run(argv, box.RunOpts{Stdin: strings.NewReader(""), Stdout: out, Stderr: out, Timeout: timeout, Task: taskName})
 		if err != nil {
 			return err.Error(), true
 		}
+		// The JUnit summary `boxer run` prints, from the task's reports or [results] auto.
+		code = e.WithTestResults(task, "", false, started, code, out)
 		return fmt.Sprintf("%s%s\n[exit %d]", note, strings.TrimRight(out.String(), "\n"), code), code != 0
 	default:
 		return "unknown tool " + name, true
