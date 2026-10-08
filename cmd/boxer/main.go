@@ -72,7 +72,7 @@ Run and configure
   boxer up [--recreate|--detach]   create and start the sandbox for this scope (--detach: in the background)
   boxer run -c '<shell>'           run a shell line in the sandbox
   boxer run -- <prog> [args]       run a program in the sandbox
-  boxer down [--all|--scope NAME]  delete this scope's sandbox, every one, or one by name
+  boxer down [--volumes] [--all|--scope NAME]  delete this scope's sandbox (and volumes), every one, or one by name
   boxer status                     this scope's sandbox; exit 0 running, 3 stopped, 4 absent
   boxer restart                    stop and relaunch the start services, then wait for ready
   boxer gc [--all] [--dry-run]     delete sandboxes whose worktree is gone, idle sandboxes and packs
@@ -248,7 +248,7 @@ func identity(name string, args []string) (*flag.FlagSet, *string, *scope.Identi
 var scopedFlags = map[string][]string{
 	"up":      {"recreate", "rebuild", "detach", "json"},
 	"run":     {"scope", "c", "tty", "task", "junit", "fail-on-test-failures", "json"},
-	"down":    {"all", "scope", "json"},
+	"down":    {"all", "scope", "volumes", "json"},
 	"status":  {"scope", "json"},
 	"doctor":  {"json"},
 	"brief":   {"json"},
@@ -262,6 +262,7 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 	rebuild := fs.Bool("rebuild", false, "recreate the sandbox and rebuild its environment, ignoring the cached pack (up)")
 	detach := fs.Bool("detach", false, "start the sandbox in a background boxer and return at once (up)")
 	all := fs.Bool("all", false, "every boxer sandbox (down)")
+	volumes := fs.Bool("volumes", false, "also delete this scope's named volumes, even when its sandbox is already gone (down)")
 	scopeName := fs.String("scope", "", "sandbox name from `boxer ls` (down): act on it without resolving a worktree")
 	shellLine := fs.String("c", "", "shell command line to run with sh -c (run)")
 	// A harness that replaces its terminal's shell with boxer-bash drives it over pipes, not a
@@ -312,6 +313,11 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 			fix = "boxer " + cmd + " --scope " + fs.Arg(0)
 		}
 		fmt.Fprintf(stderr, "boxer: boxer %s takes no arguments (got %q); it acts on this worktree's sandbox\nboxer: fix: %s\n", cmd, fs.Arg(0), fix)
+		return 2
+	}
+	if cmd == "down" && *volumes && (*all || *scopeName != "") {
+		fmt.Fprintln(stderr, "boxer: down --volumes is for this worktree's sandbox; other sandboxes' volumes go with `boxer rm --volumes NAME`")
+		fmt.Fprintln(stderr, "boxer: fix: boxer down --volumes")
 		return 2
 	}
 	// A sandbox can be taken down by name, from anywhere: a dashboard built on `ls --json` has
@@ -446,6 +452,15 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 			emit(stdout, errorRow(err), *asJSON)
 			fmt.Fprintln(stderr, err)
 			return 1
+		}
+		// Volumes outlive the sandbox on purpose, so they are also reachable once it is gone:
+		// `rm --volumes` needs a sandbox to name, and gc waits for the worktree to go.
+		if *volumes {
+			if err := box.RemoveVolumes(e.Scope.Key); err != nil {
+				emit(stdout, errorRow(err), *asJSON)
+				fmt.Fprintf(stderr, "boxer: down: volumes: %v\n", err)
+				return 1
+			}
 		}
 		if emit(stdout, downJSON{Scope: e.Scope.Key, Removed: existed}, *asJSON) {
 			return 0

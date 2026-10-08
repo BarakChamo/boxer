@@ -628,6 +628,29 @@ func TestGCSkipsASandboxInUse(t *testing.T) {
 	}
 }
 
+// After `down`, the worktree's volumes can still be deleted: `rm --volumes` needs a sandbox to
+// name, and gc waits for the worktree to go, so they were unreachable.
+func TestDownVolumesReachesVolumesWithNoSandbox(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"volumes = [\"data:/data\"]\n")
+	if code, out := call(t, nil, "up"); code != 0 {
+		t.Fatal(out)
+	}
+	if code, out := call(t, nil, "down"); code != 0 {
+		t.Fatal(out)
+	}
+	ents, _ := os.ReadDir(box.VolumeDir())
+	if len(ents) != 1 {
+		t.Fatalf("down must keep the volumes: %v", ents)
+	}
+	if code, out := call(t, nil, "down", "--volumes"); code != 0 || !strings.Contains(out, "had no sandbox") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if ents, _ := os.ReadDir(box.VolumeDir()); len(ents) != 0 {
+		t.Fatalf("down --volumes left %v", ents)
+	}
+}
+
 func TestIdleReclaimStopsAndVolumesSurvive(t *testing.T) {
 	old := box.VolumeGrace
 	box.VolumeGrace = 0 // the week a missing worktree is given is tested on its own

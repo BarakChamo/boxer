@@ -107,7 +107,7 @@ repository declared, regardless of what [`intercept`](/docs/reference/configurat
 ## `boxer down`
 
 ```sh
-boxer down [--all | --scope NAME] [--json]
+boxer down [--volumes | --all | --scope NAME] [--json]
 ```
 
 Deletes this scope's sandbox. A scope with no sandbox is not an error. A `--scope` name that matches
@@ -116,6 +116,7 @@ it cannot delete, reports it with an `error`, and exits 1.
 
 | Flag | Default | |
 | --- | --- | --- |
+| `--volumes` | `false` | Also delete this worktree's named [`volumes`](/docs/reference/configuration#volumes). Works when the sandbox is already gone |
 | `--all` | `false` | Every boxer sandbox on the configured backend |
 | `--scope NAME` | | One sandbox by key or two-word name, without resolving a worktree. Works after the worktree is gone |
 | `--json` | `false` | Print what was removed |

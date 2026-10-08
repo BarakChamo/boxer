@@ -360,7 +360,8 @@ mounts = ["~/.m2:/root/.m2:ro"]
 Named directories that outlive the sandbox, as `name:/guest/path`. Each is a directory on the host,
 `~/.local/state/boxer/volumes/<scope>/<name>`, bind-mounted read-write on every backend. It survives
 `boxer down`, `boxer rm`, `--recreate`, `--rebuild` and idle reclaim, so a database keeps its data.
-It is deleted by `boxer rm --volumes`, or by `boxer gc` once its worktree has been gone for 7 days.
+It is deleted by `boxer rm --volumes`, by `boxer down --volumes` in its worktree, which works after
+the sandbox is gone, or by `boxer gc` once its worktree has been gone for 7 days.
 The week covers a drive that was unplugged, or a repository moved and moved back: the first sweep
 that finds the worktree missing only marks the volumes, and a worktree that comes back clears the
 mark. Volumes belong to the worktree's path, so a repository moved for good starts with empty ones
