@@ -1352,6 +1352,15 @@ func PortsOf(m vm.Machine) map[string]string {
 // machine can carry it as labels and a person can find out where their dev server actually is.
 func allocatePorts(spec []string, taken map[string]bool) (resolved []string, chosen map[string]string, err error) {
 	chosen = map[string]string{}
+	// A fixed forward is recorded as well: only "auto:" ones were, so status, url and MCP said a
+	// sandbox published nothing while 18089 was open, and an "auto:" elsewhere could be handed a
+	// port a stopped sandbox holds with a fixed forward.
+	for _, p := range spec {
+		for guest, host := range fixedForwards(p) {
+			chosen[guest] = host
+			taken[host] = true
+		}
+	}
 	for _, p := range spec {
 		host, guest, found := strings.Cut(p, ":")
 		if !found || host != "auto" {
@@ -1375,6 +1384,46 @@ func allocatePorts(spec []string, taken map[string]bool) (resolved []string, cho
 		resolved = append(resolved, free+":"+guest)
 	}
 	return resolved, chosen, nil
+}
+
+// fixedForwards reads a TCP "[ADDR:]HOST:GUEST" entry, ranges one to one, as guest port to host
+// port. A bare guest port, whose host port the backend picks, and "auto:" give none.
+//
+// ponytail: a range is recorded only up to 64 ports, one label each; a wider one is published but
+// not listed. Record the range itself if someone forwards hundreds.
+func fixedForwards(p string) map[string]string {
+	spec, proto, _ := strings.Cut(p, "/")
+	if proto != "" && proto != "tcp" {
+		return nil
+	}
+	if strings.HasPrefix(spec, "[") {
+		_, spec, _ = strings.Cut(spec, "]:")
+	} else if strings.Count(spec, ":") == 2 {
+		_, spec, _ = strings.Cut(spec, ":")
+	}
+	host, guest, ok := strings.Cut(spec, ":")
+	if !ok || host == "auto" {
+		return nil
+	}
+	span := func(r string) (int, int) {
+		a, b, isRange := strings.Cut(r, "-")
+		lo, _ := strconv.Atoi(a)
+		hi := lo
+		if isRange {
+			hi, _ = strconv.Atoi(b)
+		}
+		return lo, hi
+	}
+	hlo, hhi := span(host)
+	glo, ghi := span(guest)
+	if hlo < 1 || glo < 1 || hhi-hlo != ghi-glo || hhi-hlo >= 64 {
+		return nil
+	}
+	out := map[string]string{}
+	for i := 0; i <= hhi-hlo; i++ {
+		out[strconv.Itoa(glo+i)] = strconv.Itoa(hlo + i)
+	}
+	return out
 }
 
 // freePort asks the operating system for one, which is the only answer that is true at the moment

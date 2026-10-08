@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1118,6 +1119,21 @@ func TestAutomaticPortsSkipStoppedSandboxes(t *testing.T) {
 	_, chosen, err := allocatePorts([]string{"auto:3000"}, map[string]bool{"4000": true})
 	if err != nil || chosen["3000"] != "4001" {
 		t.Fatalf("a port another sandbox holds must be passed over: %v %v", chosen, err)
+	}
+}
+
+// Only "auto:" forwards were recorded, so status, url and MCP showed none for `ports =
+// ["18089:80"]` while it was published, and an "auto:" could be handed a fixed forward's port.
+func TestFixedPortsAreRecordedAndNotReoffered(t *testing.T) {
+	old := freePort
+	t.Cleanup(func() { freePort = old })
+	offers := []string{"18089", "4001"}
+	freePort = func() (string, error) { p := offers[0]; offers = offers[1:]; return p, nil }
+	spec := []string{"18089:80", "127.0.0.1:9000-9001:3000-3001", "[::1]:7000:70", "5000:50/udp", "6000", "auto:8080"}
+	_, chosen, err := allocatePorts(spec, map[string]bool{})
+	want := map[string]string{"80": "18089", "3000": "9000", "3001": "9001", "70": "7000", "8080": "4001"}
+	if err != nil || !maps.Equal(chosen, want) {
+		t.Fatalf("got %v %v, want %v", chosen, err, want)
 	}
 }
 

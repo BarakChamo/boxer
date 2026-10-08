@@ -77,7 +77,7 @@ Exit `0` running, `3` stopped, `4` absent, `1` refused.
 | `labels` | The backend labels, `boxer.*` keys. `{}` when absent |
 | `last_used` | RFC 3339, or `null` |
 | `resources` | [Resources](#resources), when the sandbox exists |
-| `ports` | Guest port to host port. The only way to find an `auto:` forward |
+| `ports` | Guest port to host port, for every TCP forward with a host port, fixed or `auto:` (a fixed range of up to 64 ports). A bare guest port, whose host port the backend picks, is not listed. Recorded when the sandbox is created, so one made by an earlier release lists only its `auto:` forwards until `boxer up --recreate` |
 | `urls` | Guest port to its [`[urls]`](/docs/reference/configuration#urls) name. Prefer it over `ports`. It does not change between restarts |
 | `events` | The last five events for this scope, when the file telemetry sink is on |
 | `last_run` | The [run record](#run-record), when a command has run |
