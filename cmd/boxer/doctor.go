@@ -83,11 +83,9 @@ type errorJSON struct {
 func errorRow(err error) map[string]errorJSON {
 	var be *box.Error
 	if errors.As(err, &be) {
-		row := errorJSON{Reason: be.Reason, Cause: be.Cause, Fix: be.Fix}
-		if be.Scope.Key != "" { // a refusal before any scope was resolved has none to name
-			row.Scope = scopeRow(be.Scope)
-		}
-		return map[string]errorJSON{"error": row}
+		// scope is always present, empty when none was resolved: 1.4 printed it on every refusal,
+		// and the JSON contract never removes a field.
+		return map[string]errorJSON{"error": {Reason: be.Reason, Cause: be.Cause, Fix: be.Fix, Scope: scopeRow(be.Scope)}}
 	}
 	var ce *config.Error
 	if errors.As(err, &ce) {

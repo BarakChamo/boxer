@@ -1191,13 +1191,13 @@ func TestLifecycleCommandsWithTheBackendDown(t *testing.T) {
 			t.Errorf("%v: %d %v\n%s", args, code, r, out)
 		}
 		// The JSON stands on its own: it once said "(above)", pointing at stderr a caller may not
-		// have, and named a scope of empty strings when none had been resolved.
+		// have.
 		reason, _ := r["error"]["reason"].(string)
 		if !strings.Contains(reason, "daemon not reachable") || strings.Contains(reason, "(above)") {
 			t.Errorf("%v: the reason does not say what the backend said: %q", args, reason)
 		}
-		if s, ok := r["error"]["scope"].(map[string]any); ok && s["key"] == "" {
-			t.Errorf("%v: an empty scope: %v", args, s)
+		if _, ok := r["error"]["scope"].(map[string]any); !ok {
+			t.Errorf("%v: error.scope is part of the JSON contract, empty or not: %v", args, r)
 		}
 	}
 	vmtest.StopFailing(t, "machine ls")
@@ -1239,6 +1239,16 @@ func TestUsageAndScopelessRefusalsSayOnlyWhatApplies(t *testing.T) {
 	code, out = call(t, nil, "status")
 	if code != 1 || !strings.Contains(out, "NO_REPOSITORY") || strings.Contains(out, "scope:") || strings.Contains(out, "worktree:  none") {
 		t.Fatalf("outside a repository: %d %s", code, out)
+	}
+	// The text leaves the empty scope out, but --json keeps error.scope, empty: 1.4.2 printed it,
+	// and json.mdx promises a field is never removed.
+	for _, c := range [][]string{{"status"}, {"brief"}, {"tasks"}, {"run", "-c", "true"}, {"up"}, {"down"}} {
+		var r map[string]map[string]any
+		call(t, &r, append(c, "--json")...)
+		s, ok := r["error"]["scope"].(map[string]any)
+		if r["error"]["cause"] != "NO_REPOSITORY" || !ok || len(s) < 5 || s["key"] != "" || s["degraded"] != false {
+			t.Errorf("%v --json: want error.scope with empty values: %v", c, r)
+		}
 	}
 }
 
