@@ -281,6 +281,8 @@ func UninstallGit(repoRoot string) (Result, error) {
 	if b := peek(path); r.err == nil && strings.TrimSpace(string(b)) == "#!/bin/sh" {
 		r.removeOne(path)
 	}
+	// A core.hooksPath that named a directory not there yet got it from install.
+	r.pruneDirs(repoRoot, filepath.Dir(path))
 	return *r, r.finish()
 }
 
@@ -550,7 +552,9 @@ func (r *Result) removeBlock(path, start, end string) {
 		return
 	}
 	ok := false
-	if strings.TrimSpace(s) == "" && !isLink(path) {
+	// A file git tracks is the repository's, as for JSON: a committed .conductor/settings.toml
+	// that was empty before install stays.
+	if strings.TrimSpace(s) == "" && !isLink(path) && !tracked(path) {
 		ok = r.removeOne(path)
 	} else {
 		ok = r.writeFile(path, []byte(s), 0o644)

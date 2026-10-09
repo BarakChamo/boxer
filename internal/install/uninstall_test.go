@@ -168,6 +168,47 @@ func TestUninstallGit(t *testing.T) {
 	}
 }
 
+// A core.hooksPath naming a directory that is not there: install makes it, and uninstall takes it
+// away again rather than leave nothere/hooks behind.
+func TestUninstallGitRemovesTheHooksDirectoryItMade(t *testing.T) {
+	root := gitRepo(t)
+	if out, err := exec.Command("git", "-C", root, "config", "core.hooksPath", "nothere/hooks").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if _, err := Git(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "nothere", "hooks", "post-checkout")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UninstallGit(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "nothere")); !os.IsNotExist(err) {
+		t.Fatalf("left the hooks directory install made: %v", err)
+	}
+}
+
+// An empty settings file git tracks is the repository's, and uninstall keeps it.
+func TestUninstallKeepsATrackedEmptyTOMLFile(t *testing.T) {
+	root := gitRepo(t)
+	p := filepath.Join(root, ".conductor", "settings.toml")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.WriteFile(p, nil, 0o644)
+	if out, err := exec.Command("git", "-C", root, "add", ".conductor/settings.toml").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if _, err := Conductor(root, shimsDir(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UninstallConductor(root); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(p); err != nil || len(b) != 0 {
+		t.Fatalf("want the empty file back, got %q %v", b, err)
+	}
+}
+
 // The user layer: install --user then uninstall --user leaves each config directory as it was,
 // including what the user had there first.
 func TestUninstallUserUndoesInstallUser(t *testing.T) {
