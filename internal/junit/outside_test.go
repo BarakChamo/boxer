@@ -65,8 +65,32 @@ func TestCollectRefusesEscapingPatternsAndSkipsFIFOs(t *testing.T) {
 		if !slices.Equal(s.Outside, pats[:4]) || len(s.Files) != 0 {
 			t.Fatalf("want only the four escaping patterns named and nothing read: %+v", s)
 		}
+		if len(s.NotRegular) != 1 || filepath.Base(s.NotRegular[0]) != "report.xml" {
+			t.Fatalf("a skipped FIFO is named, not passed over in silence: %+v", s)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Collect hung on a FIFO")
+	}
+}
+
+// A link to an old file outside the worktree was dropped as a stale report, before the check that
+// warns about a link outside, so it went unmentioned.
+func TestAnOldLinkOutsideIsNamed(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "host.xml")
+	if err := os.WriteFile(secret, []byte("<testsuite/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(secret, old, old); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.Symlink(secret, filepath.Join(root, "r.xml")); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Collect(root, []string{"*.xml"}, time.Now().Add(-time.Minute))
+	if err != nil || !slices.Equal(s.Outside, []string{"*.xml"}) {
+		t.Fatalf("%+v %v", s, err)
 	}
 }
 

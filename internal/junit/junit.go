@@ -33,6 +33,9 @@ type Summary struct {
 	// TooLarge are reports over MaxReportBytes, which were skipped. One such file used to abort
 	// the whole collection, and the reports beside it went unread.
 	TooLarge []string
+	// NotRegular are matches that are not regular files (a FIFO, a socket), which were skipped
+	// unread. Skipping one silently left a run with no summary and no word why.
+	NotRegular []string
 }
 
 // Passed is the count that is neither failed, errored, nor skipped.
@@ -125,8 +128,9 @@ const MaxReportBytes = 64 << 20
 // Only files inside root are read. The patterns come from boxer.toml, which code in the sandbox
 // can write: an absolute pattern or one with a `..` is refused before it is globbed, because the
 // glob alone walked the host's filesystem and every match was echoed back. A match that resolves
-// outside through a planted symlink is not read, and its pattern is listed in Outside. A FIFO or
-// any other file that is not regular is skipped without blocking.
+// outside through a planted symlink is not read, and its pattern is listed in Outside, however old
+// its target is. A FIFO or any other file that is not regular is skipped without blocking and
+// listed in NotRegular.
 //
 // ponytail: a relative pattern still globs through a symlinked directory the guest planted, which
 // costs time but reads and reports nothing; walk the tree by hand if that time ever matters.
@@ -159,13 +163,32 @@ func Collect(root string, patterns []string, since time.Time) (Summary, error) {
 			if seen[m] {
 				continue
 			}
+			// Before the age check: a link to an old host file was skipped as stale, without the
+			// warning a link to a new one got.
+			if real, err := filepath.EvalSymlinks(m); err == nil && !within(realRoot, real) {
+				outside(pat)
+				continue
+			}
 			st, err := os.Stat(m)
-			if err != nil || st.IsDir() || st.ModTime().Before(since) {
+			if err != nil || st.IsDir() {
+				continue
+			}
+			if !st.Mode().IsRegular() {
+				seen[m] = true
+				out.NotRegular = append(out.NotRegular, m)
+				continue
+			}
+			if st.ModTime().Before(since) {
 				continue
 			}
 			b, err := config.ReadGuestFile(m, realRoot, MaxReportBytes)
 			if errors.Is(err, config.ErrOutside) {
 				outside(pat)
+				continue
+			}
+			if errors.Is(err, config.ErrNotRegular) {
+				seen[m] = true
+				out.NotRegular = append(out.NotRegular, m)
 				continue
 			}
 			if errors.Is(err, config.ErrTooLarge) {
@@ -192,4 +215,10 @@ func Collect(root string, patterns []string, since time.Time) (Summary, error) {
 	sort.Strings(out.Failed)
 	sort.Strings(out.Files)
 	return out, nil
+}
+
+// within reports whether p, a resolved path, is root or below it.
+func within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

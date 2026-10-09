@@ -202,6 +202,9 @@ func (e *Env) WithTestResults(t config.Task, flagValue string, failFlag bool, st
 	for _, p := range s.Outside {
 		fmt.Fprintf(stderr, "boxer: warning: not reading test reports for pattern %q: it reaches outside the worktree; name a path inside it\n", p)
 	}
+	for _, f := range s.NotRegular {
+		fmt.Fprintf(stderr, "boxer: warning: skipped the test report %s: it is not a regular file\n", rel(e.Scope.Root, f))
+	}
 	for _, f := range s.TooLarge {
 		fmt.Fprintf(stderr, "boxer: warning: skipped the test report %s: it is larger than %d bytes\n", rel(e.Scope.Root, f), junit.MaxReportBytes)
 	}
