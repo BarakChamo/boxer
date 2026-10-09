@@ -2,6 +2,8 @@ package box
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -1273,9 +1275,13 @@ func TestNewEgressFindsTheOverlap(t *testing.T) {
 		}
 		return out
 	}
+	full := func(d string) []vm.EgressEvent { return slices.Repeat(ev(d), egressLimit) }
 	for _, c := range []struct {
 		before, after, want []vm.EgressEvent
 	}{
+		// Fifty refusals of one host, and fifty more: the two capped lists are equal, and the
+		// command's refusals were reported as none.
+		{full("api.example.com:443"), full("api.example.com:443"), ev("api.example.com:443")},
 		{nil, ev("a"), ev("a")},
 		{ev("a", "b"), ev("a", "b"), nil},
 		{ev("a", "b"), ev("a", "b", "b"), ev("b")},
@@ -1899,4 +1905,42 @@ func TestDriftIgnoresSpellingAndBuiltIns(t *testing.T) {
 	if d := now.Drift(vm.Machine{Labels: map[string]string{vm.LabelPrefix + "scope": "x"}}); len(d) != 0 {
 		t.Fatalf("an unlabelled sandbox reported drift: %v", d)
 	}
+}
+
+// A preset and the same hosts written out are one allowlist: switching between them, and a
+// replayed capsule, which records the hosts expanded, reported a network change. A sandbox
+// labelled before the hosts were expanded still matches the configuration it was made from.
+func TestDriftComparesTheReachableHosts(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Network.Mode = "allowlist"
+	cfg.Network.AllowPresets = []string{"npm"}
+	smolvm := vm.Client{}
+	made := &Env{Cfg: cfg, VM: smolvm}
+	m := createdWith(made)
+
+	written := cfg
+	written.Network.AllowPresets = nil
+	written.Network.AllowHosts = slices.Clone(config.Presets["npm"])
+	if d := (&Env{Cfg: written, VM: smolvm}).Drift(m); len(d) != 0 {
+		t.Fatalf("the preset's hosts written out reported drift: %v", d)
+	}
+	replayed := cfg
+	replayed.Network.AllowHosts = cfg.Network.AllowedHosts() // as capsule replay sets it
+	if d := (&Env{Cfg: replayed, VM: smolvm}).Drift(m); len(d) != 0 {
+		t.Fatalf("a replayed capsule reported drift: %v", d)
+	}
+	old := vm.Machine{Labels: map[string]string{settingLabel + "network": hashOf(made.writtenNetwork())}}
+	if d := made.Drift(old); len(d) != 0 {
+		t.Fatalf("a sandbox labelled the old way reported drift: %v", d)
+	}
+	other := cfg
+	other.Network.AllowPresets = []string{"pypi"}
+	if d := (&Env{Cfg: other, VM: smolvm}).Drift(m); !slices.Equal(d, []string{"network"}) {
+		t.Fatalf("another preset is drift: %v", d)
+	}
+}
+
+func hashOf(v any) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q", v))
+	return hex.EncodeToString(sum[:4])
 }

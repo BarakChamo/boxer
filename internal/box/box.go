@@ -869,9 +869,9 @@ const settingLabel = vm.LabelPrefix + "set."
 // createdSettings are the settings a backend takes once, at create, and never again: a running
 // sandbox keeps the network, mounts and size it was made with whatever boxer.toml says now.
 //
-// What is hashed is what the person wrote, in a form that only changes when they do: the hosts and
-// presets they listed rather than the expanded list, whose preset hosts are boxer's and move with
-// an upgrade; every list sorted, so a reordering is not a change; and memory in MiB as the
+// What is hashed is what the sandbox gets, in a form that only changes when it does: the hosts it
+// may reach with presets expanded, so a preset and the same hosts written out are one allowlist
+// (a preset whose hosts an upgrade changes is then drift, and is); every list sorted, so a reordering is not a change; and memory in MiB as the
 // configuration check reads it, so "1G", "1g", "1GiB", "1024M" and "1024" are one size. The host
 // list counts only where it is enforced, mode "allowlist" on a backend with an allowlist: anywhere
 // else editing it changes nothing in the sandbox. An image is compared as the reference it names,
@@ -891,11 +891,15 @@ func (e *Env) createdSettings() map[string]string {
 	}
 	network := []any{n.Mode, dns}
 	if n.Mode == "allowlist" && vm.CapsOf(e.VM).Allowlist {
-		hosts := make([]string, len(n.AllowHosts))
-		for i, h := range n.AllowHosts {
-			hosts[i] = strings.ToLower(h) // a host name is the same host in any case
+		// The hosts the guest can reach, presets expanded: a preset and its hosts written out are
+		// one allowlist, and `capsule replay`, which records them expanded, warned of a change.
+		var hosts []string
+		for _, h := range n.AllowedHosts() {
+			if h = strings.ToLower(h); !slices.Contains(hosts, h) { // a host name is the same host in any case
+				hosts = append(hosts, h)
+			}
 		}
-		network = append(network, sortedCopy(hosts), sortedCopy(n.AllowPresets))
+		network = append(network, sortedCopy(hosts))
 	}
 	ports := make([]string, len(n.Ports))
 	for i, p := range n.Ports {
@@ -906,14 +910,15 @@ func (e *Env) createdSettings() map[string]string {
 		mounts[i] = sameMount(m)
 	}
 	vals := map[string]any{
-		"image":    []string{imageRef(e.Cfg.Image), e.Cfg.Build, e.Cfg.Smolfile},
-		"network":  network,
-		"ports":    sortedCopy(ports),
-		"mounts":   sortedCopy(mounts),
-		"volumes":  sortedCopy(e.Cfg.Volumes),
-		"mount_at": e.Cfg.MountAt,
-		"cpus":     e.Cfg.CPUs,
-		"memory":   memory,
+		"image":           []string{imageRef(e.Cfg.Image), e.Cfg.Build, e.Cfg.Smolfile},
+		"network":         network,
+		"network_written": e.writtenNetwork(),
+		"ports":           sortedCopy(ports),
+		"mounts":          sortedCopy(mounts),
+		"volumes":         sortedCopy(e.Cfg.Volumes),
+		"mount_at":        e.Cfg.MountAt,
+		"cpus":            e.Cfg.CPUs,
+		"memory":          memory,
 	}
 	out := make(map[string]string, len(vals))
 	for k, v := range vals {
@@ -975,13 +980,42 @@ func imageRef(image string) string {
 // created before boxer recorded them has nothing to compare and reports none.
 func (e *Env) Drift(m vm.Machine) []string {
 	var changed []string
-	for k, v := range e.createdSettings() {
-		if was, ok := m.Labels[settingLabel+k]; ok && was != v {
-			changed = append(changed, k)
+	now := e.createdSettings()
+	for k, v := range now {
+		was, ok := m.Labels[settingLabel+k]
+		if !ok || was == v || k == "network_written" {
+			continue
 		}
+		// The network is unchanged when either form matches: the reachable hosts (a preset
+		// written out as its hosts, a capsule replayed) or the hosts and presets as written (a
+		// preset whose hosts an upgrade moved). A sandbox labelled before the expanded form
+		// carries the written one under "network".
+		if k == "network" && (was == now["network_written"] || m.Labels[settingLabel+"network_written"] == now["network_written"]) {
+			continue
+		}
+		changed = append(changed, k)
 	}
 	sort.Strings(changed)
 	return changed
+}
+
+// writtenNetwork is the network as boxer.toml spells it: the hosts and the presets as written,
+// which is how sandboxes were labelled before the hosts were expanded.
+func (e *Env) writtenNetwork() []any {
+	n := e.Cfg.Network
+	dns := n.DNS
+	if e.VM.Name() != "smolvm" || n.Mode == "off" {
+		dns = ""
+	}
+	network := []any{n.Mode, dns}
+	if n.Mode == "allowlist" && vm.CapsOf(e.VM).Allowlist {
+		hosts := make([]string, len(n.AllowHosts))
+		for i, h := range n.AllowHosts {
+			hosts[i] = strings.ToLower(h)
+		}
+		network = append(network, sortedCopy(hosts), sortedCopy(n.AllowPresets))
+	}
+	return network
 }
 
 // warnDrift says so when the sandbox m no longer matches boxer.toml. It does not recreate: that
@@ -1998,6 +2032,13 @@ func newEgress(before, after []vm.EgressEvent) []vm.EgressEvent {
 	same := func(a, b vm.EgressEvent) bool { return a.Operation == b.Operation && a.Dest == b.Dest }
 	for k := min(len(before), len(after)); k > 0; k-- {
 		if slices.EqualFunc(before[len(before)-k:], after[:k], same) {
+			// Two full lists that match tell nothing: fifty refusals of one host read the same
+			// before and after fifty more, and the command's refusals went unnamed. smolvm gives no
+			// count or sequence to tell them apart, so the newest is named as possibly this
+			// command's rather than nothing at all.
+			if k == len(after) && len(before) >= egressLimit && len(after) >= egressLimit {
+				return after[len(after)-1:]
+			}
 			return after[k:]
 		}
 	}
