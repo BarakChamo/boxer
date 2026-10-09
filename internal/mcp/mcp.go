@@ -413,7 +413,7 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 			if u, ok := urls[g]; ok {
 				out += fmt.Sprintf("\nguest port %s: %s", g, u)
 			} else {
-				out += fmt.Sprintf("\nguest port %s: http://127.0.0.1:%s", g, ports[g])
+				out += fmt.Sprintf("\nguest port %s: %s", g, box.PortURL(m, e.Cfg.Network.Ports, g, ports[g]))
 			}
 		}
 		for _, g := range sortedKeys(urls) {
