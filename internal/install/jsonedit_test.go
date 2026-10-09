@@ -21,6 +21,9 @@ func TestInstallAndUninstallKeepJSONFilesAsWritten(t *testing.T) {
 		"crlf":        "{\r\n  \"z\": \"a & <b>\",\r\n  \"a\": 1e3\r\n}\r\n",
 		"duplicates":  "{\n  \"k\": 1,\n  \"k\": 2,\n  \"m\": {}\n}",
 		"bom":         bom + "{\n  \"y\": 1,\n  \"x\": 2\n}\n",
+		// Elements boxer does not own stay, a null and an http hook with boxer's text among them,
+		// and a number past float64's range is JSON like any other.
+		"not boxer's": "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      null,\n      {\"hooks\": [{\"type\": \"http\", \"command\": \"boxer hook claude-code\"}]}\n    ]\n  },\n  \"huge\": 1e400\n}\n",
 	}
 	targets := []struct {
 		harness string

@@ -244,9 +244,13 @@ func TestOnlyDialectHooksAreBoxers(t *testing.T) {
 		"boxer hook claude-code": true, "boxer hook gemini-cli": true, " boxer hook codex ": true,
 		"boxer hook audit": false, "boxer hook mylogger": false, "boxer hook claude-code --x": false,
 	} {
-		if got := isBoxerHook(map[string]any{"command": cmd}); got != want {
+		if got := isBoxerHook(map[string]any{"type": "command", "command": cmd}); got != want {
 			t.Errorf("%q: %v", cmd, got)
 		}
+	}
+	// boxer writes command hooks; another type carrying the same text is the user's.
+	if isBoxerHook(map[string]any{"type": "http", "command": "boxer hook claude-code"}) {
+		t.Error("an http hook was taken for boxer's")
 	}
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, ".claude"), 0o755)

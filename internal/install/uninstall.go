@@ -217,11 +217,12 @@ var boxerHook = func() *regexp.Regexp {
 	return regexp.MustCompile(`^boxer hook (` + strings.Join(names, "|") + `)$`)
 }()
 
-// isBoxerHook reports whether one hook entry is boxer's own.
+// isBoxerHook reports whether one hook entry is boxer's own: a command hook, as boxer writes, so an
+// "http" entry of the user's that carries the same text is theirs.
 func isBoxerHook(v any) bool {
 	m, _ := v.(map[string]any)
 	c, _ := m["command"].(string)
-	return boxerHook.MatchString(strings.TrimSpace(c))
+	return m["type"] == "command" && boxerHook.MatchString(strings.TrimSpace(c))
 }
 
 // hasBoxerHook reports whether a JSON hooks file holds boxer's hook.
@@ -317,7 +318,8 @@ func (r *Result) unmergeHooks(root, path string) {
 // stripBoxerHooks takes boxer's entries out of every event's groups, and drops an event that
 // held only boxer's. It reports whether it removed anything. An event, group or table the user
 // left empty is theirs and stays: `"PreToolUse": []` and `{"matcher": "Bash", "hooks": []}` were
-// deleted by an install that had nothing of its own in them.
+// deleted by an install that had nothing of its own in them, and so is any element boxer does not
+// own, a null among them.
 func stripBoxerHooks(hooks map[string]any) bool {
 	did := false
 	for event, groups := range hooks {
@@ -326,7 +328,7 @@ func stripBoxerHooks(hooks map[string]any) bool {
 		for _, g := range asSlice(groups) {
 			g, r := withoutBoxerHooks(g)
 			removed = removed || r
-			if g != nil {
+			if g != nil || !r {
 				keep = append(keep, g)
 			}
 		}

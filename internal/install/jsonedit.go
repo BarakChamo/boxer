@@ -54,7 +54,9 @@ func readJSONFile(path, again string) (*jsonFile, map[string]any, error) {
 	if len(bytes.TrimSpace(b)) == 0 {
 		return f, m, nil
 	}
-	if err := json.Unmarshal(b, new(any)); err != nil {
+	// A RawMessage checks the syntax and nothing else: decoding into any refused 1e400, valid JSON
+	// past float64's range, as not JSON at all. The numbers are kept as written below.
+	if err := json.Unmarshal(b, new(json.RawMessage)); err != nil {
 		return nil, nil, notJSON(path, b, err, again)
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
