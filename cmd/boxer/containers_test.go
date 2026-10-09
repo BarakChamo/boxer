@@ -28,6 +28,10 @@ func TestStatusNamesASandboxLeftOnTheOldBackend(t *testing.T) {
 		!strings.Contains(out, "BOXER_BACKEND=container boxer down") {
 		t.Fatalf("%d %s", code, out)
 	}
+	// down on the new backend said only "had no sandbox".
+	if code, out := call(t, nil, "down"); code != 0 || !strings.Contains(out, "sandbox on container is still there") {
+		t.Fatalf("down: %d %s", code, out)
+	}
 }
 
 // doctor on a backend with no packs said "environment cache no" and then named the pack it would

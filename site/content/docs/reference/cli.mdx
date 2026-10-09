@@ -79,7 +79,7 @@ old sandbox as it was. Interrupted (`SIGINT`, `SIGTERM`) while it creates or sta
 launches its `start` services or waits for `ready`, it exits 130 or 143 with cause `INTERRUPTED`.
 Only a sandbox this `up` created is deleted; one that was already there is left, with services an
 interrupted `start` step had launched stopped and ones already running left running, and the next
-`up` tries again. A second signal ends boxer at once, without cleaning up.
+`up` tries again. Interrupted during a `build`, it passes the signal to the builder and removes the tag that build made. A second signal ends boxer at once, without cleaning up.
 
 | Flag | Default | |
 | --- | --- | --- |
@@ -245,7 +245,7 @@ create ended partway leaves, with any boot process still running from it, and sm
 `pack-staging-*` directories over an hour old, with any half-pulled image in them, while no `pack create` is running. boxer cleans up
 the same way itself when it is interrupted while caching an image or creating a sandbox, and `down`
 removes such a directory for its own sandbox and ends a boot process still running from it, whether
-or not smolvm still lists the machine. Only smolvm's own processes are ended. With nothing to take, it prints `nothing to reclaim`.
+or not smolvm still lists the machine. Only smolvm's own processes are ended. It removes a per-worktree build tag (`boxer-<hash>-<key>`) whose sandbox and worktree are both gone, which an interrupted build or a failed create leaves. With nothing to take, it prints `nothing to reclaim`.
 
 | Flag | Default | |
 | --- | --- | --- |

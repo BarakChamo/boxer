@@ -210,8 +210,41 @@ func (e *Env) backendError(err error) error {
 	if errors.As(err, &be) {
 		return err
 	}
-	return e.fail(&Error{Reason: e.VM.Name() + " is not answering: " + err.Error(), Cause: "BACKEND_UNAVAILABLE",
-		Scope: e.Scope, Fix: StartBackend(e.VM.Name(), runtime.GOOS)})
+	be = Unavailable(e.VM, err)
+	be.Scope = e.Scope
+	return e.fail(be)
+}
+
+// Unavailable is the BACKEND_UNAVAILABLE refusal for a backend whose CLI failed with err. A
+// runtime whose program is not on PATH was reported as "not answering", with a start command for
+// a program that is not there to start; it is said to be missing, with how to install it.
+func Unavailable(b vm.Backend, err error) *Error {
+	if !vm.Installed(b) {
+		return &Error{Reason: b.Name() + " is not installed: there is no " + vm.Bin(b) + " on PATH", Cause: "BACKEND_UNAVAILABLE",
+			Fix: InstallBackend(b.Name(), runtime.GOOS)}
+	}
+	msg := strings.Join(strings.Fields(err.Error()), " ") // one line: podman's own message runs to two
+	return &Error{Reason: b.Name() + " is not answering: " + msg, Cause: "BACKEND_UNAVAILABLE", Fix: StartBackend(b.Name(), runtime.GOOS)}
+}
+
+// InstallBackend is how a backend's program is installed, or another backend chosen.
+func InstallBackend(backend, goos string) string {
+	or := `, or set backend in boxer.toml to one that is installed (boxer backends lists them)`
+	switch {
+	case backend == "smolvm":
+		return "curl -sSL https://smolmachines.com/install.sh | bash" + or
+	case backend == "docker" && goos == "darwin":
+		return "brew install --cask orbstack (or Docker Desktop)" + or
+	case backend == "docker":
+		return "install Docker Engine: https://docs.docker.com/engine/install/" + or
+	case backend == "podman" && goos == "darwin":
+		return "brew install podman && podman machine init && podman machine start" + or
+	case backend == "podman":
+		return "install podman with your package manager" + or
+	case backend == "container":
+		return "install Apple container from https://github.com/apple/container/releases, then: container system start" + or
+	}
+	return "boxer doctor"
 }
 
 // StartBackend is the command that starts a backend's runtime, which is what a backend that is not
@@ -319,6 +352,13 @@ func dockerContextFix(goos string) string {
 		if home == "" {
 			home = "default"
 		}
+	}
+	// Only a context that exists: `docker context use orbstack` on a host without that context fails.
+	c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(c, "docker", "context", "ls", "--format", "{{.Name}}").Output()
+	if !slices.Contains(strings.Fields(string(out)), home) {
+		return "docker context use <name> (the current context, " + ctx + ", is not answering; docker context ls shows the others and where each points), or start what " + ctx + " points at"
 	}
 	return "docker context use " + home + " (the current context, " + ctx + ", is not answering; docker context ls shows where each points), or start what " + ctx + " points at"
 }

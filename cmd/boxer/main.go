@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -450,6 +449,11 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 			return downAll(e.VM, *asJSON, stdout, stderr)
 		}
 		_, existed, err := e.Exists()
+		// After a change of `backend`, "had no sandbox" on the new one said nothing of the old
+		// one, still running; status and up warn of it, and so does down.
+		if prev := e.LeftOn(); err == nil && !existed && prev != "" {
+			fmt.Fprintf(stderr, "boxer: warning: this worktree's sandbox on %s is still there; remove it with: BOXER_BACKEND=%s boxer down\n", prev, prev)
+		}
 		if err == nil {
 			err = e.Down()
 		}
@@ -583,8 +587,7 @@ func backendRefusal(b vm.Backend, err error) error {
 	if errors.As(err, &be) {
 		return err
 	}
-	return &box.Error{Reason: b.Name() + " is not answering: " + err.Error(), Cause: "BACKEND_UNAVAILABLE",
-		Fix: box.StartBackend(b.Name(), runtime.GOOS)}
+	return box.Unavailable(b, err)
 }
 
 // failCode is the exit status of a command that failed with err: 1, or 128 plus the signal when
@@ -871,6 +874,8 @@ type gcJSON struct {
 
 	// Leftover is set for a smolvm pack machine or boot process that outlived its machine.
 	Leftover string `json:"leftover,omitempty"`
+	// Tag is set for a build tag no sandbox and no worktree is left to use.
+	Tag string `json:"tag,omitempty"`
 }
 
 func gcCmd(args []string, stdout, stderr io.Writer) int {
@@ -888,7 +893,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 	vm.PruneOwned(client)
 	ms, err := vm.Owned(client)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		fmt.Fprintln(stderr, backendRefusal(client, err))
 		return 1
 	}
 	// The configuration visible here sets the pack rules and is the fallback for a sandbox whose
@@ -1050,6 +1055,24 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		box.PruneURLs(live, box.PruneURLsAfter)
 		box.SweepState(live, time.Now())
 	}
+	// A build tag whose scope has no sandbox and whose worktree is gone: an interrupted build or a
+	// failed create left it, and nothing else ever removes it.
+	builder, tags := box.StaleBuildTags(client.Name(), live)
+	for _, tag := range tags {
+		row := gcJSON{Tag: tag, Reason: "build tag of a scope with no sandbox and no worktree", Deleted: !*dry}
+		if !*dry {
+			unlock, ok := box.TryLockScope("sb-" + tag[len(tag)-12:])
+			if !ok {
+				continue // a create is building it right now
+			}
+			box.RemoveBuildTag(builder, tag)
+			unlock()
+		}
+		rows = append(rows, row)
+		if !*asJSON {
+			fmt.Fprintf(stdout, "%s image %s (%s)\n", map[bool]string{false: "deleted", true: "would delete"}[*dry], tag, row.Reason)
+		}
+	}
 	// The throwaway machine of a `pack create` that was killed, and a boot process smolvm left
 	// running for a deleted machine: neither shows in any listing, so this is the only place a
 	// person or a script can see them go.
@@ -1129,7 +1152,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		if r.Pack != "" {
 			packs++
 			freed += r.Bytes
-		} else if r.Volumes == "" && r.Leftover == "" && !r.stop {
+		} else if r.Volumes == "" && r.Leftover == "" && r.Tag == "" && !r.stop {
 			machines++
 		}
 	}
@@ -1817,7 +1840,7 @@ func watchCmd(args []string, stdout, stderr io.Writer) int {
 		} else {
 			var err error
 			if ms, err = vm.Owned(client); err != nil {
-				fmt.Fprintln(stderr, err)
+				fmt.Fprintln(stderr, backendRefusal(client, err))
 				return 1
 			}
 		}

@@ -76,11 +76,10 @@ func listMachines(all bool, stderr io.Writer) (_ []hostMachine, unanswered []str
 		}
 		ms, err := vm.Owned(c)
 		if err != nil {
-			// One line per backend: podman's own message runs to two, and its second line read as
-			// a separate error from nobody in particular.
-			msg := strings.Join(strings.Fields(err.Error()), " ")
-			fmt.Fprintf(stderr, "boxer: %s is not answering: %s; fix: %s\n", c.Name(), msg, box.StartBackend(c.Name(), runtime.GOOS))
-			unanswered = append(unanswered, c.Name()+": "+msg)
+			// The whole refusal, once: stop and rm printed this line and then their own.
+			be := box.Unavailable(c, err)
+			fmt.Fprintln(stderr, be)
+			unanswered = append(unanswered, be.Reason)
 			continue
 		}
 		for _, m := range ms {
@@ -208,7 +207,11 @@ func lsCmd(args []string, stdout, stderr io.Writer) int {
 		rows = append(rows, row)
 	}
 	if out.Mode == cli.JSON {
-		emit(stdout, rows, true)
+		// Nothing listed because nothing answered is a failure, and a failure leaves stdout empty:
+		// `[]` with exit 1 read as an empty host to anything that parsed before checking.
+		if listed || len(rows) > 0 {
+			emit(stdout, rows, true)
+		}
 		return code
 	}
 	if len(rows) == 0 {
@@ -426,8 +429,8 @@ func stopRmCmd(verb string, args []string, stdin io.Reader, stdout, stderr io.Wr
 			fix = box.StartBackend(hostBackend(), runtime.GOOS)
 		}
 		err := &box.Error{Reason: "could not look for " + what + ": a backend is not answering: " + strings.Join(unanswered, "; "), Cause: "BACKEND_UNAVAILABLE", Fix: fix}
+		// stderr has the backend's refusal already (listMachines); only --json needs this one.
 		emit(stdout, errorRow(err), *asJSON)
-		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	var targets []hostMachine
@@ -1034,7 +1037,7 @@ func sortedKeys[V any](m map[string]V) []string {
 func urlCmd(open bool, e *box.Env, args []string, stdout, stderr io.Writer) int {
 	m, ok, err := e.Exists()
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		fmt.Fprintln(stderr, e.BackendError(err))
 		return 1
 	}
 	if !ok {
@@ -1059,6 +1062,12 @@ func urlCmd(open bool, e *box.Env, args []string, stdout, stderr io.Writer) int 
 		}
 	}
 	if len(urls) == 0 {
+		// boxer.toml may already ask for ports the sandbox was made before: telling the reader to
+		// add them sent them to edit a file that was right.
+		if len(e.Cfg.Network.Ports) > 0 {
+			fmt.Fprintln(stderr, "boxer: this sandbox was created before network.ports, and forwards none of them\nboxer: fix: boxer up --recreate")
+			return 1
+		}
 		fmt.Fprintln(stderr, "boxer: this sandbox forwards no ports\nboxer: fix: add network.ports = [\"auto:3000\"] to boxer.toml, then boxer up --recreate")
 		return 1
 	}

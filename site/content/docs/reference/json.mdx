@@ -172,7 +172,7 @@ only on a row that failed. A pack row has `pack` (its path), `bytes`, `reason`,
 volumes they are), `reason`, `deleted` and `error`, with the sandbox fields empty. A leftover row has
 `leftover`, `reason` and `deleted`, with the sandbox fields empty: a smolvm pack machine whose
 `pack create` was killed (`pack-<pid>-<time>`), or a smolvm boot process still running for a
-machine that was deleted (`smolvm boot process <pid>`). Neither appears in `ls`. A sandbox that
+machine that was deleted (`smolvm boot process <pid>`). Neither appears in `ls`. A build-tag row has `tag`, `reason` and `deleted`, with the sandbox fields empty. A sandbox that
 [`idle_action = "stop"`](/docs/reference/configuration#idle_action) stopped has `stopped: true` and
 `deleted: false`. Under `--dry-run`, `deleted` and `stopped` are `false`.
 
@@ -310,7 +310,9 @@ with an unknown sandbox, and a failed `down --scope`. Exit 1.
 
 Other `--json` commands that fail before they have anything to print exit 1 with only the text
 error on stderr and nothing on stdout. Among them: `stop` and `rm` with a name that matches no
-sandbox, `capsule inspect` of a file that is not there, and `fork ls` outside a git repository.
+sandbox, `capsule inspect` of a file that is not there, `fork ls` outside a git repository, and `ls`
+when the backend does not answer (`ls -A` with some backends answering prints their rows and still
+exits 1).
 Check the exit code before parsing stdout.
 
 ```json
@@ -343,7 +345,7 @@ failed [MCP tool call](/docs/reference/mcp#tools) and a `*boxer.Error` in
 | `NO_IMAGE` | No image could be chosen |
 | `CONFIG_INVALID` | The configuration does not load (a parse error, an unknown key, or an invalid value such as `memory = "4BIG"`, or a repository `boxer.toml` or `devcontainer.json` that links outside the repository, is not a regular file or is over 1 MB), `build`'s Dockerfile is missing, or the `user` it names does not exist in the image |
 | `UNTRUSTED_CONFIG` | A repository file sets a `backend` that is held back until [`boxer trust`](/docs/reference/cli#boxer-trust), and the backend boxer would use meanwhile is not installed |
-| `BACKEND_UNAVAILABLE` | The backend is not answering: a stopped docker daemon, a missing smolvm |
+| `BACKEND_UNAVAILABLE` | The backend is not answering, such as a stopped docker daemon (the fix starts it), or its program is not installed (the fix says how to install it) |
 | `BUILD_FAILED` | `build`'s image could not be built, or its builder is not installed |
 | `AMBIGUOUS_NAME` | A two-word name matches more than one sandbox; use the key |
 | `UNSUPPORTED` | The backend cannot do what the configuration asks, such as `allowlist` on docker, or a `user` on rootless podman, which maps you to the container's root |

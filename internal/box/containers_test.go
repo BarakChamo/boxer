@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/BarakChamo/boxer/internal/scope"
+	"github.com/BarakChamo/boxer/internal/vm"
 	"github.com/BarakChamo/boxer/internal/vmtest"
 )
 
@@ -53,11 +54,20 @@ func TestStartBackendNamesTheInstalledRuntime(t *testing.T) {
 	if got := StartBackend("docker", "darwin"); got != "orb start" {
 		t.Errorf("the runtime's own context: %q", got)
 	}
-	if err := os.WriteFile(context, []byte("#!/bin/sh\necho nope\n"), 0o755); err != nil {
-		t.Fatal(err)
+	contexts := func(names string) {
+		script := "#!/bin/sh\ncase \"$2\" in show) echo nope;; ls) printf '%s\\n' " + names + ";; esac\n"
+		if err := os.WriteFile(context, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
+	contexts("nope orbstack")
 	if got := StartBackend("docker", "darwin"); !strings.HasPrefix(got, "docker context use orbstack ") || !strings.Contains(got, "nope") {
 		t.Errorf("docker context use nope: %q", got)
+	}
+	// A context the host does not have is not suggested: `docker context use orbstack` failed.
+	contexts("nope default")
+	if got := StartBackend("docker", "darwin"); strings.Contains(got, "orbstack") || !strings.Contains(got, "docker context use <name>") {
+		t.Errorf("a context that is not there was suggested: %q", got)
 	}
 	t.Setenv("DOCKER_CONTEXT", "nope")
 	if got := StartBackend("docker", "darwin"); !strings.Contains(got, "unset DOCKER_CONTEXT") || !strings.Contains(got, "nope") {
@@ -161,5 +171,18 @@ func TestAHostPortInUseIsNamed(t *testing.T) {
 	// Said once: the runtime's own words for the same port used to follow in parentheses.
 	if strings.Count(be.Reason, port) != 1 || strings.Contains(be.Reason, "address already in use") {
 		t.Fatalf("the reason repeats itself: %s", be.Reason)
+	}
+}
+
+// A runtime whose program is not on PATH was "not answering", with a start command for a program
+// that is not there; it is said to be missing, with how to install it, on every backend.
+func TestAMissingRuntimeIsSaidToBeMissing(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, b := range []vm.Backend{vm.Client{Bin: "smolvm"}, vm.Docker{Bin: "docker"}, vm.Docker{Bin: "podman"}, vm.Apple{Bin: "container"}} {
+		be := Unavailable(b, errors.New(`exec: "`+vm.Bin(b)+`": executable file not found in $PATH`))
+		if be.Cause != "BACKEND_UNAVAILABLE" || !strings.Contains(be.Reason, "is not installed") || strings.Contains(be.Reason, "answering") ||
+			!strings.Contains(be.Fix, "install") {
+			t.Errorf("%s: %s / %s", b.Name(), be.Reason, be.Fix)
+		}
 	}
 }

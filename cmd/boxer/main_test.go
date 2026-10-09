@@ -830,9 +830,10 @@ func TestListingFailureIsNotAnEmptyList(t *testing.T) {
 	vmtest.Install(t)
 	vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
 	vmtest.FailVerb(t, "machine ls", "daemon not reachable")
-	var rows []map[string]any
-	if code, out := call(t, &rows, "ls", "--json"); code != 1 || len(rows) != 0 {
-		t.Fatalf("ls --json: %d %v %s", code, rows, out)
+	// Nothing on stdout, as for every failure: `[]` read as an empty host.
+	var out, errb bytes.Buffer
+	if code := run([]string{"ls", "--json"}, strings.NewReader(""), &out, &errb); code != 1 || out.Len() != 0 {
+		t.Fatalf("ls --json: %d %q %s", code, out.String(), errb.String())
 	}
 	for _, verb := range []string{"stop", "rm"} {
 		if code, out := call(t, nil, verb, "--all", "-y", "--json"); code != 1 {

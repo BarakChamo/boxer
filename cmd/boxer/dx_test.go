@@ -63,8 +63,31 @@ func TestLsSaysABackendIsNotAnsweringOnOneLine(t *testing.T) {
 	if code := run([]string{"ls"}, strings.NewReader(""), &out, &errb); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
-	if lines := strings.Split(strings.TrimSpace(errb.String()), "\n"); len(lines) != 1 || !strings.HasPrefix(lines[0], "boxer: podman is not answering: ") || !strings.Contains(lines[0], "fix: ") {
-		t.Fatalf("want one boxer line with a fix:\n%s", errb.String())
+	lines := strings.Split(strings.TrimSpace(errb.String()), "\n")
+	if !strings.HasPrefix(lines[0], "boxer: podman is not answering: ") || !strings.Contains(lines[0], "Error: unable") ||
+		strings.Count(errb.String(), "boxer: ") != 1 || !strings.Contains(errb.String(), "BACKEND_UNAVAILABLE") || !strings.Contains(errb.String(), "fix: ") {
+		t.Fatalf("want one boxer refusal with the runtime's message on one line, a cause and a fix:\n%s", errb.String())
+	}
+}
+
+// gc, gc --dry-run, watch, url, stop and rm with the backend down print boxer's refusal, with its
+// cause and fix, once: gc, url and watch printed the runtime's raw line, and stop and rm printed
+// the error twice. ls --json leaves stdout empty, as every failure does, rather than print [].
+func TestABackendThatIsDownIsSaidOnce(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	vmtest.FailVerb(t, "machine status", "daemon not reachable")
+	vmtest.FailVerb(t, "machine ls", "daemon not reachable")
+	for _, args := range [][]string{{"gc"}, {"gc", "--dry-run"}, {"watch"}, {"url"}, {"stop", "swift-crab"}, {"rm", "swift-crab"}, {"stop", "--all"}} {
+		var out, errb bytes.Buffer
+		code := run(args, strings.NewReader(""), &out, &errb)
+		if code != 1 || strings.Count(errb.String(), "BACKEND_UNAVAILABLE") != 1 || strings.Count(errb.String(), "daemon not reachable") != 1 {
+			t.Errorf("%v: exit %d, want boxer's refusal once:\n%s", args, code, errb.String())
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"ls", "--json"}, strings.NewReader(""), &out, &errb); code != 1 || out.Len() != 0 {
+		t.Fatalf("ls --json with the backend down: exit %d, stdout %q", code, out.String())
 	}
 }
 
