@@ -172,7 +172,13 @@ func TestABusyHostPortIsRefusedBeforeCreate(t *testing.T) {
 			default:
 				cerr = vm.Docker{Bin: bin}.Create(spec)
 			}
-			if cerr == nil || !strings.Contains(cerr.Error(), want) || !strings.Contains(cerr.Error(), "address already in use") {
+			// smolvm takes no address in a forward, and refuses one as unsupported before any port
+			// is looked at.
+			if name == "smolvm" && strings.HasPrefix(ports[0], "[") {
+				if !errors.Is(cerr, vm.ErrUnsupported) {
+					t.Errorf("%s %v: %v", name, ports, cerr)
+				}
+			} else if cerr == nil || !strings.Contains(cerr.Error(), want) || !strings.Contains(cerr.Error(), "address already in use") {
 				t.Errorf("%s %v: %v", name, ports, cerr)
 			}
 			if created() {

@@ -374,23 +374,25 @@ func RefusePorts(b Backend, ports []string) error {
 // enough. Its error was dropped, and a create interrupted half a second in was found afterwards in
 // state `created`, sometimes with a boot process holding its forwarded host port, so the next
 // start of the scope failed on a port nothing listed.
+//
+// A delete that succeeds has ended the boot processes and removed the directory itself, so only a
+// failing one costs more than it did.
 func (c Client) discard(name string) error {
 	var err error
 	for i := 0; i < 3; i++ {
 		if err = c.Delete(name); err == nil {
-			break
+			return nil
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	if scopeName.MatchString(name) {
-		if base := smolvmMachinesDir(); base != "" {
-			endBootProcesses(machineDir(base, name))
-		}
+	// Its ports at least are given back.
+	if base := smolvmMachinesDir(); base != "" && scopeName.MatchString(name) {
+		endBootProcesses(machineDir(base, name))
 	}
-	if _, listed, serr := c.Status(name); serr == nil && listed {
-		return fmt.Errorf("smolvm machine %s is still there after an interrupted create: %v", name, err)
+	if _, listed, serr := c.Status(name); serr == nil && !listed {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("smolvm machine %s may still be there after an interrupted create: %w", name, err)
 }
 
 // machineDir is the directory smolvm keeps the machine name in under base: the one its name file

@@ -800,14 +800,19 @@ func TestATimedOutCommandReturnsWithinTheKillsGrace(t *testing.T) {
 	if _, err := e.Ensure(true, false); err != nil {
 		t.Fatal(err)
 	}
-	began := time.Now()
-	// smolvm ends its own CLI at the timeout with 124; the fake stands for it.
-	code, err := e.Run([]string{"sh", "-c", "sleep 1; exit 124"}, RunOpts{Timeout: time.Second, Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard})
+	// smolvm ends its own CLI at the timeout with 124; the fake stands for it, and marks the moment.
+	ended := filepath.Join(t.TempDir(), "ended")
+	code, err := e.Run([]string{"sh", "-c", "sleep 1; touch " + ended + "; exit 124"}, RunOpts{Timeout: time.Second, Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard})
 	if err != nil || code != ExitTimedOut {
 		t.Fatalf("exit %d, %v; want %d", code, err, ExitTimedOut)
 	}
-	if took := time.Since(began); took > time.Second+vm.KillAfter {
-		t.Fatalf("took %s, past the timeout and the kill's %s", took, vm.KillAfter)
+	st, serr := os.Stat(ended)
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	// Measured from the command's end, so a slow host's exec start-up does not count.
+	if after := time.Since(st.ModTime()); after > vm.KillAfter+500*time.Millisecond {
+		t.Fatalf("returned %s after the command ended, past the kill's %s", after, vm.KillAfter)
 	}
 }
 
