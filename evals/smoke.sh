@@ -11,6 +11,12 @@
 # the fork cell skips, one of the two is lying.
 set -euo pipefail
 
+# Every cell makes its own repositories with git. Run under `git bisect run` or a git hook, the
+# parent's repository variables are inherited, and the cells' `git init` and commits went into the
+# boxer checkout instead; cmd/boxer-eval clears the same list.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+
 # The record is appended at the end, after the cells have moved the shell into their own
 # repositories: a relative path (the documented docs/smoke-results.jsonl) no longer named the file.
 if [ -n "${BOXER_SMOKE_RECORD:-}" ]; then

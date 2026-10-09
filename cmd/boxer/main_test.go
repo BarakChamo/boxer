@@ -1253,6 +1253,18 @@ func TestUsageAndScopelessRefusalsSayOnlyWhatApplies(t *testing.T) {
 	}
 }
 
+// The help says what gc does: an idle sandbox is stopped unless idle_action says delete, and
+// --all keeps named packs. It said both were deleted. And it names mcp's --harness.
+func TestHelpSaysWhatGcAndMcpDo(t *testing.T) {
+	_, help := call(t, nil, "help")
+	if !strings.Contains(help, "stop idle") || strings.Contains(help, "idle sandboxes and packs") || !strings.Contains(help, "boxer mcp [--harness NAME]") {
+		t.Fatalf("help:\n%s", help)
+	}
+	if _, out := call(t, nil, "gc", "-h"); !strings.Contains(out, "every unreferenced pack (named packs are kept)") {
+		t.Fatalf("gc -h:\n%s", out)
+	}
+}
+
 // An unknown harness to `boxer shell` is a usage error (2), not boxer's failure (1).
 func TestShellUnknownHarnessIsUsageError(t *testing.T) {
 	vmtest.Install(t)

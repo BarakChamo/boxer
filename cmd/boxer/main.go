@@ -73,7 +73,8 @@ Run and configure
   boxer down [--volumes | --all | --scope NAME]  delete this scope's sandbox (--volumes: and its volumes), every one, or one by name
   boxer status                     this scope's sandbox; exit 0 running, 3 stopped, 4 absent
   boxer restart                    stop and relaunch the start services, then wait for ready
-  boxer gc [--all] [--dry-run]     delete sandboxes whose worktree is gone, idle sandboxes and packs
+  boxer gc [--all] [--dry-run]     delete sandboxes whose worktree is gone and stale packs; stop idle
+                                   sandboxes (idle_action = "delete" deletes them)
   boxer doctor                     explain the resolved configuration and state
   boxer trust [--show]             approve this worktree's boxer.toml and devcontainer.json keys that
                                    reach the host; --show lists them without approving
@@ -92,7 +93,7 @@ Run and configure
   boxer shim install [dir]         write PATH shims for the intercept list
   boxer hook <harness>             harness hook entry point (reads JSON on stdin); harnesses are the
                                    install names: claude-code, codex, copilot, dsh, gemini-cli, grok, kimi, opencode, pi
-  boxer mcp                        MCP server exposing boxer_run and boxer_status
+  boxer mcp [--harness NAME]       MCP server exposing boxer_run and boxer_status ([harness.NAME] overrides)
   boxer package plugin|skills|<harness>|all  render the Agent Plugins package (dist/boxer), the
                                    published skill and its .well-known index (under the current
                                    directory, not --out), one client's view, or all
@@ -881,7 +882,7 @@ type gcJSON struct {
 func gcCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("gc", flag.ContinueOnError)
 	dry := fs.Bool("dry-run", false, "print what would be deleted")
-	all := fs.Bool("all", false, "ignore idle_timeout: reclaim every sandbox whose worktree is gone, every stopped sandbox, and every pack")
+	all := fs.Bool("all", false, "ignore idle_timeout: reclaim every sandbox whose worktree is gone, every stopped sandbox, and every unreferenced pack (named packs are kept)")
 	asJSON := fs.Bool("json", false, "print a JSON array of decisions")
 	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil {

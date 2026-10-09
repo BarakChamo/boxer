@@ -27,9 +27,12 @@ import (
 func main() {
 	// Every cell makes its own repositories with git. Run under `git bisect run` or a git hook, the
 	// parent's GIT_DIR and friends were inherited, and the cells' `git init` and commits went into
-	// the boxer checkout instead: one run turned it into a bare repository.
+	// the boxer checkout instead: one run turned it into a bare repository. The configuration a
+	// parent `git -c` passes on (GIT_CONFIG_PARAMETERS, and GIT_CONFIG_COUNT with its KEY and VALUE
+	// pairs, which mean nothing without it) is the parent's too.
 	for _, v := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR",
-		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES"} {
+		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
+		"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} {
 		_ = os.Unsetenv(v)
 	}
 	parallel := flag.Int("parallel", 4, "sdlc: how many lifecycles run at once")
