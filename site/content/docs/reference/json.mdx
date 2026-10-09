@@ -360,6 +360,7 @@ failed [MCP tool call](/docs/reference/mcp#tools) and a `*boxer.Error` in
 | `NOT_READY` | `ready` did not pass within `ready_timeout` |
 | `INTERRUPTED` | boxer was sent SIGINT or SIGTERM during `setup` or `image_setup`, and stopped the step in the sandbox, which runs again on the next command; or while it created or started the sandbox, launched its `start` services or waited for `ready`, and deleted the sandbox only if this command had created it |
 | `NO_FREE_PORT` | An `auto:` forward found no free host port |
+| `LOCK_FAILED` | The scope's lock could not be taken: boxer's state directory, or both the user cache directory and boxer's own directory under the system's temporary one, cannot be written |
 | `HARNESS_INSTALL_FAILED` | Inside mode could not install the harness in the guest |
 | `TRANSPORT_FAILED` | boxer could not read its marker back from the guest |
 | `NOT_FORKABLE` | `fork` on a sandbox not prepared with `fork --prepare` |

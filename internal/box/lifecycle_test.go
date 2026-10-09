@@ -872,6 +872,80 @@ func TestTheSweepRemovesAnOrphanedHostLock(t *testing.T) {
 	}
 }
 
+// An unwritable user cache directory sends the scope locks to a directory of this user's own under
+// the temporary one; it was ignored, and every lock failed. A shared or foreign directory there is
+// refused rather than locked in.
+func TestTheHostLockFallsBackToAPerUserDirectory(t *testing.T) {
+	home, tmp := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache-is-a-file"))
+	t.Setenv("TMPDIR", tmp)
+	for _, p := range []string{filepath.Join(home, "Library"), filepath.Join(home, "cache-is-a-file")} {
+		if err := os.WriteFile(p, nil, 0o644); err != nil { // a file where the cache directory goes
+			t.Fatal(err)
+		}
+	}
+	dir, err := hostLockDir()
+	want := filepath.Join(tmp, "boxer-"+strconv.Itoa(os.Getuid()), "locks")
+	if err != nil || dir != want {
+		t.Fatalf("hostLockDir = %q, %v; want %q", dir, err, want)
+	}
+	if fi, err := os.Stat(filepath.Dir(dir)); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the fallback is not private: %v %v", fi, err)
+	}
+	// A link someone else put there in place of the directory.
+	if err := os.RemoveAll(filepath.Dir(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Dir(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hostLockDir(); err == nil {
+		t.Fatal("a link in place of the per-user directory was used")
+	}
+}
+
+// A lock that cannot be taken is a LOCK_FAILED refusal with the scope, not a raw error without a
+// cause.
+func TestALockThatCannotBeTakenIsARefusal(t *testing.T) {
+	e, _ := lifecycleEnv(t, "")
+	state := filepath.Join(t.TempDir(), "a-file")
+	if err := os.WriteFile(state, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
+	_, err := e.Ensure(true, false)
+	var be *Error
+	if !errors.As(err, &be) || be.Cause != "LOCK_FAILED" || be.Scope.Key != e.Scope.Key || be.Fix == "" {
+		t.Fatalf("want LOCK_FAILED with the scope, got %v", err)
+	}
+}
+
+// A refused create, and a `down` with no sandbox, leave no lock file in either directory: the one
+// under the user cache directory was kept by both.
+func TestNoSandboxLeavesNoLockFiles(t *testing.T) {
+	e, _ := lifecycleEnv(t, "")
+	locks := []string{filepath.Join(stateRoot(), "locks", e.Scope.Key), hostLockPath(e.Scope.Key)}
+	vmtest.FailVerb(t, "machine create", "no space left on device")
+	if _, err := e.Ensure(true, false); err == nil {
+		t.Fatal("the create should have been refused")
+	}
+	vmtest.StopFailing(t, "machine create")
+	for _, p := range locks {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("a refused create left %s", p)
+		}
+	}
+	if err := e.Down(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range locks {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("down with no sandbox left %s", p)
+		}
+	}
+}
+
 // A create that found another boxer making the scope's machine waits for it and adopts it. An
 // interrupt after that is no reason to delete the machine, which is the other boxer's: it used to
 // be deleted, because the create had begun.

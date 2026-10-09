@@ -39,8 +39,16 @@ func ForgetScope(key, backend string) {
 	_ = os.Remove(RunRecordPath(key))
 	_ = os.Remove(branchableMarker(key))
 	unpublishURLs(key)
-	removeUnheldLock(filepath.Join(root, "locks", key))
+	removeLocks(key)
+}
+
+// removeLocks removes the scope's lock files in the state directory and under the user cache
+// directory, each only if nobody holds it, and reports whether the state directory's went: a
+// lock someone holds there means another boxer is at work on the scope.
+func removeLocks(key string) bool {
+	removed := removeUnheldLock(filepath.Join(stateRoot(), "locks", key))
 	removeUnheldLock(hostLockPath(key))
+	return removed
 }
 
 // staleAfter is how long worktree state and orphaned machine state survive their sandbox.
@@ -60,7 +68,8 @@ func SweepState(live map[string]bool, now time.Time) int {
 	// one state directory's records say which are still wanted. One that is unheld, an hour old and
 	// names no live sandbox is a scope that was removed some other way: its state directory deleted,
 	// as the eval and smoke suites delete theirs.
-	if entries, err := os.ReadDir(filepath.Dir(hostLockPath("x"))); err == nil {
+	if dir, err := hostLockDir(); err == nil {
+		entries, _ := os.ReadDir(dir)
 		for _, ent := range entries {
 			key := scopeKeyOf(ent.Name())
 			info, ierr := ent.Info()

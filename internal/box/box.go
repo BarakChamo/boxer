@@ -572,7 +572,7 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	absent := false
 	defer func() {
 		if err != nil && absent && !created {
-			if _, ok, serr := e.VM.Status(e.Scope.Key); serr == nil && !ok && removeUnheldLock(filepath.Join(stateRoot(), "locks", e.Scope.Key)) {
+			if _, ok, serr := e.VM.Status(e.Scope.Key); serr == nil && !ok && removeLocks(e.Scope.Key) {
 				_ = os.Remove(filepath.Join(stateRoot(), "last-used", e.Scope.Key))
 			}
 		}
@@ -580,6 +580,11 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	e.ReclaimDetached()
 	unlock, err := lockScope(e.Scope.Key)
 	if err != nil {
+		var be *Error
+		if errors.As(err, &be) {
+			be.Scope = e.Scope
+			return false, e.fail(be)
+		}
 		return false, err
 	}
 	defer unlock()
@@ -3415,15 +3420,16 @@ func (e *Env) packLabel() string {
 	return m.Labels[vm.LabelPrefix+"pack"]
 }
 
-// lockScope takes an exclusive flock on a per-scope file under the state directory.
+// lockScope takes an exclusive flock on a per-scope file under the state directory. A failure is
+// a LOCK_FAILED refusal: the raw error carried no cause, and `--json` none to read.
 func lockScope(key string) (func(), error) {
 	dir := filepath.Join(filepath.Dir(LastUsedDir()), "locks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
+		return nil, lockError(err)
 	}
 	unlock, err := lockFile(filepath.Join(dir, key))
 	if err != nil {
-		return nil, err
+		return nil, lockError(err)
 	}
 	// The state directory is not the same for every boxer: a harness that strips XDG_STATE_HOME
 	// from the environment it gives its MCP server or hooks runs a second boxer with another lock
@@ -3431,23 +3437,59 @@ func lockScope(key string) (func(), error) {
 	// with SIGTERM and the sandbox failed to start. The machine is the user's, whatever the state
 	// directory, so a second lock under the user cache directory is taken too, always after the
 	// first, so the order is the same in every process.
-	hostUnlock, err := lockFile(hostLockPath(key))
+	hostDir, err := hostLockDir()
 	if err != nil {
 		unlock()
-		return nil, err
+		return nil, lockError(err)
+	}
+	hostUnlock, err := lockFile(filepath.Join(hostDir, key))
+	if err != nil {
+		unlock()
+		return nil, lockError(err)
 	}
 	return func() { hostUnlock(); unlock() }, nil
 }
 
-// hostLockPath is a scope's lock under the user cache directory, which every boxer process of a
-// user shares whatever its XDG_STATE_HOME.
-func hostLockPath(key string) string {
-	dir, err := os.UserCacheDir()
-	if err != nil {
-		dir = os.TempDir()
+// lockError is the refusal for a scope lock that could not be taken.
+func lockError(err error) *Error {
+	return &Error{Reason: "the sandbox's lock could not be taken: " + err.Error(), Cause: "LOCK_FAILED",
+		Fix: "make boxer's state directory ($XDG_STATE_HOME, else ~/.local/state) and the user cache directory writable, then retry"}
+}
+
+// hostLockDir is where every boxer process of a user keeps its scope locks, whatever its
+// XDG_STATE_HOME: the user cache directory, or, when that cannot be had or written, a directory of
+// this user's own under the system's temporary one. The cache directory's failure to be made was
+// ignored, and every lock then failed on a path that did not exist. Never a shared directory, such
+// as /tmp/boxer: another user could hold this user's locks there, or replace them.
+func hostLockDir() (string, error) {
+	if cache, err := os.UserCacheDir(); err == nil {
+		dir := filepath.Join(cache, "boxer", "locks")
+		if os.MkdirAll(dir, 0o755) == nil {
+			return dir, nil
+		}
 	}
-	dir = filepath.Join(dir, "boxer", "locks")
-	_ = os.MkdirAll(dir, 0o755)
+	own := filepath.Join(os.TempDir(), "boxer-"+strconv.Itoa(os.Getuid()))
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		return "", err
+	}
+	// One another user made first, or a link to elsewhere, is not this user's to lock in.
+	fi, err := os.Lstat(own)
+	if err != nil {
+		return "", err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || !ok || int(st.Uid) != os.Getuid() {
+		return "", fmt.Errorf("%s is not a directory of this user's own", own)
+	}
+	dir := filepath.Join(own, "locks")
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+// hostLockPath is a scope's lock in hostLockDir, or "" when there is no such directory.
+func hostLockPath(key string) string {
+	dir, err := hostLockDir()
+	if err != nil {
+		return ""
+	}
 	return filepath.Join(dir, key)
 }
 
@@ -3658,6 +3700,8 @@ func (e *Env) Down() error {
 		if unlock, free := TryLockScope(e.Scope.Key); free {
 			_ = e.VM.Delete(e.Scope.Key)
 			unlock()
+			// Taking the lock made its files, in both directories, for a sandbox that is not there.
+			removeLocks(e.Scope.Key)
 		}
 		return nil
 	}
