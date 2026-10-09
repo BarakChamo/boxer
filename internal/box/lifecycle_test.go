@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -205,17 +206,24 @@ func TestAnInterruptDuringTheStartRemovesTheNewSandbox(t *testing.T) {
 	keep := make(chan os.Signal, 1)
 	signal.Notify(keep, syscall.SIGTERM)
 	defer signal.Stop(keep)
-	t.Setenv("FAKE_START_SLEEP", "1")
+	t.Setenv("FAKE_START_SLEEP", "3")
 	done := make(chan error, 1)
 	go func() {
 		_, err := e.Ensure(true, false)
 		done <- err
 	}()
 	waitForLog(t, log, "machine start")
+	sent := time.Now()
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	err := <-done
+	// A SIGTERM is answered now, not once the start it arrived in has finished: whatever sent it
+	// is waiting, and will not wait long.
+	if took := time.Since(sent); took > 2*time.Second {
+		t.Errorf("the SIGTERM waited %s for the start to finish", took)
+	}
+	defer func() { time.Sleep(3*time.Second - time.Since(sent)) }() // the abandoned fake start, before cleanup
 	var be *Error
 	var intr *vm.Interrupted
 	if !errors.As(err, &be) || be.Cause != "INTERRUPTED" || !errors.As(err, &intr) || intr.Signal != syscall.SIGTERM {
@@ -494,5 +502,100 @@ func TestTheStopOfAnInterruptedStepIsBounded(t *testing.T) {
 				t.Fatalf("boxer waited %s on a stop that does not finish", took)
 			}
 		})
+	}
+}
+
+// interruptReady starts what call does, waits until the `ready` command has been tried, and sends
+// sig. The test binary keeps a handler of its own, so a boxer that does not catch the signal
+// fails the test rather than ending the run.
+func interruptReady(t *testing.T, e *Env, sig syscall.Signal, call func() error) (time.Duration, error) {
+	t.Helper()
+	keep := make(chan os.Signal, 1)
+	signal.Notify(keep, sig)
+	defer signal.Stop(keep)
+	mark := filepath.Join(t.TempDir(), "probed")
+	e.Cfg.Ready = "touch " + mark + "; false"
+	e.Cfg.ReadyTimeout = "60s"
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(mark); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("ready was never tried")
+		}
+	}
+	sent := time.Now()
+	if err := syscall.Kill(os.Getpid(), sig); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		return time.Since(sent), err
+	case <-time.After(20 * time.Second):
+		t.Fatal("the signal was ignored: still waiting for ready")
+	}
+	return 0, nil
+}
+
+// A signal during the ready wait was ignored, and `up` waited out ready_timeout and exited 0, or
+// ended boxer between two probes with nothing said. It ends the wait now, and a sandbox this call
+// created is deleted as an interrupted create's is.
+func TestAnInterruptDuringTheReadyWaitRemovesTheNewSandbox(t *testing.T) {
+	e, _ := lifecycleEnv(t, "start = [\"true\"]\n")
+	e.RetryFailedSetup() // as `up`
+	took, err := interruptReady(t, e, syscall.SIGINT, func() error { _, err := e.Ensure(true, false); return err })
+	var be *Error
+	var intr *vm.Interrupted
+	if !errors.As(err, &be) || be.Cause != "INTERRUPTED" || !errors.As(err, &intr) || intr.Signal != syscall.SIGINT ||
+		!strings.Contains(be.Reason, "ready") || !strings.Contains(be.Reason, "removed") {
+		t.Fatalf("want an INTERRUPTED refusal naming the ready wait, got %v", err)
+	}
+	if took > 3*time.Second {
+		t.Errorf("the interrupt took %s to act on", took)
+	}
+	if _, ok, _ := e.VM.Status(e.Scope.Key); ok {
+		t.Fatal("the sandbox this call created is still there")
+	}
+}
+
+// A sandbox that was there before is left as it was: `restart` interrupted in its ready wait
+// keeps the sandbox, and says it was interrupted rather than waiting out ready_timeout.
+func TestAnInterruptDuringRestartKeepsTheSandbox(t *testing.T) {
+	e, _ := lifecycleEnv(t, "start = [\"true\"]\n")
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	_, err := interruptReady(t, e, syscall.SIGTERM, e.RestartServices)
+	var be *Error
+	var intr *vm.Interrupted
+	if !errors.As(err, &be) || be.Cause != "INTERRUPTED" || !errors.As(err, &intr) || intr.Signal != syscall.SIGTERM || strings.Contains(be.Reason, "removed") {
+		t.Fatalf("want an INTERRUPTED refusal that kept the sandbox, got %v", err)
+	}
+	if _, ok, _ := e.VM.Status(e.Scope.Key); !ok {
+		t.Fatal("restart deleted a sandbox it did not create")
+	}
+}
+
+// A second signal ends boxer. The first was held in a one-slot channel until the next checkpoint,
+// so the second was dropped and Ctrl-C did nothing at all. Run in a child, since it exits.
+func TestASecondSignalEndsBoxer(t *testing.T) {
+	if os.Getenv("BOXER_TEST_SECOND_SIGNAL") == "1" {
+		s := watchSignals(os.Stderr)
+		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+		for s.caught() == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+		time.Sleep(10 * time.Second)
+		os.Exit(0)
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestASecondSignalEndsBoxer$")
+	child.Env = append(os.Environ(), "BOXER_TEST_SECOND_SIGNAL=1")
+	out, err := child.CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 130 || !strings.Contains(string(out), "interrupted again") {
+		t.Fatalf("a second SIGINT did not end boxer with 130: %v\n%s", err, out)
 	}
 }

@@ -75,8 +75,11 @@ sandbox whose `setup` failed or whose `ready` did not pass last time, it tries a
 reporting it up. `--recreate` and `--rebuild` get the new image (pull, build or cache it) and
 check that the fixed host ports in `network.ports` are free before deleting anything, so an image
 that cannot be had, or a port another process holds (`START_FAILED`, naming the port), leaves the
-old sandbox as it was. Interrupted while it creates or starts a new sandbox, it deletes what it
-had made and exits 130 or 143 with cause `INTERRUPTED`.
+old sandbox as it was. Interrupted (`SIGINT`, `SIGTERM`) while it creates or starts the sandbox,
+launches its `start` services or waits for `ready`, it exits 130 or 143 with cause `INTERRUPTED`.
+Only a sandbox this `up` created is deleted; one that was already there is left, with services an
+interrupted `start` step had launched stopped and ones already running left running, and the next
+`up` tries again. A second signal ends boxer at once, without cleaning up.
 
 | Flag | Default | |
 | --- | --- | --- |
@@ -726,7 +729,7 @@ recorded, else `dev`.
 | `3` | For `status`, `url` and `open`, the sandbox exists and is stopped |
 | `4` | For `status`, `url` and `open`, this scope has no sandbox |
 | *n* | For `run`, the command's own exit code |
-| `130`, `143` | For `run`, boxer was interrupted (`SIGINT`, `SIGTERM`). It sends the same signal to the command and everything it started in the sandbox, and kills what is left two seconds later. It waits up to 10 seconds for that, and a second signal ends it at once. The same for `run` and `up` interrupted during `setup` or `image_setup`, with cause `INTERRUPTED`; the step runs again on the next command. Interrupted while it creates or starts a sandbox, boxer deletes the sandbox it had begun, also with cause `INTERRUPTED` |
+| `130`, `143` | For `run`, boxer was interrupted (`SIGINT`, `SIGTERM`). It sends the same signal to the command and everything it started in the sandbox, and kills what is left two seconds later. It waits up to 10 seconds for that, and a second signal ends it at once. The same for `run` and `up` interrupted during `setup` or `image_setup`, with cause `INTERRUPTED`; the step runs again on the next command. Interrupted while it creates or starts a sandbox, launches its services or waits for `ready`, boxer deletes the sandbox only if this command created it, also with cause `INTERRUPTED`; `restart` interrupted the same way keeps the sandbox |
 
 A refusal prints `boxer: <reason>` on stderr with `scope`, `worktree`, `cause` and `fix` lines. The
 causes are listed under [errors](/docs/reference/json#errors). With

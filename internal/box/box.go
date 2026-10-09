@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -88,6 +89,9 @@ type Env struct {
 	// seen is the last machine Exists looked at, so a second reader in the same command does not
 	// pay another smolvm start-up. See seenMachine; anything that changes the machine clears it.
 	seen *vm.Machine
+	// sigs watches for SIGINT and SIGTERM while Ensure or RestartServices runs, so the service
+	// and ready steps can notice one; nil otherwise.
+	sigs *signals
 	// built is what buildImage produced this command: the tag, or on smolvm the archive, which
 	// only exists once the build has run and so cannot be predicted by Image beforehand.
 	built string
@@ -536,40 +540,28 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		return false, err
 	}
 	defer unlock()
-	// SIGINT and SIGTERM are caught from here until the sandbox is up and its user matched, the
-	// stretch in which a signal used to end boxer outright: between smolvm's `machine create`
-	// returning and the start, during the start, or while the mount came up. That left a machine in
-	// state `created` with its boot process running and holding the forwarded ports, and printed
-	// nothing. A signal is now noticed at the next step, a sandbox this call created is deleted, and
-	// the refusal says so. The steps after this have their own handling (guestExec).
-	watch := make(chan os.Signal, 1)
-	signal.Notify(watch, syscall.SIGINT, syscall.SIGTERM)
-	watching := true
-	unwatch := func() {
-		if watching {
-			signal.Stop(watch)
-			watching = false
-		}
-	}
-	signalled := func() syscall.Signal {
-		select {
-		case s := <-watch:
-			sig, _ := s.(syscall.Signal)
-			return sig
-		default:
-			return 0
-		}
-	}
+	// SIGINT and SIGTERM are caught from here to the end of provisioning, the ready wait included.
+	// A signal used to end boxer outright between smolvm's `machine create` returning and the start,
+	// during the start, or while the mount came up, which left a machine in state `created` holding
+	// the forwarded ports and printed nothing; and during the services and the ready wait it was
+	// ignored, reported as a transport failure, or ended boxer silently between two probes. It is
+	// now acted on at once at the backend calls and waits below, and at the next step otherwise. A
+	// sandbox this call created is deleted, one that was there already is left as it was, and the
+	// refusal says which. A second signal ends boxer without cleaning up.
+	sigs := watchSignals(e.Stderr)
+	e.sigs = sigs
 	// began is set once a create has been asked for: from then on an interrupt deletes the machine.
 	began := false
+	phase := "the sandbox was being provisioned"
 	defer func() {
-		unwatch()
+		sigs.stop()
+		e.sigs = nil
 		var be *Error
 		if errors.As(err, &be) && be.Cause == "INTERRUPTED" {
 			return
 		}
 		var intr *vm.Interrupted
-		sig := signalled()
+		sig := sigs.caught()
 		if errors.As(err, &intr) && sig == 0 {
 			sig = intr.Signal
 		}
@@ -581,11 +573,11 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		if began {
 			_ = e.deleteVM()
 		}
-		err = e.interruptedProvision(sig, began)
+		err = e.interruptedProvision(sig, began, phase)
 		created = false
 	}()
 	checkpoint := func() error {
-		if sig := signalled(); sig != 0 {
+		if sig := sigs.caught(); sig != 0 {
 			return &vm.Interrupted{Signal: sig}
 		}
 		return nil
@@ -686,9 +678,14 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	launched := provisionedField(e.Scope.Key, 2)
 	wasUnready := provisioned(e.Scope.Key) == "unready"
 	setProvisioned(e.Scope.Key, "")
+	phase = "the sandbox was starting"
 	if ok && m.Running() {
 		// fall through to the provisioning steps; each skips what is already done
-	} else if err := e.VM.Start(e.Scope.Key); err != nil {
+	} else if err := sigs.during(func() error { return e.VM.Start(e.Scope.Key) }); err != nil {
+		var intr *vm.Interrupted
+		if errors.As(err, &intr) {
+			return created, err
+		}
 		serr := e.startError(err)
 		// A machine this call made and could not start is no use to anyone, and smolvm leaves it
 		// in `created`, holding its name for the next try.
@@ -729,9 +726,9 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	if err != nil {
 		return created, err
 	}
-	// The sandbox is whole from here; a signal now stops the step it arrives in, and the sandbox
-	// stays. One that arrived before this is still acted on.
-	unwatch()
+	// The sandbox is whole from here. A signal during image_setup or setup stops that step in the
+	// sandbox (guestExec), and the sandbox stays, so the next command runs the step again; one
+	// between the steps is acted on at the next checkpoint. One that arrived before this is too.
 	if err := checkpoint(); err != nil {
 		return created, err
 	}
@@ -783,8 +780,12 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	// command for ready_timeout would stop it. `up` provisions it again and waits for ready, so it
 	// never reports up a sandbox whose last ready failed.
 	setProvisioned(e.Scope.Key, strings.TrimSpace("unready "+setupHash(e.Cfg)+" "+launched))
+	if err := checkpoint(); err != nil {
+		return created, err
+	}
 	// Services come after the snapshot: a pack should carry what is installed, not a process that
 	// was running when it was taken.
+	phase = "its services were starting"
 	if err := e.startServices(); err != nil {
 		return created, err
 	}
@@ -795,7 +796,11 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		e.warnStartChanged()
 		return created, nil
 	}
+	phase = "boxer waited for it to be ready"
 	if err := e.waitReady(); err != nil {
+		return created, err
+	}
+	if err := checkpoint(); err != nil {
 		return created, err
 	}
 	restamp(e.Scope.Key, "ok", "")
@@ -2048,6 +2053,9 @@ func (e *Env) startServices() error {
 		return nil
 	}
 	out, code, err := vm.Output(e.VM, e.Scope.Key, "", "sh", "-c", startedThisBoot)
+	if sig := e.sigs.after(err != nil || vm.TransportFailure(out)); sig != 0 {
+		return &vm.Interrupted{Signal: sig}
+	}
 	if err != nil || vm.TransportFailure(out) {
 		return e.fail(&Error{Reason: "could not read the start marker: " + firstNonEmpty(errText(err), strings.TrimSpace(out)), Cause: "TRANSPORT_FAILED", Scope: e.Scope,
 			Fix: "boxer up --recreate"})
@@ -2056,15 +2064,24 @@ func (e *Env) startServices() error {
 		return nil
 	}
 	for i, cmd := range e.Cfg.Start {
-		fmt.Fprintf(e.Stderr, "boxer: start: %s\n", cmd)
+		fmt.Fprintf(e.Stderr, "boxer: start: %s\n", firstLineOf(cmd))
 		// Detached and disowned: the command that launches a server must not wait for it.
 		line := "cd " + e.MountAt() + " && " + superviseLine(i, cmd, e.Cfg.Restart)
 		var out strings.Builder
 		// Services see the same environment as `setup` and every `boxer run`: a dev server that
-		// reads DATABASE_URL or a secret from [env] or `secrets` needs it when it starts.
-		code, err := e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: e.Cfg.User,
+		// reads DATABASE_URL or a secret from [env] or `secrets` needs it when it starts. Run
+		// through guestExec, so a signal stops the step in the guest by its run marker, which the
+		// service it launched carries too; the ones launched before it are stopped with it.
+		code, sig, _, err := e.guestExec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: e.Cfg.User,
 			Env: e.GuestEnv(), SecretEnv: e.HostSecrets(),
-			Stdin: strings.NewReader(""), Stdout: &out, Stderr: &out}, "sh", "-c", line)
+			Stdin: strings.NewReader(""), Stdout: &out, Stderr: &out}, []string{"sh", "-c", line})
+		if sig == 0 {
+			sig = e.sigs.after(err != nil || code != 0)
+		}
+		if sig != 0 {
+			_ = e.StopServices()
+			return &vm.Interrupted{Signal: sig}
+		}
 		if err != nil || code != 0 {
 			return e.fail(&Error{Reason: fmt.Sprintf("start step failed (exit %d): %s", code, cmd), Cause: "START_FAILED", Scope: e.Scope,
 				Fix: "check the `start` list in boxer.toml, then: boxer up"})
@@ -2173,12 +2190,24 @@ func (e *Env) RestartServices() error {
 		// which recreating would wipe. A plain up reattaches to the running sandbox.
 		return e.fail(&Error{Reason: err.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer restart; if it persists, boxer up"})
 	}
-	if err := e.startServices(); err != nil {
+	// A signal while the services start or ready is waited for is caught, as in Ensure: it was
+	// ignored, misreported or ended boxer silently. The sandbox stays; services a start step
+	// launched before the signal are stopped with it, and ones already up are left up.
+	e.sigs = watchSignals(e.Stderr)
+	defer func() { e.sigs.stop(); e.sigs = nil }()
+	interrupted := func(err error, while string) error {
+		var intr *vm.Interrupted
+		if errors.As(err, &intr) {
+			return e.interruptedProvision(intr.Signal, false, while)
+		}
 		return err
+	}
+	if err := e.startServices(); err != nil {
+		return interrupted(err, "its services were starting")
 	}
 	err = e.waitReady()
 	restamp(e.Scope.Key, map[bool]string{true: "ok", false: "unready"}[err == nil], "")
-	return err
+	return interrupted(err, "boxer waited for it to be ready")
 }
 
 // startTail is the service's own last words, which are the whole diagnosis when a sandbox does
@@ -2209,9 +2238,16 @@ func (e *Env) waitReady() error {
 	wait := 25 * time.Millisecond
 	for {
 		var probe bytes.Buffer
-		if code, err := e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: e.Cfg.User,
+		code, err := e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: e.Cfg.User,
 			Env: e.GuestEnv(), SecretEnv: e.HostSecrets(),
-			Stdin: strings.NewReader(""), Stdout: &probe, Stderr: &probe}, guestShell(e.Cfg.Ready)...); err == nil && code == 0 {
+			Stdin: strings.NewReader(""), Stdout: &probe, Stderr: &probe}, guestShell(e.Cfg.Ready)...)
+		// A signal ends the wait: it was ignored here, or ended boxer between two probes with
+		// nothing said, and a background job, which starts with SIGINT ignored, waited out the
+		// whole ready_timeout. The services stay as they are; the next `up` waits again.
+		if sig := e.sigs.after(err != nil); sig != 0 {
+			return &vm.Interrupted{Signal: sig}
+		}
+		if err == nil && code == 0 {
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -2224,7 +2260,9 @@ func (e *Env) waitReady() error {
 			return e.fail(&Error{Reason: reason, Cause: "NOT_READY", Scope: e.Scope,
 				Fix: "check the `start` list and the `ready` command in boxer.toml"})
 		}
-		time.Sleep(wait)
+		if sig := e.sigs.pause(wait); sig != 0 {
+			return &vm.Interrupted{Signal: sig}
+		}
 		if wait < 250*time.Millisecond {
 			wait = wait * 3 / 2
 		}
@@ -2248,7 +2286,7 @@ func (e *Env) setup() error {
 		return nil
 	}
 	for _, cmd := range e.Cfg.Setup {
-		fmt.Fprintf(e.Stderr, "boxer: setup: %s\n", cmd)
+		fmt.Fprintf(e.Stderr, "boxer: setup: %s\n", firstLineOf(cmd))
 		denied := e.egressMark()
 		code, sig, serr, err := e.guestExec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), Env: e.GuestEnv(),
 			SecretEnv: e.HostSecrets(), User: e.Cfg.User,
@@ -2597,6 +2635,16 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
+// firstLineOf is a command as the progress line shows it: a multi-line script is its first line
+// and an ellipsis, rather than the whole script spilled across the output.
+func firstLineOf(cmd string) string {
+	cmd = strings.TrimSpace(cmd)
+	if first, _, multi := strings.Cut(cmd, "\n"); multi {
+		return strings.TrimSpace(first) + " …"
+	}
+	return cmd
+}
+
 // GuestWorkdir maps the host cwd into the mount.
 func (e *Env) GuestWorkdir() string {
 	rel, err := filepath.Rel(e.Scope.Root, e.CWD)
@@ -2840,6 +2888,10 @@ func caught(sigs chan os.Signal, failed bool) syscall.Signal {
 func (e *Env) guestExec(o vm.ExecOpts, argv []string) (code int, sig syscall.Signal, stopErr, err error) {
 	id := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 	o.Env = append(slices.Clip(o.Env), runMarker+"="+id)
+	if e.sigs != nil { // a second signal is this function's to answer while it runs
+		e.sigs.guest.Add(1)
+		defer e.sigs.guest.Add(-1)
+	}
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigs)
@@ -2912,15 +2964,111 @@ func (e *Env) interrupted(what string, sig syscall.Signal, stopErr error) error 
 		Fix: "boxer up (the interrupted " + what + " runs again)", err: &vm.Interrupted{Signal: sig}})
 }
 
-// interruptedProvision is the refusal for provisioning boxer was signalled out of before setup:
-// while the sandbox was being created, started or checked. removed says the sandbox this call had
-// begun to create was deleted with it. It unwraps to *vm.Interrupted, as interrupted does.
-func (e *Env) interruptedProvision(sig syscall.Signal, removed bool) error {
-	reason := "interrupted while the sandbox was being provisioned"
+// interruptedProvision is the refusal for provisioning boxer was signalled out of outside setup:
+// while the sandbox was being created, started or checked, its services started, or its ready
+// command waited for. removed says the sandbox this call had created was deleted with it; one
+// that was there before is left. It unwraps to *vm.Interrupted, as interrupted does.
+func (e *Env) interruptedProvision(sig syscall.Signal, removed bool, while string) error {
+	reason := "interrupted while " + while
 	if removed {
-		reason = "interrupted while the sandbox was being created; removed what had been made of it"
+		reason += "; removed the sandbox this command had begun to create"
 	}
 	return e.fail(&Error{Reason: reason, Cause: "INTERRUPTED", Scope: e.Scope, Fix: "boxer up", err: &vm.Interrupted{Signal: sig}})
+}
+
+// signals catches SIGINT and SIGTERM over a stretch of provisioning. The first is kept for the
+// caller to act on, and wakes anything waiting in during or pause; a second ends boxer at once,
+// unless a guest step is running, which has its own answer to a second signal (guestExec).
+// Holding the first in a one-slot channel until the next checkpoint dropped the second, so a
+// second Ctrl-C did nothing at all.
+type signals struct {
+	ch     chan os.Signal
+	fired  chan struct{}
+	sig    atomic.Int32
+	guest  atomic.Int32
+	closer sync.Once
+}
+
+func watchSignals(stderr io.Writer) *signals {
+	s := &signals{ch: make(chan os.Signal, 2), fired: make(chan struct{})}
+	signal.Notify(s.ch, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		for v := range s.ch {
+			sig, _ := v.(syscall.Signal)
+			if s.sig.CompareAndSwap(0, int32(sig)) {
+				close(s.fired)
+				continue
+			}
+			if s.guest.Load() == 0 {
+				fmt.Fprintln(stderr, "boxer: interrupted again; exiting without cleaning up")
+				os.Exit(128 + int(sig))
+			}
+		}
+	}()
+	return s
+}
+
+// stop ends the watch. Safe to call more than once, and on nil.
+func (s *signals) stop() {
+	if s == nil {
+		return
+	}
+	s.closer.Do(func() {
+		signal.Stop(s.ch)
+		close(s.ch)
+	})
+}
+
+// caught is the first signal, or 0. On nil, always 0.
+func (s *signals) caught() syscall.Signal {
+	if s == nil {
+		return 0
+	}
+	return syscall.Signal(s.sig.Load())
+}
+
+// during runs f and returns when it does, or with *vm.Interrupted as soon as a signal arrives:
+// a SIGTERM is waited on by whatever sent it, and does not wait for a start to finish. f is left
+// to end on its own; the caller deletes a sandbox it created, which ends a start under way.
+func (s *signals) during(f func() error) error {
+	if s == nil {
+		return f()
+	}
+	done := make(chan error, 1)
+	go func() { done <- f() }()
+	select {
+	case err := <-done:
+		return err
+	case <-s.fired:
+		return &vm.Interrupted{Signal: s.caught()}
+	}
+}
+
+// pause waits d, or less when a signal arrives, and reports the signal.
+func (s *signals) pause(d time.Duration) syscall.Signal {
+	if s == nil {
+		time.Sleep(d)
+		return 0
+	}
+	select {
+	case <-time.After(d):
+	case <-s.fired:
+	}
+	return s.caught()
+}
+
+// after is the signal that ended a step that failed, waiting a moment for it: the CLI the same
+// signal ended can be reaped before the signal is delivered here, and the step then reads as a
+// transport failure rather than the interrupt it was.
+func (s *signals) after(failed bool) syscall.Signal {
+	if s == nil || !failed {
+		return s.caught()
+	}
+	select {
+	case <-s.fired:
+	case <-time.After(200 * time.Millisecond):
+	}
+	return s.caught()
 }
 
 // stopRun sends sig to every guest process that carries run id's marker, which is the command

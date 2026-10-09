@@ -297,7 +297,7 @@ The manifest, with the same field names as `capsule.toml`. Empty optional fields
 | `4` | For `status`, `url` and `open`, no sandbox exists for this scope |
 | *n* | For `run`, the command's own exit code |
 | `127` | For `run` under `on_sandbox_unavailable = "passthrough"`, the program could not be started on the host |
-| `130`, `143` | For `run` and `up`, boxer was interrupted (`SIGINT`, `SIGTERM`) |
+| `130`, `143` | For `run`, `up` and `restart`, boxer was interrupted (`SIGINT`, `SIGTERM`) |
 
 The [CLI reference](/docs/reference/cli#exit-codes) lists the command-specific cases.
 
@@ -352,7 +352,7 @@ failed [MCP tool call](/docs/reference/mcp#tools) and a `*boxer.Error` in
 | `PREP_FAILED` | A `prep.commands` line exited non-zero on the host |
 | `SETUP_FAILED` | A `setup` or `image_setup` line exited non-zero, or `user` cannot write the worktree |
 | `NOT_READY` | `ready` did not pass within `ready_timeout` |
-| `INTERRUPTED` | boxer was sent SIGINT or SIGTERM during `setup` or `image_setup`, and stopped the step in the sandbox, which runs again on the next command; or while it created or started the sandbox, and deleted the sandbox it had begun |
+| `INTERRUPTED` | boxer was sent SIGINT or SIGTERM during `setup` or `image_setup`, and stopped the step in the sandbox, which runs again on the next command; or while it created or started the sandbox, launched its `start` services or waited for `ready`, and deleted the sandbox only if this command had created it |
 | `NO_FREE_PORT` | An `auto:` forward found no free host port |
 | `HARNESS_INSTALL_FAILED` | Inside mode could not install the harness in the guest |
 | `TRANSPORT_FAILED` | boxer could not read its marker back from the guest |
