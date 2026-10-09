@@ -944,10 +944,12 @@ func (e *Env) warnDrift(m vm.Machine) {
 	}
 }
 
-// DriftWarning is the line that names the settings a sandbox has not picked up.
+// DriftWarning is the line that names the settings a sandbox has not picked up. The change may be
+// boxer.toml's, the person's own settings, or a held-back value that `boxer trust` just approved,
+// so it names the configuration in effect rather than a file.
 func DriftWarning(changed []string) string {
-	return "boxer: warning: boxer.toml changed " + strings.Join(changed, ", ") +
-		" since this sandbox was created, and the sandbox still runs with the old settings; fix: boxer up --recreate"
+	return "boxer: warning: the configuration in effect now differs from the one this sandbox was created with (" +
+		strings.Join(changed, ", ") + "), and the sandbox still runs with the old settings; fix: boxer up --recreate"
 }
 
 // refusal is what create would refuse without asking the backend: a setting this backend cannot

@@ -179,6 +179,22 @@ func TestHeldBackBackendThatCannotRunNamesTrust(t *testing.T) {
 	}
 }
 
+// BOXER_TRUST=true reads as approval and approved nothing, silently. The held-back warning now
+// says only 1 approves. The drift warning names the configuration in effect, not boxer.toml: after
+// an approval nothing in the file changed.
+func TestTrustValueOtherThanOneIsNamed(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "true")
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"mounts = [\"/etc:/host-etc\"]\n")
+	cfg, warning, err := LoadTrusted(dir, dir)
+	if err != nil || len(cfg.Mounts) != 0 || !strings.Contains(warning, `BOXER_TRUST="true" approves nothing`) {
+		t.Fatalf("%v %v %q", err, cfg.Mounts, warning)
+	}
+	if w := DriftWarning([]string{"mounts"}); strings.Contains(w, "boxer.toml changed") || !strings.Contains(w, "configuration in effect") {
+		t.Fatalf("drift: %q", w)
+	}
+}
+
 // Trust is per worktree, whatever the isolation: an approval given from the command line (no
 // session) holds for the session-scoped sandboxes a hook resolves.
 func TestTrustHoldsAcrossSessions(t *testing.T) {

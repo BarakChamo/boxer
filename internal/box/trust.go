@@ -143,7 +143,12 @@ func LoadTrusted(worktree, repo string) (config.Config, string, error) {
 					"approves it, and %s, the backend boxer uses meanwhile, is not installed", cfg.Backend, fb.Backend)}
 		}
 	}
-	return fb, "this worktree's configuration sets keys that reach the host or loosen the sandbox (" + strings.Join(shown, "; ") +
+	warning := "this worktree's configuration sets keys that reach the host or loosen the sandbox (" + strings.Join(shown, "; ") +
 		"); they are held back until the person running boxer approves this configuration with `boxer trust`. " +
-		"The sandbox still runs, no weaker than the operator's own settings.", nil
+		"The sandbox still runs, no weaker than the operator's own settings."
+	// BOXER_TRUST=true read as approval to whoever set it, and silently approved nothing.
+	if v := os.Getenv(trustAllEnv); v != "" {
+		warning += fmt.Sprintf(" BOXER_TRUST=%q approves nothing: only 1 does.", v)
+	}
+	return fb, warning, nil
 }
