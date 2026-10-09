@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [1.5.0] - 2026-10-08
 
-Fixes from three rounds of pre-launch testing of 1.4.2 against real smolvm, docker, podman and Apple
+Fixes from four rounds of pre-launch testing of 1.4.2 against real smolvm, docker, podman and Apple
 container, each finding reproduced and covered by a test that fails without the fix. This release
 adds to stable contracts (a flag, JSON fields, causes, exit codes), so it is a minor release under
 [docs/release.md](docs/release.md). Upgrading: approve each repository's configuration once more
@@ -55,6 +55,10 @@ with `boxer trust` (or set `BOXER_TRUST=1` in CI).
   address, a relative mount target, an `image` with whitespace, a malformed task name, and a
   `boxer.toml` or `devcontainer.json` that is not a regular file or is over 1 MB.
 - An unknown `BOXER_OUTPUT` warns; `pack ls` prints times in UTC.
+- A task that reaches its `timeout` exits 124, as timeout(1) does, says so, and its command is
+  stopped in the sandbox. `image = "-"` is refused. `allow_hosts` and `allow_presets` are held back
+  only under `network.mode = "allowlist"`, where they have an effect. `ls --json` prints nothing
+  when a backend does not answer.
 
 ### Security
 - **Trust is applied before anything reads the configuration.** A refusal carried keys the guest
@@ -97,7 +101,15 @@ with `boxer trust` (or set `BOXER_TRUST=1` in CI).
   `dbus-run-session`, `sem`, `ccache`, `distcc`, `perf` and `toybox`. `command -v` and harmless
   git keys (`url.*.insteadOf`, `remote.*.url`, `submodule.recurse`, `merge.tool`,
   `core.hooksPath=/dev/null`) stay on the host.
-- `auto_reclaim`, a shorter `reclaim_every` and `prep.target` are held back until approved.
+- `auto_reclaim`, a shorter `reclaim_every` and `prep.target` are held back until approved, and so
+  are a repository's local-path `image` (which smolvm boots as a host directory) and a lower
+  `min_free_gb`.
+- Approval cannot reach `boxer` through `xargs` or `parallel`, nor be set through a variable whose
+  name is built at run time, and `boxer trust` shows and approves the same read of the
+  configuration. The held-back refusal and warning send an agent to the person, and the skill
+  says approval is the person's.
+- `shim install` never replaces or writes through a file it did not write, such as an installer's
+  symlink to the real program or your own `npm`, and prunes only its own shims.
 - A FIFO or other special file as `boxer.toml`, `devcontainer.json` or a test report hung boxer,
   the hook included; the file boxer checks is now the one it reads. Test-report patterns that are
   absolute or contain `..` are refused before matching, so a warning no longer lists host paths.
@@ -148,6 +160,22 @@ with `boxer trust` (or set `BOXER_TRUST=1` in CI).
   sandbox when a fixed host port is in use, and every backend refuses a busy host port before
   creating; a failed command names only the egress refusals it caused; smolvm reports a program it
   cannot execute as 126; the stop after an interrupt is bounded, and a second signal ends boxer.
+- **Round four:** one-to-one port ranges and IPv6 forwards work again (1.5.0's port check refused
+  them), a port held through a wildcard listener counts as busy, every backend checks host ports
+  before creating, and `up --recreate` stops a running sandbox only when it cannot otherwise tell
+  which ports it holds. A signal during start services or the ready wait exits 130 or 143 with an
+  `INTERRUPTED` refusal, deleting only a sandbox the command created; interrupting a `build`
+  cancels the builder and drops its tag, and `gc` reclaims leftover build tags. `fork --prepare`
+  relaunches services. A missing runtime is reported as not installed; `gc`, `url` and `watch`
+  report an unavailable backend with a cause and fix. Repeated egress refusals are named, and a
+  preset and its own hosts are not drift.
+- Install refuses values of the wrong type rather than dropping them, a FIFO no longer hangs
+  install or `integrations`, rollback removes a file it created through a dangling symlink,
+  `install conductor` writes the shims it names, and only boxer's own dialect names count as its
+  hooks.
+- `--json` refusals keep `error.scope`, empty when no scope resolved, as 1.4.2 printed it. MCP
+  answers `null`, `{}` and non-object requests with -32600 and refuses an unknown task as
+  `NO_SUCH_TASK`.
 - `boxer run --tty` gives the guest a terminal again when the host has one; 1.5.0's guest-terminal
   fallback for `boxer-bash` had taken it from every interactive run. `boxer-bash` falls back to `sh`
   on an image without bash.
