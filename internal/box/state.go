@@ -54,6 +54,22 @@ const staleAfter = 7 * 24 * time.Hour
 func SweepState(live map[string]bool, now time.Time) int {
 	root := stateRoot()
 	removed := 0
+	// The scope locks under the user cache directory are shared by every state directory, so no
+	// one state directory's records say which are still wanted. One that is unheld, an hour old and
+	// names no live sandbox is a scope that was removed some other way: its state directory deleted,
+	// as the eval and smoke suites delete theirs.
+	if entries, err := os.ReadDir(filepath.Dir(hostLockPath("x"))); err == nil {
+		for _, ent := range entries {
+			key := scopeKeyOf(ent.Name())
+			info, ierr := ent.Info()
+			if key == "" || live[key] || ierr != nil || now.Sub(info.ModTime()) < time.Hour {
+				continue
+			}
+			if removeUnheldLock(hostLockPath(key)) {
+				removed++
+			}
+		}
+	}
 	stale := func(key string, info os.FileInfo) bool {
 		if live[key] {
 			return false

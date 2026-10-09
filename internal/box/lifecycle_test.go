@@ -682,3 +682,26 @@ func TestTheScopeLockHoldsAcrossStateDirectories(t *testing.T) {
 	}
 	release()
 }
+
+// gc's state sweep removes a scope's lock under the user cache directory once the scope is gone
+// some other way: the eval and smoke suites delete their state directories, which left one each.
+func TestTheSweepRemovesAnOrphanedHostLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	old, live, fresh := hostLockPath("sb-0123456789ab"), hostLockPath("sb-0123456789ac"), hostLockPath("sb-0123456789ad")
+	for _, p := range []string{old, live, fresh} {
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hour := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(old, hour, hour)
+	_ = os.Chtimes(live, hour, hour)
+	SweepState(map[string]bool{"sb-0123456789ac": true}, time.Now())
+	for p, want := range map[string]bool{old: false, live: true, fresh: true} {
+		if _, err := os.Stat(p); (err == nil) != want {
+			t.Errorf("%s: present=%v, want %v", filepath.Base(p), err == nil, want)
+		}
+	}
+}
