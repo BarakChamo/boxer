@@ -404,7 +404,11 @@ mount_at = "/src"
 `[]string`, default `[]`.
 
 Extra host directories, as `host:guest` or `host:guest:ro`, the guest path absolute. A leading `~/`
-in the host half is expanded. The worktree is always mounted.
+in the host half is expanded. The worktree is always mounted. boxer checks only that the guest half
+is absolute and hands the entry to the backend otherwise as written: give the host half as an
+absolute or `~/` path, because a relative one is read by the backend (docker takes a bare name as a
+named volume), and a mode other than `ro`, such as `:z`, reaches the backend, which may refuse it.
+A repository's entry is held back unless yours lists the same string.
 
 ```toml
 mounts = ["~/.m2:/root/.m2:ro"]
@@ -476,7 +480,8 @@ install time (node-gyp, cgo) builds for the host and fails in the guest with `in
 `string`, default `"auto"`.
 
 The guest platform offered to `prep.commands`. `auto` derives it from the image, `none` offers
-nothing, and `os/cpu/libc` sets it.
+nothing, and `os/cpu/libc` sets it. boxer checks only that shape (three parts and two `/`); the
+parts are passed on as written.
 
 ```toml
 [prep]
@@ -602,8 +607,9 @@ restart = "never"
 Set in the guest for every command. Part of the environment pack's key and saved in the pack, so
 keep secrets out of it. A later file replaces a `secrets` or `env_passthrough` list whole rather
 than adding to it, so a `secrets = [...]` in `boxer.toml` drops the names a devcontainer forwarded;
-list them together if you need both. Names are letters, digits and `_`, not starting with a digit, as are the
-names in `secrets` and `env_passthrough`.
+list them together if you need both. A name, here and in `secrets` and `env_passthrough`, is
+anything a process environment can hold: it cannot contain `=`, whitespace or control characters,
+and is otherwise taken as written, so a name npm reads such as `npm_config_@scope:registry` works.
 
 ```toml
 [env]
@@ -732,7 +738,8 @@ ports = ["auto:3000", "5432:5432"]
 `string`, default `""`.
 
 The guest resolver on smolvm. Empty uses the host's caching resolver, `off` uses smolvm's default
-public resolvers, and an IP address is used as given. Anything else is an error.
+public resolvers, and an IP address is used as given. An IPv6 address is written bare (`::1`),
+without brackets or a zone (`%en0`). Anything else is an error.
 
 ```toml
 [network]
@@ -783,7 +790,9 @@ name = "shop"
 `table` of strings, default `{}`.
 
 A label per guest port, giving `<label>.<name>`. One forwarded port needs no label. Several
-unlabelled ports are named by their number.
+unlabelled ports are named by their number. A key is the guest port as `network.ports` writes it
+(`"3000"`); a key that matches no forwarded port is ignored. A label is lower-cased, each character
+outside letters, digits and `-` becomes `-`, and it is cut to 63; one left empty counts as no label.
 
 ```toml
 [urls]
@@ -913,7 +922,8 @@ reclaim_every = "1h"
 `string` (Go duration or `"never"`), default `"2h"`.
 
 A sandbox or environment pack unused this long is reclaimable. What happens to a sandbox is
-[`idle_action`](#idle_action). `never` turns the idle rule off. A negative duration is refused. `gc` judges each sandbox by its own
+[`idle_action`](#idle_action). `never`, and a zero duration such as `"0s"`, turn the idle rule
+off. A negative duration is refused. `gc` judges each sandbox by its own
 repository's `idle_timeout` and `idle_action`, wherever it runs, so one repository's settings never
 reclaim another's sandboxes. The current directory's value ages packs, which every repository on
 the host shares, so a repository file that shortens it is held back until

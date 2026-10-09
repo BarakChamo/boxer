@@ -91,7 +91,8 @@ Run and configure
   boxer logs [--scope NAME] [-n N] [--json]  read the event log ([telemetry] sink = "file")
   boxer watch [-A] [--json]        stream sandbox state changes as they happen (-A: every backend)
   boxer shim install [dir]         write PATH shims for the intercept list
-  boxer hook <harness>             harness hook entry point (reads JSON on stdin)
+  boxer hook <harness>             harness hook entry point (reads JSON on stdin); harnesses are the
+                                   install names: claude-code, codex, copilot, dsh, gemini-cli, grok, kimi, opencode, pi
   boxer mcp                        MCP server exposing boxer_run and boxer_status
   boxer package plugin|skills|<harness>|all  render the Agent Plugins package (dist/boxer), the
                                    published skill and its .well-known index (under the current

@@ -657,7 +657,8 @@ boxer hook <harness>
 ```
 
 The command a harness hook runs. It reads the hook's JSON on stdin and answers on stdout. Harnesses
-are the `install` names above plus `copilot`. An unknown harness exits 1. A tool call boxer cannot
+are the `install` names: `claude-code`, `codex`, `copilot`, `dsh`, `gemini-cli`, `grok`, `kimi`,
+`opencode` and `pi` (not the shorter `shell` names such as `claude`). An unknown harness exits 1. A tool call boxer cannot
 read is refused in the harness's own deny form, with exit 0. That covers input that is not JSON or
 is cut short, and a command, tool name, event name or `cwd` of the wrong type. A wrong type in a
 field the decision does not use, such as a numeric session id, is read as text. A payload with no
