@@ -404,7 +404,7 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 	case "restart":
 		if err := e.RestartServices(); err != nil {
 			fmt.Fprintln(stderr, err)
-			return 1
+			return failCode(err) // 130 or 143 when interrupted, as up
 		}
 		fmt.Fprintf(stdout, "boxer: %s restarted %s\n", e.Scope.Names(), plural(len(e.Cfg.Start), "service", "services"))
 		return 0
