@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BarakChamo/boxer/internal/config"
@@ -122,12 +123,18 @@ func AmendRunTests(key string, s *TestSummary) {
 // without buffering the whole stream and without delaying a single byte of it.
 //
 // ponytail: byte ring, not line-aware — a multi-byte rune can be cut at the boundary.
+//
+// It is locked: a run whose exec has not returned after a timeout's kill is given up on, and the
+// exec's copy can still be writing while the record reads it.
 type tail struct {
-	b []byte
-	n int
+	mu sync.Mutex
+	b  []byte
+	n  int
 }
 
 func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.b = append(t.b, p...)
 	if len(t.b) > t.n {
 		t.b = t.b[len(t.b)-t.n:]
@@ -135,7 +142,11 @@ func (t *tail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (t *tail) String() string { return string(t.b) }
+func (t *tail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.b)
+}
 
 // CommandLine renders argv as one shell line that means the same thing when run again. A record
 // that stored the joined argv of `sh -c "exit 4"` would replay as `sh -c sh -c exit 4`, which is

@@ -793,6 +793,45 @@ func TestATaskTimeoutStopsTheCommandAndSaysSo(t *testing.T) {
 	}
 }
 
+// A command the backend ended at its timeout returns then, plus the kill: the exec that had
+// already returned was waited for again, for five seconds, and a three second timeout took eight.
+func TestATimedOutCommandReturnsWithinTheKillsGrace(t *testing.T) {
+	e, _ := lifecycleEnv(t, "")
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	// smolvm ends its own CLI at the timeout with 124; the fake stands for it.
+	code, err := e.Run([]string{"sh", "-c", "sleep 1; exit 124"}, RunOpts{Timeout: time.Second, Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard})
+	if err != nil || code != ExitTimedOut {
+		t.Fatalf("exit %d, %v; want %d", code, err, ExitTimedOut)
+	}
+	if took := time.Since(began); took > time.Second+vm.KillAfter {
+		t.Fatalf("took %s, past the timeout and the kill's %s", took, vm.KillAfter)
+	}
+}
+
+// A command whose exec does not end at the kill is given up on while it is still writing, and the
+// run record reads what it wrote: under the race detector that was a data race on the tail.
+func TestAnAbandonedTimedOutCommandIsReadSafely(t *testing.T) {
+	e, _ := lifecycleEnv(t, "")
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	began := time.Now()
+	// The fake's stop kills nothing, so this goes on writing after the timeout gives up on it.
+	code, _ := e.Run([]string{"sh", "-c", "i=0; while [ $i -lt 300 ]; do echo x; echo y >&2; sleep 0.01; i=$((i+1)); done"},
+		RunOpts{Timeout: time.Second, Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard})
+	if code != ExitTimedOut {
+		t.Fatalf("exit %d, want %d", code, ExitTimedOut)
+	}
+	if took := time.Since(began); took > time.Second+500*time.Millisecond+vm.KillAfter+time.Second {
+		t.Fatalf("took %s", took)
+	}
+	time.Sleep(4 * time.Second) // the abandoned command, before cleanup
+}
+
 // A worktree's .git file is the guest's to write. Its gitdir was followed wherever it pointed,
 // so boxer wrote its markers there; now only a linked worktree's own git directory, which points
 // back at this .git, is taken, and a FIFO in its place does not hang the read.

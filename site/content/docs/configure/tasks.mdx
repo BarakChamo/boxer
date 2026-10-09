@@ -44,7 +44,7 @@ timeout     = "10m"
 | `cmd` | the command line, as in the string form |
 | `description` | what the task is for. `boxer tasks` prints it and the brief gives it to the agent, which uses it to choose between tasks. |
 | `junit` | where this task's JUnit XML lands. `boxer run --task test` summarises it. |
-| `timeout` | a positive Go duration that bounds the command; zero or negative is an error. A hung task fails instead of holding the session. At the deadline boxer kills the command and everything it started in the guest, prints `boxer: timed out after <timeout>`, and exits 124, as `timeout(1)` does, on every backend. |
+| `timeout` | a positive Go duration that bounds the command; zero or negative is an error. A hung task fails instead of holding the session. At the deadline boxer kills the command and everything it started in the guest, prints `boxer: timed out after <timeout>`, and exits 124, as `timeout(1)` does, on every backend. It returns at most two and a half seconds after the deadline, even when the runtime has not yet ended. |
 | `env` | variables for this task only, on top of `[env]`. For example, `env = { NODE_ENV = "test" }`. |
 
 A misspelled key inside a task table is an error, like every other key in `boxer.toml`.

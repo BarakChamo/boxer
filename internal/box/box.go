@@ -3158,11 +3158,22 @@ func (e *Env) guestExec(o vm.ExecOpts, argv []string) (code int, sig syscall.Sig
 	if o.Timeout > 0 {
 		deadline = time.After(o.Timeout + 500*time.Millisecond)
 	}
-	timedOut := func() (int, syscall.Signal, error, error) {
-		_ = e.stopRun(id, syscall.SIGKILL)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
+	// The kill and the exec's end are waited for vm.KillAfter at most, together. The exec that had
+	// already returned was waited for again, for five seconds it could never end in, so a three
+	// second timeout returned after eight.
+	timedOut := func(exited bool) (int, syscall.Signal, error, error) {
+		limit := time.After(vm.KillAfter)
+		stopped := make(chan struct{})
+		go func() { _ = e.stopRun(id, syscall.SIGKILL); close(stopped) }()
+		for !exited || stopped != nil {
+			select {
+			case <-done:
+				exited = true
+			case <-stopped:
+				stopped = nil
+			case <-limit:
+				return ExitTimedOut, 0, nil, nil
+			}
 		}
 		return ExitTimedOut, 0, nil, nil
 	}
@@ -3171,12 +3182,12 @@ func (e *Env) guestExec(o vm.ExecOpts, argv []string) (code int, sig syscall.Sig
 	case r = <-done:
 		if sig = caught(sigs, errors.Is(r.err, vm.ErrSignalled)); sig == 0 {
 			if o.Timeout > 0 && time.Since(began) >= o.Timeout && r.code != 0 {
-				return timedOut()
+				return timedOut(true)
 			}
 			return r.code, 0, nil, r.err
 		}
 	case <-deadline:
-		return timedOut()
+		return timedOut(false)
 	case s := <-sigs:
 		sig, _ = s.(syscall.Signal)
 	}
