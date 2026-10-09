@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -285,8 +286,9 @@ func (c Config) SafeFallback(base Config) (Config, []string) {
 }
 
 // Proposed is the value this configuration gives a key SafeFallback names, for `boxer trust` to
-// show before it is approved. Call it on a configuration read without the host's variables
-// (LoadWithoutHostEnv): a ${localEnv} value is the host's, not the file's, and is not shown.
+// show before it is approved. Call it on the configuration LoadPair reads for showing, where a
+// ${localEnv:NAME} stays that text: the value is the host's, not the file's, and is not printed,
+// but where it goes is.
 func (c Config) Proposed(key string) string {
 	type m = map[string]any
 	harness := m{}
@@ -312,5 +314,9 @@ func (c Config) Proposed(key string) string {
 		return ""
 	}
 	b, _ := json.Marshal(v)
-	return string(b)
+	return localEnvPlaceholder.ReplaceAllString(string(b), "$${localEnv:$1}")
 }
+
+// localEnvPlaceholder is how LoadPair's shown configuration marks a host variable, once encoded
+// as JSON.
+var localEnvPlaceholder = regexp.MustCompile(`\\u0000(.*?)\\u0000`)

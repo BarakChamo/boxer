@@ -245,6 +245,40 @@ func TestLoadPairReadsEachFileOnce(t *testing.T) {
 	}
 }
 
+// `boxer trust` showed one value and approved another: a mount from ${localEnv:HOME} read as unset
+// was shown as "/.ssh:/root/.ssh" and approved as $HOME/.ssh, and an appPort from a variable was
+// shown as nothing and approved as 8123. What is shown is what approval applies, with the
+// reference written where the host's value will go, and the value itself never printed.
+func TestTrustShowsWhereHostVariablesGo(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", "/home/someone")
+	t.Setenv("PORTX", "8123")
+	dir := t.TempDir()
+	writeDC(t, dir, `{
+  "mounts": ["source=${localEnv:HOME}/.ssh,target=/root/.ssh,type=bind"],
+  "appPort": ["${localEnv:PORTX}"]
+}`)
+	cfg, shown, err := LoadPair(dir, dir)
+	if err != nil || shown == nil {
+		t.Fatalf("load: %v %v", err, shown)
+	}
+	if !slices.Equal(cfg.Mounts, []string{"/home/someone/.ssh:/root/.ssh"}) || !slices.Equal(cfg.Network.Ports, []string{"8123:8123"}) {
+		t.Fatalf("approved %v %v", cfg.Mounts, cfg.Network.Ports)
+	}
+	for key, want := range map[string]string{
+		"mounts":        `["${localEnv:HOME}/.ssh:/root/.ssh"]`,
+		"network.ports": `["${localEnv:PORTX}:${localEnv:PORTX}"]`,
+	} {
+		if got := shown.Proposed(key); got != want {
+			t.Errorf("%s shown as %s, want %s", key, got, want)
+		}
+	}
+	// A file cannot write the placeholder itself to show a reference it does not use.
+	if _, err := load(t, `mounts = ["\u0000HOME\u0000/.ssh:/root/.ssh"]`); err == nil {
+		t.Error("a mount holding a NUL must be refused")
+	}
+}
+
 // A directory where devcontainer.json belongs was skipped without a word, while one at boxer.toml
 // was refused. Both are refused now.
 func TestDevcontainerDirectoryIsRefused(t *testing.T) {

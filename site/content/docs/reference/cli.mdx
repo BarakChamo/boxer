@@ -403,8 +403,10 @@ reaches.
 
 `--show` lists the keys that need approval with the value the repository gives each, says whether
 this configuration is already approved, and exits without approving. A `${localEnv:NAME}` is listed
-by the host variable's name; its value is never printed, and no held value is shown with one
-substituted in. `--show` exits 0 when the configuration is approved or has nothing to approve, and
+by the host variable's name, and its value is never printed: a held value that uses one is shown
+with `${localEnv:NAME}` where the host's value goes once approved (the file's own default when the
+host has no such variable), so a mount of `${localEnv:HOME}/.ssh` reads that way rather than as
+`/.ssh`. `--show` exits 0 when the configuration is approved or has nothing to approve, and
 1 while approval is pending. Trust is per worktree, whatever the isolation, and a changed set of
 those keys has to be approved again. `up` and `run` print a warning naming the keys while they are
 held back. `BOXER_TRUST=1` approves every configuration without a prompt, for CI and other places

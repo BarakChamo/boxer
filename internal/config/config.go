@@ -366,22 +366,33 @@ func Load(worktreeRoot, repoRoot string) (Config, error) {
 	return loadWith(worktreeRoot, repoRoot, os.LookupEnv, onceEach(readConfigFile))
 }
 
-// LoadPair is Load and LoadWithoutHostEnv from one read of each file. `boxer trust` shows the
-// second and approves the first, and reading the files again for each let a guest that rewrote
-// them in between get one configuration shown and another approved. bare is nil when the files
-// do not load without the host's variables.
+// LoadPair is Load, and the same files read with every devcontainer ${localEnv:NAME} left as that
+// text, from one read of each file. `boxer trust` shows the second and approves the first, and
+// reading the files again for each let a guest that rewrote them in between get one configuration
+// shown and another approved.
+//
+// The second is what approval applies, with the host's value written as the reference that will
+// supply it: a mount "${localEnv:HOME}/.ssh:/root/.ssh", a port "${localEnv:PORT}:${localEnv:PORT}".
+// Reading it as if the host had no such variable, as the held-back fallback does, showed
+// "/.ssh:/root/.ssh" and an empty port list while approving $HOME/.ssh and port 8123; substituting
+// the host's value would print a variable the guest chose to name, which may be a secret. Each
+// reference is read as a placeholder holding only its name, which Proposed writes back as
+// ${localEnv:NAME}: the reference's own text has a colon in it, and an appPort with a colon is a
+// different port mapping. It is not validated, since a placeholder is not yet a port or a path;
+// shown is nil when it does not load.
 func LoadPair(worktreeRoot, repoRoot string) (Config, *Config, error) {
 	return loadPair(worktreeRoot, repoRoot, onceEach(readConfigFile))
 }
 
-func loadPair(worktreeRoot, repoRoot string, read reader) (cfg Config, bare *Config, err error) {
+func loadPair(worktreeRoot, repoRoot string, read reader) (cfg Config, shown *Config, err error) {
 	if cfg, err = loadWith(worktreeRoot, repoRoot, os.LookupEnv, read); err != nil {
 		return cfg, nil, err
 	}
-	if b, err := loadWith(worktreeRoot, repoRoot, func(string) (string, bool) { return "", false }, read); err == nil {
-		bare = &b
+	asWritten := func(name string) (string, bool) { return "\x00" + name + "\x00", true }
+	if s, err := loadUnvalidated(worktreeRoot, repoRoot, asWritten, read); err == nil {
+		shown = &s
 	}
-	return cfg, bare, nil
+	return cfg, shown, nil
 }
 
 // reader reads a configuration file: p, belonging to the repository at root ("" for the user's).
@@ -414,6 +425,15 @@ func LoadWithoutHostEnv(worktreeRoot, repoRoot string) (Config, error) {
 }
 
 func loadWith(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool), read reader) (Config, error) {
+	cfg, err := loadUnvalidated(worktreeRoot, repoRoot, hostEnv, read)
+	if err != nil {
+		return cfg, err
+	}
+	return cfg, cfg.invalid(cfg.Validate())
+}
+
+// loadUnvalidated is loadWith without the final Validate.
+func loadUnvalidated(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool), read reader) (Config, error) {
 	cfg := Defaults()
 	var paths []string
 	if u := userFile(); u != "" {
@@ -473,7 +493,7 @@ func loadWith(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool)
 	}
 	cfg.dropBadProgramNames()
 	cfg.warnUnused()
-	return cfg, cfg.invalid(cfg.Validate())
+	return cfg, nil
 }
 
 // MaxConfigBytes is the most boxer reads of a configuration file. A real one is a few kilobytes;
@@ -1071,6 +1091,11 @@ func (c Config) Validate() error {
 		return fmt.Errorf("image = \"-\"; boxer cannot read an image from stdin, which its commands use for themselves: save it to a file and give that path")
 	}
 	for _, m := range c.Mounts {
+		// No real path holds a control character, and a NUL is how `boxer trust` marks a host
+		// variable for display: a file that wrote one could show a reference it does not use.
+		if strings.ContainsFunc(m, unicode.IsControl) {
+			return fmt.Errorf("mounts entry %q: a path cannot hold control characters", m)
+		}
 		if _, guest, ok := strings.Cut(m, ":"); !ok || !strings.HasPrefix(guest, "/") {
 			return fmt.Errorf("mounts entry %q: want host:/guest/path or host:/guest/path:ro, the guest path absolute", m)
 		}
