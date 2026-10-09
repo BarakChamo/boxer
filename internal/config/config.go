@@ -845,8 +845,10 @@ var envSource = map[string]string{
 // set cpus to 0 and BOXER_URLS=yes turned URLs off, both silently.
 func (c *Config) applyEnv() error {
 	for _, name := range sortedEnvKeys() {
-		v, ok := os.LookupEnv(name)
-		if !ok {
+		// An empty value is unset, as a shell's `BOXER_BACKEND= boxer up` means: it was refused
+		// as a backend named "".
+		v := os.Getenv(name)
+		if v == "" {
 			continue
 		}
 		if err := envKeys[name](c, v); err == errNotASetting {
@@ -1068,6 +1070,11 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(t.Cmd) == "" {
 			return fmt.Errorf("tasks.%s is empty; give it a command line", name)
 		}
+		for k := range t.Env {
+			if !envName.MatchString(k) {
+				return fmt.Errorf("tasks.%s.env name %q; a variable name cannot hold '=', spaces or control characters", name, k)
+			}
+		}
 		if t.Timeout != "" {
 			// Zero or negative loaded and then ran with no deadline at all.
 			if d, err := time.ParseDuration(t.Timeout); err != nil || d <= 0 {
@@ -1122,6 +1129,12 @@ func (c Config) Validate() error {
 	if c.CPUs < 1 {
 		return fmt.Errorf("cpus = %d; it must be at least 1", c.CPUs)
 	}
+	// A fixed cap rather than this host's count: the same file is read on hosts of every size, and
+	// asking for more than a host has is the backend's to refuse. Above it is a typo, which reached
+	// the backend as a request it could only fail.
+	if c.CPUs > maxCPUs {
+		return fmt.Errorf("cpus = %d; it can be at most %d", c.CPUs, maxCPUs)
+	}
 	for key, d := range map[string]string{"idle_timeout": c.IdleTimeout, "reclaim_every": c.ReclaimEvery, "ready_timeout": c.ReadyTimeout} {
 		if d == "" || key == "idle_timeout" && d == "never" {
 			continue
@@ -1137,7 +1150,7 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%s = %q: want a positive duration such as \"2h\" or \"90s\"", key, d)
 		}
 	}
-	if t := c.Prep.Target; t != "" && t != "auto" && t != "none" && strings.Count(t, "/") != 2 {
+	if t := c.Prep.Target; t != "" && t != "auto" && t != "none" && !targetSpec.MatchString(t) {
 		return fmt.Errorf("prep.target = %q; allowed: auto | none | os/cpu/libc, such as linux/arm64/musl", t)
 	}
 	for _, m := range c.Cache.Managers {
@@ -1147,6 +1160,9 @@ func (c Config) Validate() error {
 	}
 	if err := checkPorts(c.Network.Ports); err != nil {
 		return err
+	}
+	if n := c.URLs.Name; n != "" && !dnsLabelSpec.MatchString(n) {
+		return fmt.Errorf("urls.name = %q; want one DNS label: letters, digits and '-', such as \"shop\"", n)
 	}
 	if c.Build != "" && c.Smolfile != "" {
 		return fmt.Errorf("build and smolfile both describe the image; keep one")
@@ -1210,6 +1226,16 @@ var volumeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
 var taskName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
 
+// maxCPUs is the most cpus boxer accepts.
+const maxCPUs = 1024
+
+// targetSpec is os/cpu/libc, each part a word.
+var targetSpec = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+// dnsLabelSpec is one DNS label: the hostname urls.name becomes is <prefix>.<name>.localhost, and a
+// dot, a slash or a `..` in it was quietly rewritten into a different name.
+var dnsLabelSpec = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+
 // cacheManagers are the names cache.managers takes; box.managerOf maps lockfiles onto them.
 var cacheManagers = []string{"auto", "npm", "pnpm", "yarn", "bun", "uv", "poetry", "cargo", "go"}
 
@@ -1221,7 +1247,7 @@ var portSpec = regexp.MustCompile(`^(auto:\d+|(\[[0-9A-Fa-f:.]+\]:|(\d{1,3}\.){3
 // that is not one, and a host port forwarded twice, which the backend would refuse only when the
 // sandbox starts.
 func checkPorts(ports []string) error {
-	used := map[string]string{}
+	used := map[string][]boundPort{}
 	for _, p := range ports {
 		bad := func(why string) error { return fmt.Errorf("network.ports entry %q: %s", p, why) }
 		if !portSpec.MatchString(p) {
@@ -1251,7 +1277,7 @@ func checkPorts(ports []string) error {
 		if host == "auto" {
 			host = ""
 		}
-		var hostLo, hostHi int
+		var hostLo, hostHi, guestLo, guestHi int
 		for i, r := range []string{host, guest} {
 			if r == "" {
 				continue
@@ -1272,19 +1298,39 @@ func checkPorts(ports []string) error {
 			}
 			if i == 0 {
 				hostLo, hostHi = lo, hi
+			} else {
+				guestLo, guestHi = lo, hi
 			}
 		}
-		// ponytail: keyed by exact address, so 0.0.0.0:8080 next to 127.0.0.1:8080 still gets
-		// through to the backend's own refusal; compare wildcards against every address if it matters.
+		// A range maps one to one; "8000-8002:9000-9001" left a host port with no guest port, and
+		// the backend refused it only when the sandbox started.
+		if hostLo > 0 && hostHi-hostLo != guestHi-guestLo {
+			return bad("the host and guest ranges must be the same length")
+		}
+		// An unspecified address (0.0.0.0, ::) binds every address of its family, so it overlaps
+		// any other address of that family on the same port.
 		for n := hostLo; hostLo > 0 && n <= hostHi; n++ {
-			k := fmt.Sprintf("%s %d/%s", ip, n, proto)
-			if prev, ok := used[k]; ok {
-				return bad(fmt.Sprintf("host port %d is already forwarded by %q", n, prev))
+			k := fmt.Sprintf("%d/%s", n, proto)
+			for _, prev := range used[k] {
+				if overlaps(ip, prev.ip) {
+					return bad(fmt.Sprintf("host port %d is already forwarded by %q", n, prev.entry))
+				}
 			}
-			used[k] = p
+			used[k] = append(used[k], boundPort{ip, p})
 		}
 	}
 	return nil
+}
+
+type boundPort struct {
+	ip    net.IP
+	entry string
+}
+
+// overlaps reports whether two listening addresses can collide on one port.
+func overlaps(a, b net.IP) bool {
+	sameFamily := (a.To4() == nil) == (b.To4() == nil)
+	return a.Equal(b) || sameFamily && (a.IsUnspecified() || b.IsUnspecified())
 }
 
 // warnUnused notes settings that are valid but do nothing in this combination, so a reader does
@@ -1338,7 +1384,8 @@ func MemoryMiB(s string) (int, error) {
 			break
 		}
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(num))
+	// No space between number and unit: "4 G" is not a size any backend reads.
+	n, err := strconv.Atoi(num)
 	if err != nil || n <= 0 {
 		return 0, fmt.Errorf("memory = %q: want e.g. 4G or 4096M, or a number of MiB", s)
 	}

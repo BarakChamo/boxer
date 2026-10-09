@@ -228,6 +228,48 @@ func TestPrelaunchConfigFindings(t *testing.T) {
 	}
 }
 
+// Found by the fifth pre-launch round: each loaded and failed later, or did something else.
+func TestRoundFiveConfigFindings(t *testing.T) {
+	for _, bad := range []string{
+		"[network]\nports = [\"8000-8002:9000-9001\"]",
+		"[network]\nports = [\"8000-8002:9000\"]",
+		"[network]\nports = [\"8000:9000-9001\"]",
+		"[network]\nports = [\"0.0.0.0:8080:80\", \"8080:81\"]",
+		"[network]\nports = [\"127.0.0.1:8080:80\", \"0.0.0.0:8080:81\"]",
+		"[network]\nports = [\"[::]:8080:80\", \"[::1]:8080:81\"]",
+		`memory = "4 G"`,
+		`cpus = 1025`,
+		"[tasks.t]\ncmd = \"x\"\nenv = { \"A=B\" = \"1\" }",
+		"[prep]\ntarget = \"linux//musl\"",
+		"[prep]\ntarget = \"linux/arm64/\"",
+		"[urls]\nname = \"../../x\"",
+		"[urls]\nname = \"a.b\"",
+	} {
+		_, err := load(t, bad)
+		var ce *Error
+		if !errors.As(err, &ce) || !strings.Contains(err.Error(), "boxer.toml: ") || !strings.Contains(err.Error(), "fix:") {
+			t.Errorf("%q must be refused naming the file, with a fix: %v", bad, err)
+		}
+	}
+	for _, good := range []string{
+		"[network]\nports = [\"8000-8002:9000-9002\", \"0.0.0.0:8080:80\", \"[::1]:8080:81\", \"9090:90\", \"0.0.0.0:9090:90/udp\"]",
+		`cpus = 1024`,
+		"[tasks.t]\ncmd = \"x\"\nenv = { A = \"B=C\" }",
+		"[prep]\ntarget = \"linux/x86_64/gnu\"",
+		"[urls]\nname = \"My-shop2\"",
+	} {
+		if _, err := load(t, good); err != nil {
+			t.Errorf("%q must load: %v", good, err)
+		}
+	}
+	// An empty variable is unset, not a backend named "".
+	t.Setenv("BOXER_BACKEND", "")
+	t.Setenv("BOXER_CPUS", "")
+	if c, err := load(t, ""); err != nil || c.Backend != Defaults().Backend || c.CPUs != Defaults().CPUs {
+		t.Errorf("empty BOXER_* must read as unset: %v %q %d", err, c.Backend, c.CPUs)
+	}
+}
+
 // A refusal names the file and the key and says what to do next, on the `boxer:` line every
 // other refusal uses, so an agent can act on it without opening the file to find out.
 func TestConfigErrorNamesFileKeyAndFix(t *testing.T) {

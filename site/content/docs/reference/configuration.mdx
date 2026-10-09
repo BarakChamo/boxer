@@ -336,7 +336,9 @@ smolfile = "./Smolfile"
 
 `string`, default `""`.
 
-A Dockerfile, relative to the worktree, that boxer builds and boots instead of `image`. The build
+A Dockerfile, relative to the worktree, that boxer builds and boots instead of `image`. An absolute
+path is used as written; a repository's `build`, absolute or not, is held back until
+[`boxer trust`](/docs/reference/cli#boxer-trust) approves it. The build
 runs on the host every time a sandbox is created. The builder's layer cache makes an unchanged
 build take a second, and a file the Dockerfile copies can change without the Dockerfile changing.
 
@@ -361,8 +363,9 @@ build = "Dockerfile"
 
 `string`, default `""`.
 
-The directory the build sees, relative to the worktree. Empty means the directory holding the
-Dockerfile.
+The directory the build sees, relative to the worktree, or an absolute path used as written (even
+`/`, which sends the builder the whole host filesystem). Empty means the directory holding the
+Dockerfile. A repository's value is held back with `build` until approved.
 
 ```toml
 build         = ".devcontainer/Dockerfile"
@@ -373,7 +376,8 @@ build_context = "."
 
 `int`, default `4`. Env `BOXER_CPUS`.
 
-Virtual CPUs for the guest.
+Virtual CPUs for the guest, from 1 to 1024. The cap is fixed rather than this host's count, because
+one file is read on hosts of every size; a value above what the host has is the backend's to refuse.
 
 ```toml
 cpus = 2
@@ -384,7 +388,7 @@ cpus = 2
 `string`, default `"4G"`. Env `BOXER_MEMORY`.
 
 Guest memory: `4G`, `4096M`, or a bare number of MiB. `G` and `M` may also be written `GB`, `GiB`,
-`MB` or `MiB`, in any case; any other unit is refused. A setup step that exits 137 ran out of memory.
+`MB` or `MiB`, in any case, with no space before it; any other unit is refused. A setup step that exits 137 ran out of memory.
 
 ```toml
 memory = "8G"
@@ -485,8 +489,8 @@ install time (node-gyp, cgo) builds for the host and fails in the guest with `in
 `string`, default `"auto"`.
 
 The guest platform offered to `prep.commands`. `auto` derives it from the image, `none` offers
-nothing, and `os/cpu/libc` sets it. boxer checks only that shape (three parts and two `/`); the
-parts are passed on as written.
+nothing, and `os/cpu/libc` sets it. boxer checks only that shape (three non-empty parts of letters,
+digits, `.`, `_` and `-`, separated by `/`); the parts are passed on as written.
 
 ```toml
 [prep]
@@ -727,11 +731,12 @@ allow_presets = ["npm", "github"]
 Port forwards. `host:guest` and a bare `guest` are bound to `127.0.0.1`; an explicit address you
 write (`0.0.0.0:8080:3000`, `[::1]:8080:3000`) is kept as written, so only you can publish on every
 interface. A `/tcp`, `/udp` or `/sctp` suffix and one-to-one ranges (`8000-8002:8000-8002`) are
-allowed. `auto:<guest>` takes a free host port, so worktrees do not collide, and never takes a port
+allowed; both sides of a range must be the same length. `auto:<guest>` takes a free host port, so worktrees do not collide, and never takes a port
 a stopped sandbox holds. `boxer status` shows which host port it got. When no port is free, the
 command fails with `NO_FREE_PORT`. A port is 1 to 65535. An address must be a valid IPv4 or
-bracketed IPv6 address. Forwarding the same host port twice on one address and protocol, including
-through overlapping ranges, is refused when `boxer.toml` loads.
+bracketed IPv6 address. Forwarding the same host port twice on one protocol, on one address or on
+`0.0.0.0` (or `[::]`) and another address of its family, including through overlapping ranges, is
+refused when `boxer.toml` loads.
 
 ```toml
 [network]
@@ -783,7 +788,8 @@ provider = "portless"
 
 `string`, default `""`.
 
-The base hostname, before the worktree prefix. Empty uses the repository's directory name.
+The base hostname, before the worktree prefix: one DNS label (letters, digits and `-`, at most 63
+characters, not starting or ending with `-`). Empty uses the repository's directory name.
 
 ```toml
 [urls]
@@ -813,8 +819,8 @@ names = { "3000" = "web", "8080" = "api" }
 A named command line, run with `boxer run --task <name>`, or with the `boxer_run` MCP tool's `task`
 argument. The table form takes `cmd` (required), `description`, `junit` (paths or globs), `timeout`
 (a positive Go duration) and `env`. Any other key is an error. An empty `cmd`, a `timeout` that is
-not a positive duration, or a name other than letters, digits, `.`, `_`, `:` and `-` (starting with
-a letter or digit) is an error.
+not a positive duration, an `env` name holding `=`, whitespace or a control character, or a name
+other than letters, digits, `.`, `_`, `:` and `-` (starting with a letter or digit) is an error.
 A task is replaced whole by a later file, not merged key by key: a later file that sets only
 `description` for a task drops its `cmd`. See [tasks](/docs/configure/tasks).
 
@@ -1078,6 +1084,7 @@ warning, and will be removed in 2.0.
 Eighteen scalar keys can be set from the environment, for a harness that offers no other way to
 configure a subprocess. Lists and tables cannot. A variable overrides every file, and a
 `[harness.<name>]` table overrides the variable. `boxer doctor` names the variable as the source.
+A variable set to the empty string is treated as unset, so `BOXER_BACKEND= boxer up` uses the files.
 
 | Variable | Key |
 | --- | --- |
