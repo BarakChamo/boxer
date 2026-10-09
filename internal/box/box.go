@@ -1051,6 +1051,8 @@ func (e *Env) refusal() error {
 			`use "off" or "on", or set backend = "smolvm" to keep the allowlist`)
 	case e.Cfg.Smolfile != "" && !caps.Packs:
 		err = vm.Unsupported(e.VM, "build from a Smolfile", "set `image` to an OCI reference instead")
+	default:
+		err = vm.RefusePorts(e.VM, e.Cfg.Network.Ports)
 	}
 	if err != nil {
 		return e.fail(&Error{Reason: err.Error(), Cause: "UNSUPPORTED", Scope: e.Scope,

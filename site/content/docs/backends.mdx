@@ -193,11 +193,16 @@ boxer handles these itself:
 - **Interrupts.** No runtime's `exec` ends the command in the sandbox when its CLI is interrupted,
   and Apple `container` does not end at all. On Ctrl-C or SIGTERM, boxer signals the command
   inside the sandbox, ends the CLI if it is still there two seconds later, and exits 130 or 143.
-  smolvm's own `machine create` and `pack create` get the signal, and the same two seconds.
+  smolvm's own `machine create`, `machine start` and `pack create` get the signal, and the same two
+  seconds.
 - **A host port in use.** When a port in `network.ports` is already served on your machine, boxer
   refuses before creating the sandbox, names the port, and gives the `lsof` command that shows what
   holds it; `up --recreate` checks first and keeps the sandbox it has. It checks itself because
-  OrbStack publishes the port anyway, and the sandbox's server is then never reached.
+  OrbStack publishes the port anyway, and the sandbox's server is then never reached. OrbStack
+  keeps listening on a removed container's ports for a moment, so a delete waits up to five
+  seconds for them before the next create checks.
+- **Port addresses.** smolvm binds a forward on `127.0.0.1` and `[::1]`, and refuses one that names
+  an address. docker, podman and Apple `container` bind `127.0.0.1` only, and take any address.
 - **Starting the runtime.** When docker does not answer, the fix names what this machine has:
   `orb start`, `open -a Docker` or `colima start`. A `DOCKER_HOST`, or `CONTAINER_HOST` for
   podman, that points elsewhere is named first, and so is a docker context other than the runtime's own

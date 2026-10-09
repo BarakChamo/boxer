@@ -738,6 +738,11 @@ bracketed IPv6 address. Forwarding the same host port twice on one protocol, on 
 `0.0.0.0` (or `[::]`) and another address of its family, including through overlapping ranges, is
 refused when `boxer.toml` loads.
 
+On smolvm, `host:guest` and a bare `guest` are bound to both `127.0.0.1` and `[::1]`, and a forward
+that names an address is refused with cause `UNSUPPORTED`, because smolvm 1.16 takes no address in a
+forward. Write it without the address. The container backends bind `127.0.0.1` only, and take any
+address. `boxer url` and `boxer status` report a forward on the address it names.
+
 ```toml
 [network]
 ports = ["auto:3000", "5432:5432"]

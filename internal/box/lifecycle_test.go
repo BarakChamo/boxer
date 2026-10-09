@@ -457,6 +457,31 @@ func TestARecreateStopsAnOlderSandboxWhoseLabelsCannotSay(t *testing.T) {
 	}
 }
 
+// A forward with an address, which smolvm cannot publish, is refused as UNSUPPORTED before a
+// recreate deletes the sandbox, and at create.
+func TestSmolvmRefusesAnAddressedForwardBeforeItDeletes(t *testing.T) {
+	e, log := lifecycleEnv(t, "")
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	e.Cfg.Network.Ports = []string{"[::1]:18090:8090"}
+	for _, recreate := range []bool{true, false} {
+		if !recreate {
+			if err := e.Down(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := e.Ensure(true, recreate)
+		var be *Error
+		if !errors.As(err, &be) || be.Cause != "UNSUPPORTED" || !strings.Contains(be.Reason, "[::1]:18090:8090") {
+			t.Fatalf("recreate %v: want UNSUPPORTED naming the forward, got %v", recreate, err)
+		}
+		if b, _ := os.ReadFile(log); recreate && strings.Contains(string(b), "machine delete") {
+			t.Fatalf("the sandbox was deleted first:\n%s", b)
+		}
+	}
+}
+
 // Which busy ports a sandbox may hold itself for all its labels say.
 func TestMayHold(t *testing.T) {
 	labelled := vm.Machine{Labels: map[string]string{settingLabel + "ports": "x", vm.LabelPrefix + "port.8081": "18081"}}

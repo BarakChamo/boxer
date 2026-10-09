@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -392,6 +394,48 @@ func TestSmolvmsErrorIsNotItsNarration(t *testing.T) {
 	}
 	if got := vm.SmolvmFailureForTest("out\nError: agent operation failed: connection closed\nCleaning up...\n"); !strings.HasPrefix(got, "Error: agent") {
 		t.Fatalf("exec failure behind narration: %q", got)
+	}
+}
+
+// smolvm's argument parser says "error:" in lowercase and then "For more information, try
+// '--help'.", and the failure was recorded as that last line.
+func TestSmolvmsArgumentErrorIsKept(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "smolvm")
+	script := "#!/bin/sh\nprintf \"error: invalid value '1' for '--cpus <N>': too few\\n\\nFor more information, try '--help'.\\n\" >&2\nexit 2\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := vm.Client{Bin: bin}.Start("sb-0123456789ab")
+	if err == nil || !strings.Contains(err.Error(), "error: invalid value '1'") || strings.Contains(err.Error(), "--help") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// smolvm takes no address in a forward and refused the whole create in its argument parser. The
+// create is refused first, as unsupported, and asks smolvm nothing; a forward with no address is
+// taken.
+func TestSmolvmRefusesAnAddressInAForward(t *testing.T) {
+	c, log := vmtest.Install(t)
+	for _, p := range []string{"127.0.0.1:18090:8090", "[::1]:18090:8090", "0.0.0.0:18090:8090/tcp"} {
+		err := c.Create(vm.CreateSpec{Name: "sb-0123456789ab", Image: "alpine", Ports: []string{p}})
+		if !errors.Is(err, vm.ErrUnsupported) || !strings.Contains(err.Error(), p) {
+			t.Fatalf("%s: %v", p, err)
+		}
+	}
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), "machine create") {
+		t.Fatalf("smolvm was asked anyway:\n%s", b)
+	}
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(free.Addr().(*net.TCPAddr).Port)
+	_ = free.Close()
+	if err := c.Create(vm.CreateSpec{Name: "sb-0123456789ab", Image: "alpine", Ports: []string{port + ":8090", "auto:3000"}}); err != nil {
+		t.Fatal(err)
+	}
+	if vm.RefusePorts(vm.NewDocker("docker"), []string{"[::1]:18090:8090"}) != nil {
+		t.Fatal("docker takes an address in a forward")
 	}
 }
 

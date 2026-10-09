@@ -77,7 +77,9 @@ func smolvmMessage(stderr, stdout string) string {
 			l = strings.TrimSpace(l)
 			switch {
 			case l == "":
-			case strings.HasPrefix(l, "Error:"):
+			// Its argument parser's errors start with a lowercase "error:", and a refused flag was
+			// recorded as the "For more information, try '--help'." that follows it.
+			case strings.HasPrefix(l, "Error:"), strings.HasPrefix(l, "error:"):
 				errs = append(errs, l)
 			case !progress(l):
 				last[out] = l
@@ -267,6 +269,9 @@ type CreateSpec struct {
 const idleWorkload = "while :; do sleep 3600; done"
 
 func (c Client) Create(s CreateSpec) error {
+	if err := RefusePorts(c, s.Ports); err != nil {
+		return err
+	}
 	args := []string{"machine", "create", "-n", s.Name}
 	switch {
 	case s.Smolfile != "":
@@ -346,6 +351,22 @@ func (c Client) Create(s CreateSpec) error {
 		return out, err
 	})
 	return err
+}
+
+// RefusePorts refuses the forwards b cannot publish. smolvm 1.16.1 takes no address in a forward
+// and refused the whole create with its argument parser's "invalid host port"; a forward without
+// one it binds on 127.0.0.1 and [::1]. Every other backend takes them all.
+func RefusePorts(b Backend, ports []string) error {
+	if _, ok := b.(Client); !ok {
+		return nil
+	}
+	for _, p := range ports {
+		if spec, _, _ := strings.Cut(p, "/"); strings.HasPrefix(spec, "[") || strings.Count(spec, ":") == 2 {
+			return Unsupported(b, "publish a port on a chosen host address (network.ports "+p+")",
+				"write it as HOST:GUEST, which smolvm binds on 127.0.0.1 and [::1] only")
+		}
+	}
+	return nil
 }
 
 // discard removes what an interrupted create made of the machine name: its record, its directory
