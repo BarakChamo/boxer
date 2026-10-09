@@ -3226,6 +3226,7 @@ func (e *Env) guestExec(o vm.ExecOpts, argv []string) (code int, sig syscall.Sig
 	select {
 	case <-stopped:
 	case <-sigs:
+		e.sigs.answer()
 		gaveUp = errors.New("a second signal ended boxer before the stop finished")
 	case <-time.After(stopRunTimeout):
 		gaveUp = fmt.Errorf("the stop did not finish within %s", stopRunTimeout)
@@ -3237,6 +3238,7 @@ func (e *Env) guestExec(o vm.ExecOpts, argv []string) (code int, sig syscall.Sig
 	select {
 	case r = <-done:
 	case <-sigs:
+		e.sigs.answer()
 	case <-time.After(5 * time.Second):
 	}
 	return r.code, sig, stopResult, r.err
@@ -3274,11 +3276,13 @@ func (e *Env) interruptedProvision(sig syscall.Signal, removed bool, while strin
 // Holding the first in a one-slot channel until the next checkpoint dropped the second, so a
 // second Ctrl-C did nothing at all.
 type signals struct {
-	ch     chan os.Signal
-	fired  chan struct{}
-	sig    atomic.Int32
-	guest  atomic.Int32
-	closer sync.Once
+	ch    chan os.Signal
+	fired chan struct{}
+	sig   atomic.Int32
+	guest atomic.Int32
+	// answered counts the second signals guestExec has acted on and the watch has not yet read.
+	answered atomic.Int32
+	closer   sync.Once
 	// pending is the step during gave up waiting for, until settle has waited for it.
 	pending chan error
 }
@@ -3293,6 +3297,12 @@ func watchSignals(stderr io.Writer) *signals {
 				close(s.fired)
 				continue
 			}
+			// A second signal guestExec has answered already is not this one's to act on: read here
+			// after the step returned, it ended boxer with 143 in the middle of its cleanup.
+			if s.answered.Add(-1) >= 0 {
+				continue
+			}
+			s.answered.Add(1)
 			if s.guest.Load() == 0 {
 				fmt.Fprintln(stderr, "boxer: interrupted again; exiting without cleaning up")
 				os.Exit(128 + int(sig))
@@ -3300,6 +3310,13 @@ func watchSignals(stderr io.Writer) *signals {
 		}
 	}()
 	return s
+}
+
+// answer records that guestExec acted on a signal itself. Safe on nil.
+func (s *signals) answer() {
+	if s != nil {
+		s.answered.Add(1)
+	}
 }
 
 // stop ends the watch. Safe to call more than once, and on nil.

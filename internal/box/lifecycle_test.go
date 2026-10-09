@@ -668,6 +668,24 @@ func TestTheStopOfAnInterruptedStepIsBounded(t *testing.T) {
 	}
 }
 
+// A second signal a guest step has answered, read by the watch only after the step returned, is
+// not a reason to exit: it ended boxer with 143 in the middle of its cleanup, and under load it
+// ended the test binary running TestTheStopOfAnInterruptedStepIsBounded.
+func TestASecondSignalTheStepAnsweredIsNotActedOnAgain(t *testing.T) {
+	s := watchSignals(io.Discard)
+	defer s.stop()
+	s.ch <- syscall.SIGTERM // the first, which the step stopped on
+	<-s.fired
+	s.answer() // the step read the second and returned
+	s.ch <- syscall.SIGTERM
+	for deadline := time.Now().Add(5 * time.Second); s.answered.Load() != 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the watch never read the second signal")
+		}
+	}
+	// Had it exited, this process would be gone.
+}
+
 // interruptReady starts what call does, waits until the `ready` command has been tried, and sends
 // sig. The test binary keeps a handler of its own, so a boxer that does not catch the signal
 // fails the test rather than ending the run.
