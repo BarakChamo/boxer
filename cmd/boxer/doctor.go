@@ -89,7 +89,8 @@ func errorRow(err error) map[string]errorJSON {
 	}
 	var ce *config.Error
 	if errors.As(err, &ce) {
-		return map[string]errorJSON{"error": {Reason: ce.Reason, Cause: "CONFIG_INVALID", Fix: ce.Fix}}
+		// The same contract: a configuration that does not load has no scope, and says so.
+		return map[string]errorJSON{"error": {Reason: ce.Reason, Cause: "CONFIG_INVALID", Fix: ce.Fix, Scope: scopeRow(scope.Scope{})}}
 	}
 	return map[string]errorJSON{"error": {Reason: err.Error()}}
 }

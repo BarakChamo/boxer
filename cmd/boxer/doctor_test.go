@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,5 +72,9 @@ func TestErrorRowCarriesConfigInvalid(t *testing.T) {
 	row := errorRow(err)["error"]
 	if row.Cause != "CONFIG_INVALID" || row.Fix != "correct memory" || strings.HasPrefix(row.Reason, "boxer:") {
 		t.Errorf("got %+v", row)
+	}
+	// scope is on every refusal, empty when there is none; 1.4.2 printed it here too.
+	if b, _ := json.Marshal(errorRow(err)); !strings.Contains(string(b), `"scope":{"key":""`) {
+		t.Errorf("CONFIG_INVALID refusal has no scope: %s", b)
 	}
 }
