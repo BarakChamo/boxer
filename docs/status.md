@@ -7,7 +7,7 @@ without its fix. The last runs, on the release build, on an otherwise idle Mac
 
 | Gate | Result |
 | --- | --- |
-| `make test` | green with the race detector, every package at its coverage floor; `-count=3` green |
+| `make test` | green with the race detector, every package at its coverage floor; built with Go 1.26.9 |
 | lint, `govulncheck`, `go mod tidy -diff`, `gofmt` | clean |
 | package, `goreleaser check`, install routes | pass; a tampered checksum aborts both download routes |
 | smoke, smolvm | **106 passed, 0 failed**; cold start ~0.7 s, warm run ~35 ms, rewrite hook 5 ms |
