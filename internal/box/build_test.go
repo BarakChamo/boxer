@@ -446,8 +446,10 @@ func TestAnInterruptedBuildStopsTheBuilderAndDropsItsTag(t *testing.T) {
 	}
 }
 
-// gc reclaims a per-scope build tag whose scope has no sandbox and whose worktree is gone or was
-// never recorded, and keeps one whose sandbox or worktree is still there.
+// gc reclaims a per-scope build tag whose scope has no sandbox and whose recorded worktree is gone,
+// and keeps one whose sandbox or worktree is still there, or that this state directory never
+// recorded building: another boxer's (another state directory, an older release, a test suite) is
+// not gc's to judge, and judging it deleted real images.
 func TestStaleBuildTags(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	dir := t.TempDir()
@@ -455,7 +457,7 @@ func TestStaleBuildTags(t *testing.T) {
 		"localhost/boxer-aaaaaaaaaaaa-111111111111:latest", // has a sandbox
 		"boxer-aaaaaaaaaaaa-222222222222:latest",           // its worktree is here
 		"boxer-aaaaaaaaaaaa-333333333333",                  // its worktree is gone
-		"boxer-aaaaaaaaaaaa-444444444444",                  // never recorded
+		"boxer-aaaaaaaaaaaa-444444444444",                  // never recorded here: someone else's
 		"boxer-aaaaaaaaaaaa",                               // the shared base: not per scope
 		"alpine:latest",
 	}
@@ -469,8 +471,14 @@ func TestStaleBuildTags(t *testing.T) {
 	recordBuild("sb-222222222222", dir)
 	recordBuild("sb-333333333333", filepath.Join(dir, "gone"))
 	_, got := StaleBuildTags("smolvm", map[string]bool{"sb-111111111111": true})
-	if want := "boxer-aaaaaaaaaaaa-333333333333 boxer-aaaaaaaaaaaa-444444444444"; strings.Join(got, " ") != want {
+	if want := "boxer-aaaaaaaaaaaa-333333333333"; strings.Join(got, " ") != want {
 		t.Fatalf("stale tags %v, want %s", got, want)
+	}
+	// With no record of a build whose worktree is gone, the builder is not asked at all.
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	BuildBin = filepath.Join(dir, "no-such-builder")
+	if _, got := StaleBuildTags("smolvm", nil); len(got) != 0 {
+		t.Fatalf("stale tags %v with no records", got)
 	}
 }
 

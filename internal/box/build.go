@@ -227,11 +227,36 @@ func recordBuild(key, root string) {
 var buildTagPattern = regexp.MustCompile(`^boxer-[0-9a-f]{12}-([0-9a-f]{12})$`)
 
 // StaleBuildTags lists the per-scope build tags in backend's builder whose scope has no sandbox in
-// live and whose worktree is gone, or was never recorded. An interrupted build, or a create that
-// failed after its build, left them, and `down` removes only the tag of a sandbox it deletes. A
-// builder that is not installed or does not answer has none to give.
+// live and whose recorded worktree is gone: an interrupted build, or a create that failed after its
+// build, left them, and `down` removes only the tag of a sandbox it deletes. Only a tag this state
+// directory recorded building is ever named. Judging every boxer-* tag in the builder deleted
+// tags other boxers own (another state directory, an older release, a test suite's builds) and,
+// run from the unit tests, real images on the developer's machine. The builder is asked about a
+// tag only once its record says the worktree is gone.
 func StaleBuildTags(backend string, live map[string]bool) (bin string, tags []string) {
 	bin = builderBin(backend)
+	entries, err := os.ReadDir(filepath.Dir(buildRecord("x")))
+	if err != nil {
+		return bin, nil
+	}
+	var stale []string
+	for _, ent := range entries {
+		key := ent.Name()
+		if !strings.HasPrefix(key, "sb-") || live[key] {
+			continue
+		}
+		root, err := os.ReadFile(buildRecord(key))
+		if err != nil || len(root) == 0 {
+			continue
+		}
+		if _, err := os.Stat(string(root)); !os.IsNotExist(err) {
+			continue // its worktree is still there, and may build again
+		}
+		stale = append(stale, strings.TrimPrefix(key, "sb-"))
+	}
+	if len(stale) == 0 {
+		return bin, nil
+	}
 	args := []string{"image", "ls", "--format", "{{.Repository}}:{{.Tag}}"}
 	if bin == "container" {
 		args = []string{"image", "list", "-q"}
@@ -243,13 +268,8 @@ func StaleBuildTags(backend string, live map[string]bool) (bin string, tags []st
 	for _, ref := range strings.Fields(string(out)) {
 		tag := plainTag(ref)
 		m := buildTagPattern.FindStringSubmatch(tag)
-		if m == nil || live["sb-"+m[1]] || slices.Contains(tags, tag) {
+		if m == nil || !slices.Contains(stale, m[1]) || slices.Contains(tags, tag) {
 			continue
-		}
-		if root, err := os.ReadFile(buildRecord("sb-" + m[1])); err == nil && len(root) > 0 {
-			if _, err := os.Stat(string(root)); !os.IsNotExist(err) {
-				continue // its worktree is still there, and may build again
-			}
 		}
 		tags = append(tags, tag)
 	}
