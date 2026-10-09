@@ -2,11 +2,13 @@ package box
 
 import (
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/BarakChamo/boxer/internal/config"
 	"github.com/BarakChamo/boxer/internal/scope"
@@ -44,6 +46,23 @@ func Trust(worktree, digest string) error {
 // where there is no person to approve one and the repository is the operator's own.
 const trustAllEnv = "BOXER_TRUST"
 
+// trustValueOut is where warnTrustValue writes; a variable so a test can read it.
+var trustValueOut io.Writer = os.Stderr
+
+var trustValueOnce sync.Once
+
+// warnTrustValue says, once a process, that a BOXER_TRUST other than 1 approves nothing. It read
+// as approval to whoever set it, and it was named only inside the held-back warning, which status,
+// tasks and `trust --show` do not print, so those said nothing at all. Every reader of the
+// configuration comes through LoadTrusted or CheckTrust, which call this.
+func warnTrustValue() {
+	if v := os.Getenv(trustAllEnv); v != "" && v != "1" {
+		trustValueOnce.Do(func() {
+			fmt.Fprintf(trustValueOut, "boxer: warning: BOXER_TRUST=%q approves nothing: only 1 does\n", v)
+		})
+	}
+}
+
 // TrustState is what `boxer trust` reports about a worktree's configuration.
 type TrustState struct {
 	Config   config.Config // as the files wrote it, which is what `boxer trust` approves
@@ -58,6 +77,7 @@ type TrustState struct {
 // CheckTrust loads a worktree's configuration and says which of its keys need approval. What it
 // shows and what `boxer trust` approves come from one read of the files (config.LoadPair).
 func CheckTrust(worktree, repo string) (TrustState, error) {
+	warnTrustValue()
 	cfg, shown, err := config.LoadPair(worktree, repo)
 	if err != nil {
 		return TrustState{}, err
@@ -89,6 +109,7 @@ func CheckTrust(worktree, repo string) (TrustState, error) {
 // that decides from an unapproved configuration because scope resolution failed is the same hole.
 // It returns the configuration to use and, when keys were held back, a warning naming them.
 func LoadTrusted(worktree, repo string) (config.Config, string, error) {
+	warnTrustValue()
 	cfg, err := config.Load(worktree, repo)
 	if err != nil {
 		return cfg, "", err
@@ -147,9 +168,5 @@ func LoadTrusted(worktree, repo string) (config.Config, string, error) {
 	warning := "this worktree's configuration sets keys that reach the host or loosen the sandbox (" + strings.Join(shown, "; ") +
 		"); they are held back until the person running boxer approves this configuration with `boxer trust`. " +
 		"The sandbox still runs, no weaker than the operator's own settings."
-	// BOXER_TRUST=true read as approval to whoever set it, and silently approved nothing.
-	if v := os.Getenv(trustAllEnv); v != "" {
-		warning += fmt.Sprintf(" BOXER_TRUST=%q approves nothing: only 1 does.", v)
-	}
 	return fb, warning, nil
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BarakChamo/boxer/internal/config"
@@ -179,16 +180,33 @@ func TestHeldBackBackendThatCannotRunNamesTrust(t *testing.T) {
 	}
 }
 
-// BOXER_TRUST=true reads as approval and approved nothing, silently. The held-back warning now
-// says only 1 approves. The drift warning names the configuration in effect, not boxer.toml: after
-// an approval nothing in the file changed.
+// BOXER_TRUST=true reads as approval and approved nothing, silently. Every reader of the
+// configuration now says once that only 1 approves, whether or not anything is held back: status,
+// tasks and trust --show print no held-back warning, and said nothing. The drift warning names the
+// configuration in effect, not boxer.toml: after an approval nothing in the file changed.
 func TestTrustValueOtherThanOneIsNamed(t *testing.T) {
 	vmtest.Install(t)
 	t.Setenv("BOXER_TRUST", "true")
+	var said strings.Builder
+	prev := trustValueOut
+	trustValueOut, trustValueOnce = &said, sync.Once{}
+	t.Cleanup(func() { trustValueOut, trustValueOnce = prev, sync.Once{} })
 	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"mounts = [\"/etc:/host-etc\"]\n")
-	cfg, warning, err := LoadTrusted(dir, dir)
-	if err != nil || len(cfg.Mounts) != 0 || !strings.Contains(warning, `BOXER_TRUST="true" approves nothing`) {
-		t.Fatalf("%v %v %q", err, cfg.Mounts, warning)
+	if _, err := CheckTrust(dir, dir); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := LoadTrusted(dir, dir)
+	if err != nil || len(cfg.Mounts) != 0 {
+		t.Fatalf("%v %v", err, cfg.Mounts)
+	}
+	if strings.Count(said.String(), `BOXER_TRUST="true" approves nothing`) != 1 {
+		t.Fatalf("want the warning once: %q", said.String())
+	}
+	trustValueOnce = sync.Once{}
+	said.Reset()
+	plain := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	if _, _, err := LoadTrusted(plain, plain); err != nil || !strings.Contains(said.String(), "approves nothing") {
+		t.Fatalf("nothing held back, and no warning: %v %q", err, said.String())
 	}
 	if w := DriftWarning([]string{"mounts"}); strings.Contains(w, "boxer.toml changed") || !strings.Contains(w, "configuration in effect") {
 		t.Fatalf("drift: %q", w)
