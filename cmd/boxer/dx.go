@@ -498,7 +498,7 @@ func stopRmCmd(verb string, args []string, stdin io.Reader, stdout, stderr io.Wr
 			}
 		} else if err = h.client.Delete(h.m.Name); err == nil {
 			vm.ForgetOwned(h.client, h.m.Name)
-			box.ForgetScope(h.m.Name)
+			box.ForgetScope(h.m.Name, h.client.Name())
 			row.Removed = true
 			if *volumes {
 				// The sandbox is gone either way; a row that hid it would say it was not.

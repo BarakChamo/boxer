@@ -147,7 +147,7 @@ func Delete(name string) error {
 		return err
 	}
 	vm.ForgetOwned(c, name)
-	box.ForgetScope(name)
+	box.ForgetScope(name, c.Name())
 	return nil
 }
 

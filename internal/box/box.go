@@ -310,8 +310,10 @@ func (e *Env) startError(err error) *Error {
 // LeftOn is the backend this worktree's sandbox was created on when that is no longer the one
 // configured: a change of `backend` leaves it running where nothing on this backend sees it.
 func (e *Env) LeftOn() string {
-	if prev := createdOn(e.Scope.Key); prev != "" && prev != e.VM.Name() {
-		return prev
+	for _, b := range createdOn(e.Scope.Key) {
+		if b != e.VM.Name() {
+			return b
+		}
 	}
 	return ""
 }
@@ -687,7 +689,7 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		}
 		// The scope's sandbox on another backend, left by a change of `backend`, keeps running
 		// where nothing on this backend sees it, and shares this worktree's state and volumes.
-		if prev := createdOn(e.Scope.Key); prev != "" && prev != e.VM.Name() {
+		if prev := e.LeftOn(); prev != "" {
 			fmt.Fprintf(e.Stderr, "boxer: warning: this worktree's sandbox on %s is still there, and shares its volumes with the new one on %s; "+
 				"remove it with: BOXER_BACKEND=%s boxer down\n", prev, e.VM.Name(), prev)
 		}

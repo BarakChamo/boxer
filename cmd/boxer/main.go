@@ -352,7 +352,7 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 		// The same as every other way a sandbox is deleted: its run record, stamps, lock,
 		// branchable mark and routes go with it.
 		vm.ForgetOwned(hostVM, *scopeName)
-		box.ForgetScope(*scopeName)
+		box.ForgetScope(*scopeName, hostVM.Name())
 		if !emit(stdout, []downJSON{{Scope: *scopeName, Removed: true}}, *asJSON) {
 			fmt.Fprintf(stdout, "boxer: %s removed\n", *scopeName)
 		}
@@ -1035,7 +1035,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		} else {
 			// Everything boxer kept about the sandbox goes with it: its run record, its
 			// last-used stamp, its lock, and any URL that pointed at it.
-			box.ForgetScope(m.Name)
+			box.ForgetScope(m.Name, client.Name())
 			row.Deleted = true
 		}
 		rows = append(rows, row)
@@ -1229,7 +1229,7 @@ func downAll(client vm.Backend, asJSON bool, stdout, stderr io.Writer) int {
 			continue
 		}
 		vm.ForgetOwned(client, m.Name)
-		box.ForgetScope(m.Name)
+		box.ForgetScope(m.Name, client.Name())
 		rows = append(rows, downJSON{Scope: m.Name, Removed: true})
 		if !asJSON {
 			fmt.Fprintf(stdout, "boxer: %s removed\n", m.Name)

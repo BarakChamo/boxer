@@ -172,7 +172,7 @@ func forkRm(args []string, stdout, stderr io.Writer) int {
 		}
 		// Everything a deleted sandbox leaves, as for every other delete.
 		vm.ForgetOwned(client, n)
-		box.ForgetScope(n)
+		box.ForgetScope(n, client.Name())
 		fmt.Fprintf(stdout, "boxer: %s removed\n", n)
 	}
 	if len(names) == 0 {

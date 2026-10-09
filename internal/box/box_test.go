@@ -1566,8 +1566,24 @@ func TestASandboxLeftOnAnotherBackendIsNamed(t *testing.T) {
 	if !strings.Contains(errb.String(), "BOXER_BACKEND=podman boxer down") {
 		t.Fatalf("no warning:\n%s", errb.String())
 	}
-	if createdOn(e.Scope.Key) != e.VM.Name() {
-		t.Fatal("the record names the new backend")
+	if got := strings.Join(createdOn(e.Scope.Key), " "); got != "podman "+e.VM.Name() {
+		t.Fatalf("the record names %q, want both backends", got)
+	}
+	// Once the new sandbox is down the old one is still running, and still named: the record held
+	// one backend, which the new one's create overwrote.
+	if err := e.Down(); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.LeftOn(); got != "podman" {
+		t.Fatalf("after the new sandbox went, LeftOn is %q", got)
+	}
+	// Removing the old one ends the warning, and the record with it.
+	ForgetScope(e.Scope.Key, "podman")
+	if got := e.LeftOn(); got != "" {
+		t.Fatalf("LeftOn %q after the old sandbox was removed", got)
+	}
+	if _, err := os.Stat(filepath.Join(stateRoot(), "backend", e.Scope.Key)); err == nil {
+		t.Fatal("an empty record was left behind")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"github.com/BarakChamo/boxer/internal/scope"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -27,13 +28,14 @@ import (
 // stateRoot is the directory every piece of boxer's host state lives under.
 func stateRoot() string { return filepath.Dir(LastUsedDir()) }
 
-// ForgetScope removes the machine state of a sandbox that has just been deleted. Worktree state
-// is kept: see the package comment above.
-func ForgetScope(key string) {
+// ForgetScope removes the machine state of a sandbox that has just been deleted on backend.
+// Worktree state is kept: see the package comment above. The scope's sandbox on another backend
+// stays in the record of where it was created, so the warning about it outlives this one.
+func ForgetScope(key, backend string) {
 	root := stateRoot()
 	_ = os.Remove(filepath.Join(root, "last-used", key))
 	_ = os.Remove(filepath.Join(root, "provisioned", key))
-	_ = os.Remove(filepath.Join(root, "backend", key))
+	forgetCreatedOn(key, backend)
 	_ = os.Remove(RunRecordPath(key))
 	_ = os.Remove(branchableMarker(key))
 	unpublishURLs(key)
@@ -230,15 +232,36 @@ func setProvisioned(key, outcome string) {
 	}
 }
 
-// createdOn is the backend that created the scope's sandbox, or "" when boxer did not record one.
-func createdOn(key string) string {
+// createdOn lists the backends that created the scope's sandbox and have not deleted it, one per
+// line of the record. A change of `backend` leaves the old sandbox running where nothing on the new
+// one sees it; the record held one name, which the new backend's create overwrote, so once the new
+// sandbox was down nothing warned of the old one any more.
+func createdOn(key string) []string {
 	b, _ := os.ReadFile(filepath.Join(stateRoot(), "backend", key))
-	return strings.TrimSpace(string(b))
+	return strings.Fields(string(b))
 }
 
 func setCreatedOn(key, backend string) {
+	writeCreatedOn(key, append(slices.DeleteFunc(createdOn(key), func(b string) bool { return b == backend }), backend))
+}
+
+// forgetCreatedOn takes backend out of the scope's record, after its sandbox was deleted there. An
+// empty backend, for a caller that cannot say which, takes the whole record.
+func forgetCreatedOn(key, backend string) {
+	left := slices.DeleteFunc(createdOn(key), func(b string) bool { return b == backend })
+	if backend == "" {
+		left = nil
+	}
+	writeCreatedOn(key, left)
+}
+
+func writeCreatedOn(key string, backends []string) {
 	p := filepath.Join(stateRoot(), "backend", key)
+	if len(backends) == 0 {
+		_ = os.Remove(p)
+		return
+	}
 	if os.MkdirAll(filepath.Dir(p), 0o755) == nil {
-		_ = os.WriteFile(p, []byte(backend+"\n"), 0o644)
+		_ = os.WriteFile(p, []byte(strings.Join(backends, "\n")+"\n"), 0o644)
 	}
 }

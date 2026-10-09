@@ -150,7 +150,7 @@ func TestURLNamesAreDistinctPerWorktree(t *testing.T) {
 	}
 
 	// Deleting a sandbox removes its routes and only its routes.
-	ForgetScope(branch.Scope.Key)
+	ForgetScope(branch.Scope.Key, "smolvm")
 	if _, err := os.Stat(filepath.Join(state, "fix-ui.myapp")); !os.IsNotExist(err) {
 		t.Fatalf("the route outlived its sandbox")
 	}
@@ -335,7 +335,7 @@ func TestForgetScopeKeepsWorktreeState(t *testing.T) {
 		_ = os.MkdirAll(filepath.Join(root, filepath.Dir(p)), 0o755)
 		_ = os.WriteFile(filepath.Join(root, p), nil, 0o644)
 	}
-	ForgetScope("sb-111111111111")
+	ForgetScope("sb-111111111111", "smolvm")
 	for _, p := range []string{"last-used/sb-111111111111", "runs/sb-111111111111.json", "locks/sb-111111111111", "branchable/sb-111111111111"} {
 		if _, err := os.Stat(filepath.Join(root, p)); !os.IsNotExist(err) {
 			t.Errorf("machine state survived its sandbox: %s", p)

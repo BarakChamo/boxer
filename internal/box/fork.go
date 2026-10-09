@@ -116,7 +116,7 @@ func (e *Env) deleteVM() error {
 	// not exist only delays a prune.
 	vm.ForgetOwned(e.VM, e.Scope.Key)
 	if err == nil {
-		ForgetScope(e.Scope.Key)
+		ForgetScope(e.Scope.Key, e.VM.Name())
 		e.forgetBuildTag(image)
 	}
 	return err
