@@ -23,6 +23,10 @@ func TestInstallAndUninstallKeepJSONFilesAsWritten(t *testing.T) {
 		"bom":         bom + "{\n  \"y\": 1,\n  \"x\": 2\n}\n",
 		// Elements boxer does not own stay, a null and an http hook with boxer's text among them,
 		// and a number past float64's range is JSON like any other.
+		// The indent is a member line's, not the space before the opening brace.
+		"leading space": " {\n    \"model\": \"x\"\n}\n",
+		// Mixed line endings: boxer's lines get LF, the user's keep theirs.
+		"mixed":       "{\n  \"a\": 1,\n  \"b\": {\r\n    \"c\": 2\r\n  }\n}\n",
 		"not boxer's": "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      null,\n      {\"hooks\": [{\"type\": \"http\", \"command\": \"boxer hook claude-code\"}]}\n    ]\n  },\n  \"huge\": 1e400\n}\n",
 	}
 	targets := []struct {
@@ -62,8 +66,11 @@ func TestInstallAndUninstallKeepJSONFilesAsWritten(t *testing.T) {
 							t.Errorf("%s lost %q:\n%s", f, keep, got)
 						}
 					}
-					if strings.Contains(body, "\r\n") && strings.Count(got, "\n") != strings.Count(got, "\r\n") {
+					if lineEnding([]byte(body)) == "\r\n" && strings.Count(got, "\n") != strings.Count(got, "\r\n") {
 						t.Errorf("%s: line endings mixed:\n%q", f, got)
+					}
+					if lineEnding([]byte(body)) == "\n" && strings.Count(got, "\r\n") != strings.Count(body, "\r\n") {
+						t.Errorf("%s: CRLF added to a file that was not all CRLF:\n%q", f, got)
 					}
 					if strings.HasPrefix(body, bom) != strings.HasPrefix(got, bom) {
 						t.Errorf("%s: byte order mark changed", f)

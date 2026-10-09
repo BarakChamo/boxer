@@ -66,9 +66,7 @@ func readJSONFile(path, again string) (*jsonFile, map[string]any, error) {
 		// `boxer install` on a settings file a tool had just created.
 		return nil, nil, fmt.Errorf("%s holds JSON that is not an object; not touching it\nfix: mv %s %s.bak, then run `%s` again", path, path, path, again)
 	}
-	if bytes.Contains(b, []byte("\r\n")) {
-		f.nl = "\r\n"
-	}
+	f.nl = lineEnding(b)
 	f.indent = detectIndent(b)
 	s := &scanner{b: b}
 	s.ws()
@@ -95,10 +93,13 @@ func notJSON(path string, b []byte, err error, again string) error {
 	return fmt.Errorf("%s is not valid JSON (%v, on line %d); not touching it\nfix: correct line %d of %s, then run `%s` again", path, err, line, line, path, again)
 }
 
-// detectIndent is the indent of the first indented line, or two spaces.
+// detectIndent is the indent of the first indented member line, one that starts with a key, or two
+// spaces. The first indented line of any kind was a file's ` {` when it began with a space, and
+// every line boxer laid out was then indented by one space.
 func detectIndent(b []byte) string {
 	for _, line := range bytes.Split(b, []byte("\n")) {
-		if n := len(line) - len(bytes.TrimLeft(line, " \t")); n > 0 && n < len(bytes.TrimRight(line, "\r")) {
+		rest := bytes.TrimLeft(line, " \t")
+		if n := len(line) - len(rest); n > 0 && bytes.HasPrefix(rest, []byte(`"`)) {
 			return string(line[:n])
 		}
 	}

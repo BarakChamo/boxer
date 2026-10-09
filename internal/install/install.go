@@ -648,15 +648,18 @@ func (r *Result) replaceBlock(path, blockStart, blockEnd, block string) error {
 		return err
 	}
 	s := string(cur)
+	// The block takes the file's line endings: a CRLF config.toml got an LF block.
+	nl := lineEnding(cur)
+	block = strings.ReplaceAll(block, "\n", nl)
 	if i := strings.Index(s, blockStart); i >= 0 {
 		if j := strings.Index(s[i:], blockEnd); j >= 0 {
 			// The end marker and its newline; a file whose marker is its last byte (an editor
 			// that strips the final newline) has no newline to skip, and slicing past it panicked.
 			end := i + j + len(blockEnd)
-			if end < len(s) && s[end] == '\n' {
-				end++
+			if strings.HasPrefix(s[end:], nl) {
+				end += len(nl)
 			} else if end == len(s) {
-				block = strings.TrimSuffix(block, "\n") // and keeps none
+				block = strings.TrimSuffix(block, nl) // and keeps none
 			}
 			s = s[:i] + block + s[end:]
 		} else {
@@ -671,11 +674,11 @@ func (r *Result) replaceBlock(path, blockStart, blockEnd, block string) error {
 		if len(s) > 0 && !strings.HasSuffix(s, "\n") {
 			// A file without a final newline keeps none: the block goes on lines of its own and
 			// leaves off its last newline, so uninstall can give back the same bytes.
-			s += "\n"
-			block = strings.TrimSuffix(block, "\n")
+			s += nl
+			block = strings.TrimSuffix(block, nl)
 		}
 		if len(s) > 0 {
-			s += "\n"
+			s += nl
 		}
 		s += block
 	}
@@ -684,6 +687,16 @@ func (r *Result) replaceBlock(path, blockStart, blockEnd, block string) error {
 }
 
 // --- helpers --------------------------------------------------------------------------------
+
+// lineEnding is the line ending boxer writes into b: CRLF when every line of b ends in one, and LF
+// otherwise. A file with mixed endings gets LF on boxer's lines, rather than CRLF on every line
+// boxer lays out, and its own lines keep theirs.
+func lineEnding(b []byte) string {
+	if n := bytes.Count(b, []byte("\r\n")); n > 0 && n == bytes.Count(b, []byte("\n")) {
+		return "\r\n"
+	}
+	return "\n"
+}
 
 func readJSON(path string) map[string]any {
 	m := map[string]any{}

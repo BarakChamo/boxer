@@ -510,19 +510,20 @@ func cutBlock(s, start, end string) (string, bool, error) {
 	if j < 0 {
 		return s, false, fmt.Errorf("has boxer's start marker but not its end marker (%q)", strings.TrimSpace(end))
 	}
+	nl := lineEnding([]byte(s))
 	stop := i + j + len(end)
-	if stop < len(s) && s[stop] == '\n' {
-		stop++
+	if strings.HasPrefix(s[stop:], nl) {
+		stop += len(nl)
 	}
 	if stop == len(s) && !strings.HasSuffix(s, "\n") {
 		// The block ends the file without a newline, which is how replaceBlock appends to a file
 		// that had none: the newline and blank line before it go too, and the file ends as it did.
-		head := strings.TrimSuffix(s[:i], "\n")
-		return strings.TrimSuffix(head, "\n"), true, nil
+		head := strings.TrimSuffix(s[:i], nl)
+		return strings.TrimSuffix(head, nl), true, nil
 	}
 	from := i
-	if strings.HasSuffix(s[:i], "\n\n") {
-		from = i - 1
+	if strings.HasSuffix(s[:i], nl+nl) {
+		from = i - len(nl)
 	}
 	return s[:from] + s[stop:], true, nil
 }

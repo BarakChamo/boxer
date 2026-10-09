@@ -866,7 +866,35 @@ func TestConductorKeepsTheUsersBytes(t *testing.T) {
 		if _, err := UninstallConductor(root); err != nil {
 			t.Fatal(err)
 		}
+		if lineEnding([]byte(body)) == "\r\n" && strings.Count(string(b), "\n") != strings.Count(string(b), "\r\n") {
+			t.Errorf("%q: boxer's lines did not take the file's CRLF:\n%q", body, b)
+		}
 		if b, _ := os.ReadFile(p); string(b) != body {
+			t.Errorf("want %q, got %q", body, b)
+		}
+	}
+}
+
+// A CRLF config.toml gets boxer's block in CRLF too, and uninstall gives back its bytes.
+func TestCodexUserBlockTakesTheFilesLineEndings(t *testing.T) {
+	for _, body := range []string{"model = \"x\"\r\n", "model = \"x\"\r\n\r\n", "model = \"x\"", "a = 1\nb = 2\r\n"} {
+		home := t.TempDir()
+		t.Setenv("CODEX_HOME", home)
+		p := filepath.Join(home, "config.toml")
+		os.WriteFile(p, []byte(body), 0o644)
+		for i := 0; i < 2; i++ {
+			if _, err := User("codex", config.Defaults(), "t"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := string(mustRead(t, p))
+		if lineEnding([]byte(body)) == "\r\n" && strings.Count(got, "\n") != strings.Count(got, "\r\n") {
+			t.Errorf("%q: the block is not CRLF:\n%q", body, got)
+		}
+		if _, err := UninstallUser("codex"); err != nil {
+			t.Fatal(err)
+		}
+		if b := mustRead(t, p); string(b) != body {
 			t.Errorf("want %q, got %q", body, b)
 		}
 	}

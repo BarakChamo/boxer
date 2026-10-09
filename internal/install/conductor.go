@@ -66,13 +66,16 @@ func Conductor(root, shimDir string) (Result, error) {
 			return Result{}, fmt.Errorf("%s already has a [%s] table, and boxer's would be a second one; not touching it\nfix: add these to %s by hand, merging boxer's [%s] lines into yours:\n%s%s", path, t, path, t, top, tables)
 		}
 	}
+	// boxer's lines take the file's line endings, as replaceBlock's do.
+	nl := lineEnding(cur)
+	top, tables = strings.ReplaceAll(top, "\n", nl), strings.ReplaceAll(tables, "\n", nl)
 	out := top + user
 	if len(user) > 0 {
 		if !strings.HasSuffix(user, "\n") {
-			out += "\n"
-			tables = strings.TrimSuffix(tables, "\n") // a file without a final newline keeps none
+			out += nl
+			tables = strings.TrimSuffix(tables, nl) // a file without a final newline keeps none
 		}
-		out += "\n"
+		out += nl
 	}
 	out += tables
 	var probe map[string]any
