@@ -1058,7 +1058,7 @@ func urlCmd(open bool, e *box.Env, args []string, stdout, stderr io.Writer) int 
 			if urls == nil {
 				urls = map[string]string{}
 			}
-			urls[guest] = "http://127.0.0.1:" + host
+			urls[guest] = box.PortURL(m, e.Cfg.Network.Ports, guest, host)
 		}
 	}
 	if len(urls) == 0 {

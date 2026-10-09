@@ -1301,6 +1301,11 @@ func (e *Env) create() (err error) {
 	for guest, host := range chosen {
 		labels[vm.LabelPrefix+"port."+guest] = host
 	}
+	for guest, addr := range forwardAddrs(e.Cfg.Network.Ports) {
+		if addr != "127.0.0.1" {
+			labels[addrLabel+guest] = addr
+		}
+	}
 	volumes := []string{e.Scope.Root + ":" + e.MountAt()}
 	for _, m := range e.Cfg.Mounts {
 		volumes = append(volumes, expandMount(m))
@@ -1729,9 +1734,14 @@ func harnessSetup(cfg config.Config) []string {
 
 // harnessPack returns the pack of image with this harness installed when one exists, so a new
 // inside-mode VM skips the install (R-GUEST-4).
-// PortsOf reads back the guest-to-host port mapping a machine was created with.
+// PortsOf reads back the guest-to-host port mapping a machine was created with. A fork child has
+// none: smolvm copies the parent's labels onto it, ports included, but the child publishes no
+// port, and status and `url --all` reported the parent's as the child's.
 func PortsOf(m vm.Machine) map[string]string {
 	var out map[string]string
+	if ParentOf(m.Name) != "" {
+		return nil
+	}
 	for k, v := range m.Labels {
 		if guest, found := strings.CutPrefix(k, vm.LabelPrefix+"port."); found {
 			if out == nil {

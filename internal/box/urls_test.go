@@ -177,6 +177,36 @@ func TestURLNamesForSeveralPorts(t *testing.T) {
 	}
 }
 
+// A forward's URL is on the address the forward names: the machine's record of it, else the
+// configuration's, and loopback for no address or a wildcard. A fork child forwards nothing.
+func TestPortURLUsesTheForwardsAddress(t *testing.T) {
+	ipv6 := vm.Machine{Labels: map[string]string{addrLabel + "8090": "::1"}}
+	for _, c := range []struct {
+		m     vm.Machine
+		specs []string
+		want  string
+	}{
+		{vm.Machine{}, nil, "http://127.0.0.1:18090"},
+		{ipv6, nil, "http://[::1]:18090"},
+		{vm.Machine{}, []string{"[::1]:18090:8090/tcp"}, "http://[::1]:18090"},
+		{vm.Machine{}, []string{"0.0.0.0:18090:8090"}, "http://127.0.0.1:18090"},
+		{vm.Machine{}, []string{"[::]:18090:8090"}, "http://[::1]:18090"},
+		{vm.Machine{}, []string{"18090:8090"}, "http://127.0.0.1:18090"},
+	} {
+		if got := PortURL(c.m, c.specs, "8090", "18090"); got != c.want {
+			t.Errorf("%v %v: %s, want %s", c.m.Labels, c.specs, got, c.want)
+		}
+	}
+	child := vm.Machine{Name: "sb-aaaaaaaaaaaa-f1", Labels: map[string]string{vm.LabelPrefix + "port.3000": "51001"}}
+	if p := PortsOf(child); p != nil {
+		t.Fatalf("a fork child reports its parent's ports: %v", p)
+	}
+	e := urlEnv(t, "sb-aaaaaaaaaaaa", "/src/myapp", false, "8080:8080")
+	if p := e.hostPorts(child); len(p) != 0 {
+		t.Fatalf("a fork child reports the configuration's ports: %v", p)
+	}
+}
+
 // Off is off: no portless call, no registry, nothing printed.
 func TestURLsOffRunsNothing(t *testing.T) {
 	state := installFakePortless(t)

@@ -846,7 +846,7 @@ func statusCmd(e *box.Env, asJSON bool, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "boxer: %s (%s) %s, image %s, mounted %s -> %s\n", s.Name, s.Scope, s.State, s.Image, s.Worktree, s.MountAt)
 		// Where the forwarded ports actually landed: with `auto` this is the only way to know.
 		for _, guest := range sortedMapKeys(s.Ports) {
-			fmt.Fprintf(stdout, "  port:      guest %s -> http://127.0.0.1:%s\n", guest, s.Ports[guest])
+			fmt.Fprintf(stdout, "  port:      guest %s -> %s\n", guest, box.PortURL(m, e.Cfg.Network.Ports, guest, s.Ports[guest]))
 		}
 		for _, guest := range sortedMapKeys(s.URLs) {
 			fmt.Fprintf(stdout, "  url:       guest %s -> %s\n", guest, s.URLs[guest])

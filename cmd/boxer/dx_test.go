@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BarakChamo/boxer/internal/box"
+	"github.com/BarakChamo/boxer/internal/scope"
+	"github.com/BarakChamo/boxer/internal/vm"
 	"github.com/BarakChamo/boxer/internal/vmtest"
 )
 
@@ -179,6 +182,33 @@ func TestURL(t *testing.T) {
 	}
 	if code, out := call(t, nil, "url", "9999"); code != 1 || !strings.Contains(out, "forwarded: 3000") {
 		t.Fatalf("an unforwarded port: %d %s", code, out)
+	}
+}
+
+// A forward bound to [::1] is reported there by url, url --all and status: they printed
+// 127.0.0.1, where nothing answers.
+func TestURLUsesTheForwardsOwnAddress(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"[network]\nports = [\"[::1]:18090:8090\"]\n")
+	e, err := box.Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Made directly: smolvm itself refuses an address in a forward, which the container backends
+	// take.
+	if err := c.Create(vm.CreateSpec{Name: e.Scope.Key, Image: "alpine", Labels: map[string]string{
+		vm.LabelPrefix + "scope": e.Scope.Key, vm.LabelPrefix + "root": dir,
+		vm.LabelPrefix + "port.8090": "18090", vm.LabelPrefix + "addr.8090": "::1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(e.Scope.Key); err != nil {
+		t.Fatal(err)
+	}
+	want := "http://[::1]:18090"
+	for _, args := range [][]string{{"url"}, {"url", "--all"}, {"status"}} {
+		if code, out := call(t, nil, args...); code != 0 || !strings.Contains(out, want) || strings.Contains(out, "127.0.0.1") {
+			t.Errorf("%v: %d %s, want %s", args, code, out, want)
+		}
 	}
 }
 
