@@ -281,3 +281,122 @@ func TestAnInterruptedCLIThatIgnoresTheSignalIsEnded(t *testing.T) {
 		}
 	}
 }
+
+// An interrupted create removes what it made even when smolvm's store is busy for its first
+// deletes, and ends the boot process the half-made machine had, which held its forwarded host
+// port. Its delete's failure was once dropped, and the machine stayed in `created` with the port
+// held.
+func TestAnInterruptedCreateIsRemovedThoughTheStoreIsBusy(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	vms := packMachines(t)
+	t.Setenv("FAKE_PACK_VMS", vms)
+	t.Setenv("FAKE_CREATE_SLEEP", "5")
+	cfg := filepath.Join(vms, "m-sb-0123456789ab", "boot-config.json")
+	ps := "  77 1 /x/smolvm-bin _boot-vm " + cfg + "\n"
+	var ended []int
+	t.Cleanup(vm.SwapProcessesForTest(func() ([]byte, error) { return []byte(ps), nil },
+		func(pid int) error { ended = append(ended, pid); ps = ""; return nil }))
+	vmtest.LockVerb(t, "machine delete", 2)
+	done := make(chan error, 1)
+	go func() { done <- c.Create(vm.CreateSpec{Name: "sb-0123456789ab", Image: "alpine"}) }()
+	for i := 0; ; i++ {
+		if m, _ := filepath.Glob(filepath.Join(vms, "*", "name")); len(m) > 0 {
+			break
+		}
+		if i > 200 {
+			t.Fatal("the fake never made its machine directory")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	var intr *vm.Interrupted
+	if err := <-done; !errors.As(err, &intr) {
+		t.Fatalf("want an interruption, got %v", err)
+	}
+	if left, _ := os.ReadDir(vms); len(left) != 0 {
+		t.Fatalf("the half-made machine's directory is still there: %v", left)
+	}
+	if len(ended) != 1 || ended[0] != 77 {
+		t.Fatalf("ended %v, want the half-made machine's boot process", ended)
+	}
+}
+
+// smolvm ended by the same Ctrl-C as boxer, and reaped before boxer read the signal, is still an
+// interrupted create: the half-made machine goes, rather than the failure being reported as a
+// create that went wrong and the machine left.
+func TestACreateEndedBeforeItsSignalIsReadIsInterrupted(t *testing.T) {
+	keep := make(chan os.Signal, 4)
+	signal.Notify(keep, syscall.SIGTERM)
+	defer signal.Stop(keep)
+	c, _ := vmtest.Install(t)
+	vms := packMachines(t)
+	var ended []int
+	noProcesses(t, &ended)
+	t.Setenv("FAKE_PACK_VMS", vms)
+	t.Setenv("FAKE_CREATE_SIGNAL_PARENT", "1")
+	for i := 0; i < 10; i++ {
+		err := c.Create(vm.CreateSpec{Name: "sb-0123456789ab", Image: "alpine"})
+		var intr *vm.Interrupted
+		if !errors.As(err, &intr) {
+			t.Fatalf("attempt %d: want an interruption, got %v", i, err)
+		}
+		if left, _ := os.ReadDir(vms); len(left) != 0 {
+			t.Fatalf("attempt %d: the half-made machine's directory is still there: %v", i, left)
+		}
+	}
+}
+
+// A start that fails because the machine's own boot process, orphaned by an interrupted create or
+// start, still holds its ports ends that process and starts again. A running machine's boot
+// process is never touched.
+func TestAStartTakesOverFromAnOrphanedBootProcess(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	vms := packMachines(t)
+	t.Setenv("FAKE_PACK_VMS", vms)
+	if err := c.Create(vm.CreateSpec{Name: "sb-0123456789ab", Image: "alpine"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(vms, "m-sb-0123456789ab", "boot-config.json")
+	ps := "  77 1 /x/smolvm-bin _boot-vm " + cfg + "\n"
+	var ended []int
+	t.Cleanup(vm.SwapProcessesForTest(func() ([]byte, error) { return []byte(ps), nil },
+		func(pid int) error { ended = append(ended, pid); ps = ""; return nil }))
+	vmtest.LockVerb(t, "machine start", 1) // the start that finds the port taken
+	if err := c.Start("sb-0123456789ab"); err != nil {
+		t.Fatalf("the start did not take over: %v", err)
+	}
+	if len(ended) != 1 || ended[0] != 77 {
+		t.Fatalf("ended %v, want the orphaned boot process", ended)
+	}
+	vmtest.LockVerb(t, "machine start", 1)
+	ps = "  78 1 /x/smolvm-bin _boot-vm " + cfg + "\n"
+	ended = nil
+	if err := c.Start("sb-0123456789ab"); err == nil {
+		t.Fatal("a running machine's failed start was retried")
+	}
+	if len(ended) != 0 {
+		t.Fatalf("a running machine's boot process was ended: %v", ended)
+	}
+}
+
+// A boot process that does not exit on SIGTERM is killed once the wait runs out: it holds the
+// machine's ports for as long as it lives.
+func TestABootProcessThatOutlivesItsSignalIsKilled(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	vms := packMachines(t)
+	sum := sha256.Sum256([]byte("sb-0123456789ab"))
+	cfg := filepath.Join(vms, hex.EncodeToString(sum[:8]), "boot-config.json")
+	ps := "  77 1 /x/smolvm-bin _boot-vm " + cfg + "\n"
+	var ended, killed []int
+	t.Cleanup(vm.SwapProcessesForTest(func() ([]byte, error) { return []byte(ps), nil },
+		func(pid int) error { ended = append(ended, pid); return nil }))
+	t.Cleanup(vm.SwapKillForTest(func(pid int) error { killed = append(killed, pid); ps = ""; return nil }, 100*time.Millisecond))
+	if err := c.Delete("sb-0123456789ab"); err != nil {
+		t.Fatal(err)
+	}
+	if len(ended) != 1 || len(killed) != 1 || killed[0] != 77 {
+		t.Fatalf("ended %v, killed %v; want 77 ended and then killed", ended, killed)
+	}
+}

@@ -340,12 +340,45 @@ func (c Client) Create(s CreateSpec) error {
 	_, err := c.retryWhileLocked(func() (string, error) {
 		out, _, sig, err := c.interruptible(args)
 		if sig != 0 {
-			_ = c.Delete(s.Name)
+			_ = c.discard(s.Name)
 			return "", &Interrupted{Signal: sig}
 		}
 		return out, err
 	})
 	return err
+}
+
+// discard removes what an interrupted create made of the machine name: its record, its directory
+// and any boot process for it, and says whether something is still there. One delete was not
+// enough. Its error was dropped, and a create interrupted half a second in was found afterwards in
+// state `created`, sometimes with a boot process holding its forwarded host port, so the next
+// start of the scope failed on a port nothing listed.
+func (c Client) discard(name string) error {
+	var err error
+	for i := 0; i < 3; i++ {
+		if err = c.Delete(name); err == nil {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if scopeName.MatchString(name) {
+		if base := smolvmMachinesDir(); base != "" {
+			endBootProcesses(machineDir(base, name))
+		}
+	}
+	if _, listed, serr := c.Status(name); serr == nil && listed {
+		return fmt.Errorf("smolvm machine %s is still there after an interrupted create: %v", name, err)
+	}
+	return nil
+}
+
+// machineDir is the directory smolvm keeps the machine name in under base: the one its name file
+// says, or the one smolvm derives from the name when that file is gone.
+func machineDir(base, name string) string {
+	if dir, ok := machineDirs(base)[name]; ok {
+		return dir
+	}
+	return filepath.Join(base, machineDirName(name))
 }
 
 // interruptible runs smolvm with args, and on SIGINT or SIGTERM passes the signal on, waits for
@@ -366,6 +399,19 @@ func (c Client) interruptible(args []string) (out string, pid int, sig syscall.S
 	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
+		// A Ctrl-C reaches smolvm through the terminal as well, and it can end before the signal
+		// is read here; both cases are then ready and select picks either. Reading that as an
+		// ordinary failure left the half-made machine behind. The signal is waited for a moment
+		// when smolvm failed, since that is the one a signal explains.
+		wait := time.Duration(0)
+		if err != nil {
+			wait = 200 * time.Millisecond
+		}
+		select {
+		case s := <-sigs:
+			return "", cmd.Process.Pid, s.(syscall.Signal), nil
+		case <-time.After(wait):
+		}
 		if err := c.failure(args, err, stdout.String(), stderr.String()); err != nil {
 			return "", cmd.Process.Pid, 0, err
 		}
@@ -467,10 +513,12 @@ func (c Client) ReclaimPackMachines(dry bool) []string {
 	return append(out, reclaimHeadlessBootVMs(smolvmMachinesDir(), dry)...)
 }
 
-// listProcesses and endProcess are the process table and kill, swapped out by tests.
+// listProcesses, endProcess and killProcess are the process table and the signals, swapped out by
+// tests.
 var (
 	listProcesses = func() ([]byte, error) { return exec.Command("ps", "-axo", "pid=,ppid=,command=").Output() }
 	endProcess    = func(pid int) error { return syscall.Kill(pid, syscall.SIGTERM) }
+	killProcess   = func(pid int) error { return syscall.Kill(pid, syscall.SIGKILL) }
 )
 
 // reclaimHeadlessBootVMs ends smolvm `_boot-vm` processes whose machine directory is gone. smolvm
@@ -576,9 +624,43 @@ func (c Client) PackFromVM(name, stub string) (string, error) {
 }
 
 // Start boots a defined machine.
-func (c Client) Start(name string) error {
-	_, err := c.output("machine", "start", "-n", name)
-	return err
+func (c Client) Start(name string) error { return c.start("machine", "start", "-n", name) }
+
+// start runs a start, and once more after ending the machine's orphaned boot process when that is
+// why it failed: a create or start ended partway can leave the machine in `created` with its boot
+// process still running and holding the machine's forwarded host ports, and every later start of
+// that machine then failed on a port in use until it was deleted. A boot process of a machine
+// smolvm does not report running is nobody's, and only boxer's own machines are touched.
+//
+// An interrupt is passed on to smolvm, as for a create, so the start ends with boxer rather than
+// going on to boot a machine boxer is deleting; the caller gets *Interrupted.
+func (c Client) start(args ...string) error {
+	run := func() error {
+		_, _, sig, err := c.interruptible(args)
+		if sig != 0 {
+			return &Interrupted{Signal: sig}
+		}
+		return err
+	}
+	err := run()
+	var intr *Interrupted
+	if err == nil || errors.As(err, &intr) || !c.endOrphanedBoot(args[3]) {
+		return err
+	}
+	return run()
+}
+
+// endOrphanedBoot ends the boot processes of the boxer machine name when smolvm lists it as not
+// running, and reports whether there were any.
+func (c Client) endOrphanedBoot(name string) bool {
+	base := smolvmMachinesDir()
+	if base == "" || !scopeName.MatchString(name) {
+		return false
+	}
+	if m, ok, err := c.Status(name); err != nil || !ok || m.Running() {
+		return false
+	}
+	return endBootProcesses(machineDir(base, name)) > 0
 }
 
 // StartBranchable boots a machine as a branch source: its RAM is backed by a memfd, so it can be
@@ -586,8 +668,7 @@ func (c Client) Start(name string) error {
 // cannot be branched from, and smolvm reports no way to ask whether the current boot was
 // branchable, so the caller has to remember.
 func (c Client) StartBranchable(name string) error {
-	_, err := c.output("machine", "start", "-n", name, "--branchable")
-	return err
+	return c.start("machine", "start", "-n", name, "--branchable")
 }
 
 // BranchSpec is one fork of a running branchable machine. A child inherits the source's volumes
@@ -649,7 +730,9 @@ func (c Client) Stop(name string) error {
 
 // Delete removes a machine and any children branched from it.
 func (c Client) Delete(name string) error {
-	_, err := c.output("machine", "delete", "-n", name, "--force", "--cascade")
+	// A delete that lost a race for smolvm's store did nothing, so it is asked again: the cleanup of
+	// an interrupted create runs while that create's own start may still hold the store.
+	_, err := c.retryWhileLocked(func() (string, error) { return c.output("machine", "delete", "-n", name, "--force", "--cascade") })
 	// Absence is not an error (the Backend contract): a fork child deleted by its parent's
 	// cascade is gone by the time a bulk delete reaches it, and that is success.
 	if IsNotFound(err) {

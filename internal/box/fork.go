@@ -115,6 +115,18 @@ func (e *Env) deleteVM() error {
 	return err
 }
 
+// discardCreated deletes the sandbox an interrupted provisioning created, and asks again while the
+// backend still lists it: one delete whose error was dropped left a half-made machine behind.
+func (e *Env) discardCreated() {
+	for i := 0; i < 3; i++ {
+		err := e.deleteVM()
+		if _, ok, serr := e.VM.Status(e.Scope.Key); err == nil && serr == nil && !ok {
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
 func (e *Env) forkPrefix() string { return e.Scope.Key + "-f" }
 
 // PrepareFork restarts this scope's sandbox as a branch source. That is all it does: the worktree

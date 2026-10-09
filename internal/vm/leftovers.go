@@ -60,10 +60,7 @@ func removeMachineDir(base, name string) bool {
 	if base == "" || !scopeName.MatchString(name) {
 		return false
 	}
-	dir, ok := machineDirs(base)[name]
-	if !ok {
-		dir = filepath.Join(base, machineDirName(name))
-	}
+	dir := machineDir(base, name)
 	endBootProcesses(dir)
 	if _, err := os.Stat(dir); err != nil {
 		return false
@@ -102,18 +99,46 @@ func bootProcess(line string) (pid, ppid int, cfg string, ok bool) {
 }
 
 // endBootProcesses ends the smolvm `_boot-vm` processes booting the machine in dir, whatever
-// their parent.
-func endBootProcesses(dir string) {
-	ps, err := listProcesses()
-	if err != nil {
-		return
+// their parent, and reports how many there were. It waits for them to exit and kills any still
+// there after bootExitWait: one holds the machine's forwarded host ports until it is gone, and a
+// create or start right after found them taken.
+func endBootProcesses(dir string) int {
+	booting := func() []int {
+		ps, err := listProcesses()
+		if err != nil {
+			return nil
+		}
+		var pids []int
+		for _, line := range strings.Split(string(ps), "\n") {
+			if pid, _, cfg, ok := bootProcess(line); ok && cfg == filepath.Join(dir, "boot-config.json") {
+				pids = append(pids, pid)
+			}
+		}
+		return pids
 	}
-	for _, line := range strings.Split(string(ps), "\n") {
-		if pid, _, cfg, ok := bootProcess(line); ok && cfg == filepath.Join(dir, "boot-config.json") {
-			_ = endProcess(pid)
+	pids := booting()
+	for _, pid := range pids {
+		_ = endProcess(pid)
+	}
+	// The table is read again each time, by pid and boot config together, so a pid another
+	// process took over meanwhile is never signalled.
+	for deadline := time.Now().Add(bootExitWait); len(pids) > 0; time.Sleep(50 * time.Millisecond) {
+		left := booting()
+		if len(left) == 0 {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			for _, pid := range left {
+				_ = killProcess(pid)
+			}
+			break
 		}
 	}
+	return len(pids)
 }
+
+// bootExitWait is how long an ended boot process is given to exit before it is killed.
+var bootExitWait = 3 * time.Second
 
 // reclaimUnlistedMachines removes the directories of boxer machines smolvm does not list and has
 // not touched for unlistedAfter: what a create ended partway leaves. A listing that fails reclaims

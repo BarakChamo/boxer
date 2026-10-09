@@ -710,3 +710,76 @@ func TestTheSweepRemovesAnOrphanedHostLock(t *testing.T) {
 		}
 	}
 }
+
+// A create that found another boxer making the scope's machine waits for it and adopts it. An
+// interrupt after that is no reason to delete the machine, which is the other boxer's: it used to
+// be deleted, because the create had begun.
+func TestAnInterruptAfterAdoptingLeavesTheOtherBoxersSandbox(t *testing.T) {
+	e, log := lifecycleEnv(t, "")
+	keep := make(chan os.Signal, 1)
+	signal.Notify(keep, syscall.SIGTERM)
+	defer signal.Stop(keep)
+	vmtest.FailVerb(t, "machine create", "config operation failed: create machine: machine '"+e.Scope.Key+"' already exists or is being created")
+	t.Setenv("FAKE_START_SLEEP", "3")
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Ensure(true, false)
+		done <- err
+	}()
+	// Once it is waiting: asking for the machine's status after its create was refused.
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		b, _ := os.ReadFile(log)
+		if _, after, ok := strings.Cut(string(b), "machine create"); ok && strings.Contains(after, "machine status") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("boxer never waited for the other create")
+		}
+	}
+	vmtest.StopFailing(t, "machine create")
+	// The other boxer's create, which this one is waiting for.
+	if err := e.VM.Create(vm.CreateSpec{Name: e.Scope.Key, Image: "alpine", Labels: map[string]string{vm.LabelPrefix + "scope": e.Scope.Key}}); err != nil {
+		t.Fatal(err)
+	}
+	waitForLog(t, log, "machine start")
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	err := <-done
+	var be *Error
+	if !errors.As(err, &be) || be.Cause != "INTERRUPTED" || strings.Contains(be.Reason, "removed") {
+		t.Fatalf("want an INTERRUPTED refusal that removed nothing, got %v", err)
+	}
+	if _, ok, _ := e.VM.Status(e.Scope.Key); !ok {
+		t.Fatal("the other boxer's sandbox was deleted")
+	}
+}
+
+// An interrupted start of a new sandbox reaches smolvm too, so the start ends with boxer and the
+// delete that follows is not raced by it. The abandoned start used to carry on, and its boot of
+// the machine being deleted could leave the machine behind in `created`.
+func TestAnInterruptedStartEndsBeforeTheSandboxIsDeleted(t *testing.T) {
+	e, log := lifecycleEnv(t, "")
+	keep := make(chan os.Signal, 1)
+	signal.Notify(keep, syscall.SIGTERM)
+	defer signal.Stop(keep)
+	t.Setenv("FAKE_START_SLEEP", "3")
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Ensure(true, false)
+		done <- err
+	}()
+	waitForLog(t, log, "machine start")
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	// Had the fake start carried on, it would still be running: it sleeps for three seconds.
+	out, _ := exec.Command("ps", "-axo", "command=").Output()
+	if strings.Contains(string(out), "machine start -n "+e.Scope.Key) {
+		t.Fatal("the interrupted smolvm start is still running")
+	}
+	if _, ok, _ := e.VM.Status(e.Scope.Key); ok {
+		t.Fatal("the sandbox the interrupted call began is still there")
+	}
+}

@@ -96,7 +96,8 @@ type Env struct {
 	// only exists once the build has run and so cannot be predicted by Image beforehand.
 	built string
 	// adopted is set when create found another boxer making this scope's machine and waited for
-	// it: the machine is that process's, so this one must not delete it when its own start fails.
+	// it: the machine is that process's, so this one must not delete it, whether its own start
+	// fails or it is interrupted.
 	adopted bool
 	// running is the built image an existing sandbox was created from (see adoptRunningImage).
 	running string
@@ -609,11 +610,14 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 			return
 		}
 		// Deleted with whatever the create left: the machine, its directory and its boot process.
-		// Nothing about the signal is carried into the delete, which runs to its end.
-		if began {
-			_ = e.deleteVM()
+		// Nothing about the signal is carried into the delete, which runs to its end. A machine
+		// another boxer was creating, which this one waited for, is that one's and is left.
+		removed := began && !e.adopted
+		if removed {
+			sigs.settle(vm.KillAfter + time.Second)
+			e.discardCreated()
 		}
-		err = e.interruptedProvision(sig, began, phase)
+		err = e.interruptedProvision(sig, removed, phase)
 		created = false
 	}()
 	checkpoint := func() error {
@@ -727,10 +731,11 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 			return created, err
 		}
 		// Another boxer may have started it meanwhile: a start that lost that race is no failure.
-		// A machine that failed to start is left for the next command, not deleted: two boxers with
-		// different lock directories (a hook and an MCP warm-up whose harness strips
-		// XDG_STATE_HOME) start the same machine at once, and the loser deleting it ended the
-		// winner's boot. Busy host ports, the usual reason a start fails, are refused before create.
+		// A machine that failed to start is left for the next command, not deleted: a boxer that
+		// does not share this one's locks (an older boxer, which took only the state directory's,
+		// or one run with another HOME or XDG_CACHE_HOME) can start the same machine at once, and
+		// the loser deleting it ended the winner's boot. Busy host ports, the usual reason a start
+		// fails, are refused before create.
 		if m2, ok2, xerr := e.Exists(); xerr != nil || !ok2 || !m2.Running() {
 			return created, e.startError(err)
 		}
@@ -1345,9 +1350,9 @@ func (e *Env) create() (err error) {
 			return err // the backend removed what it had made; there is nothing to diagnose
 		}
 		if vm.IsAlreadyExists(err) {
-			// Another boxer (a hook, a detached warm-up, an MCP server) is creating this scope
-			// under a different lock directory (a harness that strips XDG_STATE_HOME from its
-			// shell environment, for one). Wait for it rather than fail the command.
+			// Another boxer that does not share this one's locks is creating this scope: an older
+			// boxer, which took only the state directory's lock, or one run with another HOME or
+			// XDG_CACHE_HOME. Wait for it rather than fail the command.
 			e.adopted = true
 			return e.awaitCreated()
 		}
@@ -3123,6 +3128,8 @@ type signals struct {
 	sig    atomic.Int32
 	guest  atomic.Int32
 	closer sync.Once
+	// pending is the step during gave up waiting for, until settle has waited for it.
+	pending chan error
 }
 
 func watchSignals(stderr io.Writer) *signals {
@@ -3165,19 +3172,35 @@ func (s *signals) caught() syscall.Signal {
 
 // during runs f and returns when it does, or with *vm.Interrupted as soon as a signal arrives:
 // a SIGTERM is waited on by whatever sent it, and does not wait for a start to finish. f is left
-// to end on its own; the caller deletes a sandbox it created, which ends a start under way.
+// to end on its own, and settle waits for it before the caller deletes a sandbox it created.
 func (s *signals) during(f func() error) error {
 	if s == nil {
 		return f()
 	}
 	done := make(chan error, 1)
+	s.pending = done
 	go func() { done <- f() }()
 	select {
 	case err := <-done:
+		s.pending = nil
 		return err
 	case <-s.fired:
 		return &vm.Interrupted{Signal: s.caught()}
 	}
+}
+
+// settle waits up to d for a step during abandoned to end. A delete run while smolvm's start was
+// still going lost to it: the start went on to boot the machine the delete had been asked to
+// remove, and left it in `created` with a boot process holding its host ports.
+func (s *signals) settle(d time.Duration) {
+	if s == nil || s.pending == nil {
+		return
+	}
+	select {
+	case <-s.pending:
+	case <-time.After(d):
+	}
+	s.pending = nil
 }
 
 // pause waits d, or less when a signal arrives, and reports the signal.

@@ -104,6 +104,10 @@ case "$verb" in
       mkdir -p "$FAKE_PACK_VMS/m-$name"; echo "$name" > "$FAKE_PACK_VMS/m-$name/name"
     fi
     [ -n "$FAKE_CREATE_SLEEP" ] && sleep "$FAKE_CREATE_SLEEP" >/dev/null 2>&1
+    # A Ctrl-C reaches smolvm through the terminal as well as boxer, and smolvm can end first.
+    # FAKE_CREATE_SIGNAL_PARENT stands for that: the create fails at once, and its caller is
+    # signalled a moment after it has ended.
+    [ -n "$FAKE_CREATE_SIGNAL_PARENT" ] && { (sleep 0.05; kill -TERM $PPID) >/dev/null 2>&1 & echo "Error: interrupted" >&2; exit 130; }
     # smolvm reads the pack's footer, so a file that is not a whole pack fails here and nowhere
     # earlier: the same shape as a truncated pack on a real host.
     if [ -n "$pack" ] && [ -f "$pack" ] && [ "$(head -n 1 "$pack")" != "fake-pack" ]; then
