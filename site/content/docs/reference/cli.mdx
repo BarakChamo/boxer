@@ -304,7 +304,8 @@ A harness whose installed files came from another boxer release is marked stale,
 harness reads skills, in the repository or for the user. It only reads: a harness counts as
 installed by its own entries, in this worktree, not by a file it shares with another harness.
 Codex is the exception to "this worktree": in a linked worktree it reads the main repository's
-hooks, so those are the ones its row counts.
+hooks, so those are the ones its row counts. `conductor` is installed when its settings carry
+boxer's block and every harness shim they name is there, and partial when one is missing.
 
 `add` installs one integration. A harness name, `all`, `git` or `conductor` runs
 [`boxer install`](#boxer-install). `skill` runs `npx skills add <source> --skill boxer`, and
@@ -499,7 +500,7 @@ the harness takes them, an MCP entry, an instruction file and the skill. Each ha
 | `copilot` | Refused at project level: Copilot reads no project file. Use `--user` |
 | `all` | Every harness above except `copilot` |
 | `git` | A `post-checkout` hook running `boxer up --detach` in each new worktree. Not part of `all` |
-| `conductor` | `.conductor/settings.toml` with harness shims and a setup script that warms the sandbox |
+| `conductor` | `.conductor/settings.toml`, pointing Conductor at harness shims, with a setup script that warms the sandbox; and the `claude`, `codex` and `opencode` shims it names, in the [`shim install`](#boxer-shim-install) directory |
 
 | Flag | Default | |
 | --- | --- | --- |
@@ -508,20 +509,37 @@ the harness takes them, an MCP entry, an instruction file and the skill. Each ha
 A JSON file boxer merges into keeps its content and its order: every value, number and key order
 stays as written and only boxer's entries change. A formatted file, one value per line, also keeps
 its indent style, line endings and final newline, so `boxer uninstall` gives the same bytes back.
-A compact (minified) file keeps its content and key order, but the objects boxer changed may be
-laid out again, one value per line. A `config.toml`, `.conductor/settings.toml`, git hook,
-`AGENTS.md` or `GEMINI.md` keeps every byte outside boxer's block or section, including its line
-endings and whether it ends in a newline, and uninstall gives the same bytes back. A file
-with comments or trailing commas (JSONC) is refused rather than rewritten without them, and so is a
-`config.toml` that boxer's hooks tables would make invalid. Every file is checked before any is
-written, and a write that fails puts back the files already written, so a refused or failed
-install leaves every file as it was. That holds across harnesses: when one of `all`, or of
-`claude-code codex`, is refused, none is installed. The error names the file and the command to
-run again.
+A `config.toml`, `.conductor/settings.toml`, git hook, `AGENTS.md` or `GEMINI.md` keeps every byte
+outside boxer's block or section, including its line endings and whether it ends in a newline, and
+uninstall gives the same bytes back. The exceptions, each by design:
+
+- A compact (minified) JSON file keeps its content and key order, but the objects boxer changed may
+  be laid out again, one value per line.
+- A `hooks` table, hook event or `mcpServers` table that was empty before install, such as `{}`,
+  is removed with boxer's entries on uninstall (see [`boxer uninstall`](#boxer-uninstall)).
+- An `opencode.json` that boxer created keeps its `$schema` line after uninstall.
+
+boxer never replaces a value it does not own. Where it adds to an object (`hooks`, a hook event's
+list, `mcpServers`, `mcp`, `tools.exclude`) and finds a value of another type there, such as
+`"hooks": []`, `"hooks": null` or `"mcpServers": ["legacy"]`, install is refused, naming the key
+and what it holds. So is a file with comments or trailing commas (JSONC), rather than rewritten
+without them; a `config.toml` that boxer's hooks tables would make invalid; and anything at a path
+boxer reads or writes that is not a readable regular file (a FIFO, a socket, a directory, a
+symlink loop). Every file is checked before any is written, and a write that fails puts back the
+files already written and removes the ones it created, including a file created through a
+dangling symlink, so a refused or failed install leaves every file as it was. That holds across
+harnesses: when one of `all`, or of `claude-code codex`, is refused, none is installed. The error
+names the file and the command to run again.
 
 boxer's section in `AGENTS.md` or `GEMINI.md` is found by its heading and release line, so an
 install replaces one an older release wrote, in place. boxer's hook is recognised by the exact
-command it writes, `boxer hook <harness>`, so a hook of yours that mentions boxer is left alone.
+command it writes, `boxer hook` followed by one of the harness names boxer's hook speaks
+(`boxer hook claude-code`, `boxer hook gemini-cli`), so a hook of yours that mentions boxer, or a
+`boxer hook audit` wrapper of your own, is left alone.
+
+`git` honours `core.hooksPath`. When that names something other than a directory, such as
+`/dev/null`, git runs no hooks at all, so `git` is refused with the command that turns them back
+on.
 
 Under husky 9, `git` writes to `.husky/post-checkout`, the file husky runs with `sh`, so it needs no
 executable bit and its mode is left as it is. Anywhere else, a `post-checkout` that is not
@@ -586,7 +604,18 @@ Writes files on `PATH` that forward to boxer. See [PATH shims](/docs/setup/integ
 | `dir` | `$XDG_DATA_HOME/boxer/shims`, else `~/.local/share/boxer/shims` | Where to write |
 
 `--harness` takes the program names (`claude`, `gemini`) or the install names (`claude-code`,
-`gemini-cli`).
+`gemini-cli`). `--shell` and `--harness` write different files, so together they are refused: run
+them as two commands.
+
+Each shim is an executable script whose second line marks it as boxer's (`# boxer shim:`,
+`# boxer harness shim:` or `# boxer shell wrapper:`). boxer writes a name only when nothing is
+there or what is there is one of its own files; it replaces a symlink to one of its files with the
+file and never writes through a symlink. Anything else, such as a harness installer's symlink to the
+real binary or a script of yours named `npm`, is refused before any shim is written, with the fix:
+give the shims a directory of their own, the default one or another empty directory, and put it
+first on `PATH`. Without flags, shims for programs no longer in `intercept` are removed, and only
+files that carry the program shim's marker are. An `intercept = ["*"]` names no program, so it
+writes no program shims and says so.
 
 `boxer-bash` forces a terminal in the guest only for an interactive shell, one started without
 `-c` or a script, which is how a harness that reads the prompt drives it over pipes.

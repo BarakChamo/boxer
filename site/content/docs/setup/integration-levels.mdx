@@ -91,7 +91,9 @@ Shims work without any support from the harness. The command writes one file per
 `PATH`, and a bare `npm` goes to the sandbox.
 
 With no directory argument, the shims go to `~/.local/share/boxer/shims`. boxer never writes a shim
-for `sh`, `bash`, `boxer` or `smolvm`, whatever `intercept` says.
+for `sh`, `bash`, `boxer` or `smolvm`, whatever `intercept` says. Give the shims a directory of
+their own: boxer refuses to replace a file there that it did not write, such as a real `npm` or an
+installer's symlink to `claude`, and never writes through a symlink.
 
 <Callout type="warn">
 **Do not shim the runtime your harness is written in.** A `node` shim shadows a node-based
