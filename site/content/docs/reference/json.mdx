@@ -348,7 +348,7 @@ failed [MCP tool call](/docs/reference/mcp#tools) and a `*boxer.Error` in
 | `BACKEND_UNAVAILABLE` | The backend is not answering, such as a stopped docker daemon (the fix starts it), or its program is not installed (the fix says how to install it) |
 | `BUILD_FAILED` | `build`'s image could not be built, or its builder is not installed |
 | `AMBIGUOUS_NAME` | A two-word name matches more than one sandbox; use the key |
-| `UNSUPPORTED` | The backend cannot do what the configuration asks, such as `allowlist` on docker, or a `user` on rootless podman, which maps you to the container's root |
+| `UNSUPPORTED` | The backend cannot do what the configuration asks, such as `allowlist` on docker. A `user` on rootless podman is not one: boxer recreates the sandbox with `--userns=keep-id` (see [backends](/docs/backends)) |
 | `CREATE_FAILED` | The backend failed to create the sandbox, or another boxer is still creating it |
 | `START_FAILED` | The sandbox failed to start, a `start` step could not be launched, or `up --recreate` found a fixed host port in `network.ports` in use and kept the sandbox |
 | `PREP_FAILED` | A `prep.commands` line exited non-zero on the host |

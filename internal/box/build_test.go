@@ -473,3 +473,18 @@ func TestStaleBuildTags(t *testing.T) {
 		t.Fatalf("stale tags %v, want %s", got, want)
 	}
 }
+
+// status --json named a build as podman and Apple container report it, while last_run.image named
+// the plain tag. Only boxer's own build tags are respelled.
+func TestBuiltTagIsThePlainTag(t *testing.T) {
+	for in, want := range map[string]string{
+		"localhost/boxer-0123456789ab-a1b2c3d4e5f6:latest": "boxer-0123456789ab-a1b2c3d4e5f6",
+		"boxer-0123456789ab-a1b2c3d4e5f6:latest":           "boxer-0123456789ab-a1b2c3d4e5f6",
+		"boxer-0123456789ab-a1b2c3d4e5f6":                  "boxer-0123456789ab-a1b2c3d4e5f6",
+		"docker.io/library/alpine:latest":                  "docker.io/library/alpine:latest",
+	} {
+		if got := BuiltTag(in); got != want {
+			t.Errorf("BuiltTag(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

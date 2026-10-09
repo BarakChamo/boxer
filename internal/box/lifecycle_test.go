@@ -624,3 +624,36 @@ func TestATaskTimeoutStopsTheCommandAndSaysSo(t *testing.T) {
 		t.Fatalf("took %s", took)
 	}
 }
+
+// A worktree's .git file is the guest's to write. Its gitdir was followed wherever it pointed,
+// so boxer wrote its markers there; now only a linked worktree's own git directory, which points
+// back at this .git, is taken, and a FIFO in its place does not hang the read.
+func TestWorktreeMarkerDirFollowsOnlyARealLink(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	linked := filepath.Join(t.TempDir(), "linked")
+	if out, err := scope.GitCommand(root, "worktree", "add", "-q", "--detach", linked).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got := worktreeMarkerDir(linked); !strings.Contains(got, string(filepath.Separator)+"worktrees"+string(filepath.Separator)) {
+		t.Fatalf("a real linked worktree: %s", got)
+	}
+	elsewhere := t.TempDir()
+	if err := os.WriteFile(filepath.Join(linked, ".git"), []byte("gitdir: "+elsewhere+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := worktreeMarkerDir(linked); strings.HasPrefix(got, elsewhere) {
+		t.Fatalf("a forged gitdir was followed: %s", got)
+	}
+	_ = os.Remove(filepath.Join(linked, ".git"))
+	if err := syscall.Mkfifo(filepath.Join(linked, ".git"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan string, 1)
+	go func() { done <- worktreeMarkerDir(linked) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a FIFO .git hung the read")
+	}
+}

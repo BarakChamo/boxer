@@ -1944,3 +1944,13 @@ func hashOf(v any) string {
 	sum := sha256.Sum256(fmt.Appendf(nil, "%q", v))
 	return hex.EncodeToString(sum[:4])
 }
+
+// The `start:` and `setup:` lines printed a multi-line script whole, across the output.
+func TestProgressShowsTheFirstLine(t *testing.T) {
+	if got := firstLineOf("  set -e\n  npm run dev\n"); got != "set -e …" {
+		t.Errorf("%q", got)
+	}
+	if got := firstLineOf("npm run dev"); got != "npm run dev" {
+		t.Errorf("%q", got)
+	}
+}

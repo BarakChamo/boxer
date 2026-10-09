@@ -812,7 +812,7 @@ func statusCmd(e *box.Env, asJSON bool, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "boxer: warning: this worktree's sandbox on %s is still there; remove it with: BOXER_BACKEND=%s boxer down\n", prev, prev)
 	}
 	if ok {
-		s.State, s.Image, s.ImageReason, s.Labels = m.State, m.Image, "machine", m.Labels
+		s.State, s.Image, s.ImageReason, s.Labels = m.State, box.BuiltTag(m.Image), "machine", m.Labels
 		// One sandbox, so measuring is cheap enough to do unasked: this is the command someone
 		// runs when they want to know about *this* worktree, and its cost is part of that.
 		dir, derr := dataDir(vm.Host(hostBackend()), m.Name)

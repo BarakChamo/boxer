@@ -537,3 +537,20 @@ func TestRmWithAFilterNeedsYesFromAnAgent(t *testing.T) {
 		t.Fatal("nothing may be removed without -y")
 	}
 }
+
+// `boxer url` on a sandbox made before boxer.toml asked for ports told the reader to add ports that
+// were already there; it says to recreate.
+func TestURLOfASandboxThatPredatesItsPorts(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	if code, out := call(t, nil, "up"); code != 0 {
+		t.Fatal(out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "boxer.toml"), []byte(vmtest.NoWorktreeCheck+"[network]\nports = [\"auto:3000\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out := call(t, nil, "url")
+	if code != 1 || !strings.Contains(out, "created before network.ports") || strings.Contains(out, "add network.ports") {
+		t.Fatalf("%d %s", code, out)
+	}
+}

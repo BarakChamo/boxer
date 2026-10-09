@@ -30,6 +30,9 @@ type Summary struct {
 	// Outside are the patterns that reach outside root, which were not followed there. A pattern
 	// is named rather than what it matched: the match is a host path the guest should not learn of.
 	Outside []string
+	// TooLarge are reports over MaxReportBytes, which were skipped. One such file used to abort
+	// the whole collection, and the reports beside it went unread.
+	TooLarge []string
 }
 
 // Passed is the count that is neither failed, errored, nor skipped.
@@ -166,7 +169,9 @@ func Collect(root string, patterns []string, since time.Time) (Summary, error) {
 				continue
 			}
 			if errors.Is(err, config.ErrTooLarge) {
-				return out, fmt.Errorf("%s is larger than %d bytes, so boxer did not read it", m, MaxReportBytes)
+				seen[m] = true
+				out.TooLarge = append(out.TooLarge, m)
+				continue
 			}
 			if err != nil {
 				continue

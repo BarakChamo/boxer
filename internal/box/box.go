@@ -2635,18 +2635,38 @@ func worktreeMarkerDir(root string) string {
 	case err == nil && st.IsDir():
 		return filepath.Join(gd, "boxer")
 	case err == nil:
-		// A linked worktree's .git is a file: "gitdir: <path>", relative to the worktree.
-		if b, err := os.ReadFile(gd); err == nil {
+		// A linked worktree's .git is a file: "gitdir: <path>", relative to the worktree. The guest
+		// can write it, so it is read as a guest file, and its target is used only when it is a
+		// linked worktree's git directory whose own gitdir file points back at this .git, as git
+		// writes them: a .git aimed anywhere else had boxer write its markers there.
+		if b, err := config.ReadGuestFile(gd, root, 4096); err == nil {
 			if dir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:"); ok {
 				dir = strings.TrimSpace(dir)
 				if !filepath.IsAbs(dir) {
 					dir = filepath.Join(root, dir)
 				}
-				return filepath.Join(dir, "boxer")
+				if linkedGitDir(dir, gd) {
+					return filepath.Join(dir, "boxer")
+				}
 			}
 		}
 	}
 	return filepath.Join(stateRoot(), "worktree-markers", strings.ReplaceAll(strings.Trim(root, "/"), "/", "_"))
+}
+
+// linkedGitDir reports whether dir is <common>/worktrees/<name> for the worktree whose .git file
+// is dotGit: git records the way back in <dir>/gitdir.
+func linkedGitDir(dir, dotGit string) bool {
+	if filepath.Base(filepath.Dir(filepath.Clean(dir))) != "worktrees" {
+		return false
+	}
+	back, err := config.ReadGuestFile(filepath.Join(dir, "gitdir"), "", 4096)
+	if err != nil {
+		return false
+	}
+	a, err1 := os.Stat(strings.TrimSpace(string(back)))
+	b, err2 := os.Stat(dotGit)
+	return err1 == nil && err2 == nil && os.SameFile(a, b)
 }
 
 // setup runs the configured commands once per VM (R-GUEST-2). Failure deletes the VM.

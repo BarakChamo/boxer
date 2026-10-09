@@ -69,3 +69,21 @@ func TestCollectRefusesEscapingPatternsAndSkipsFIFOs(t *testing.T) {
 		t.Fatal("Collect hung on a FIFO")
 	}
 }
+
+// One report over the size cap aborted the whole collection, and the reports beside it were not
+// read. It is skipped and named, and the others are summarised.
+func TestAnOversizedReportIsSkipped(t *testing.T) {
+	root := t.TempDir()
+	report := `<testsuite name="s" tests="1"><testcase name="c"><failure/></testcase></testsuite>`
+	if err := os.WriteFile(filepath.Join(root, "a.xml"), []byte(report), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	big := filepath.Join(root, "b.xml")
+	if err := os.WriteFile(big, make([]byte, MaxReportBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Collect(root, []string{"*.xml"}, time.Time{})
+	if err != nil || s.Tests != 1 || len(s.TooLarge) != 1 || filepath.Base(s.TooLarge[0]) != "b.xml" {
+		t.Fatalf("%+v %v", s, err)
+	}
+}

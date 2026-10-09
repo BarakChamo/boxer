@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BarakChamo/boxer/internal/config"
 	"github.com/BarakChamo/boxer/internal/vm"
 )
 
@@ -45,7 +46,7 @@ func (e *Env) buildPaths() (dockerfile, context string) {
 // one tag and one set of layers.
 func (e *Env) buildTag() string {
 	dockerfile, context := e.buildPaths()
-	b, _ := os.ReadFile(dockerfile)
+	b, _ := config.ReadGuestFile(dockerfile, "", config.MaxConfigBytes) // the guest can write it
 	rel, _ := filepath.Rel(e.Scope.Root, context)
 	sum := sha256.Sum256(append(b, "\x00"+rel...))
 	return "boxer-" + hex.EncodeToString(sum[:6])
@@ -327,4 +328,14 @@ func (e *Env) forgetBuildTag(was string) {
 		removeTag(bin, tag)
 	}
 	_ = os.Remove(buildRecord(e.Scope.Key))
+}
+
+// BuiltTag is an image a runtime reports, as boxer tagged it when it is one of boxer's builds:
+// podman says localhost/boxer-…:latest and Apple container boxer-…:latest, while the run record
+// says the plain tag, so `status --json` named one image two ways. Any other image is as given.
+func BuiltTag(ref string) string {
+	if p := plainTag(ref); buildTagPattern.MatchString(p) {
+		return p
+	}
+	return ref
 }
