@@ -299,7 +299,10 @@ check "capsule replays the failure" '
 needs packs "named pack survives gc --all" && hostwide "named pack survives gc --all" && check "named pack survives gc --all" '
   boxer pack save smoke-base >/dev/null && boxer gc --all >/dev/null 2>&1
   boxer pack ls | grep -q smoke-base'
+# Saved here too: the cell above skips on a host with other sandboxes, and this one then failed
+# for want of a pack rather than for anything about using one.
 needs packs "a sandbox from a named pack runs" && check "a sandbox from a named pack runs" '
+  { boxer pack ls | grep -q smoke-base || boxer pack save smoke-base >/dev/null; } &&
   boxer pack use smoke-base >/dev/null && [ "$(boxer run -- uname -s)" = Linux ]'
 # Not `boxer fork | grep -q`: grep exits at the first match, boxer dies of SIGPIPE, and pipefail
 # then fails a check that actually passed. Same trap as gc below.
