@@ -920,7 +920,7 @@ func orchestratorStates(root string) []integrationJSON {
 		return "no"
 	}
 	rows := []integrationJSON{
-		{Name: "conductor", Kind: "orchestrator", Project: state(install.ConductorInstalled(root)), User: "n/a", Skill: "no"},
+		{Name: "conductor", Kind: "orchestrator", Project: install.ConductorStatus(root), User: "n/a", Skill: "no"},
 		{Name: "git-hook", Kind: "orchestrator", Project: state(install.GitInstalled(root)), User: "n/a", Skill: "no"},
 	}
 	for i := range rows {

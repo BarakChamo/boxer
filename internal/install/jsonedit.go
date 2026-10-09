@@ -43,11 +43,8 @@ type jnode struct {
 // values with numbers kept as written.
 func readJSONFile(path, again string) (*jsonFile, map[string]any, error) {
 	f := &jsonFile{nl: "\n", indent: "  ", tail: []byte("\n")}
-	b, err := os.ReadFile(path)
+	b, err := readFile(path, again)
 	if err != nil && !os.IsNotExist(err) {
-		if derr := dirInTheWay(path, again); derr != nil {
-			return nil, nil, derr
-		}
 		return nil, nil, err
 	}
 	if b2, ok := bytes.CutPrefix(b, []byte(bom)); ok {

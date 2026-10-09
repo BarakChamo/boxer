@@ -309,11 +309,11 @@ func TestCopilotUserInstall(t *testing.T) {
 
 func TestConductorSettings(t *testing.T) {
 	root := t.TempDir()
-	r, err := Conductor(root, "/shims")
+	r, err := Conductor(root, shimsDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Written) != 1 || !ConductorInstalled(root) {
+	if len(r.Written) != 4 || ConductorStatus(root) != "installed" {
 		t.Fatalf("written: %v", r.Written)
 	}
 	var cfg struct {
@@ -324,7 +324,7 @@ func TestConductorSettings(t *testing.T) {
 	if _, err := toml.DecodeFile(filepath.Join(root, ".conductor", "settings.toml"), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Claude != "/shims/claude" || cfg.Codex != "/shims/codex" || !strings.Contains(cfg.Scripts.Setup, "boxer up") {
+	if cfg.Claude != filepath.Join(shimsDir(t), "claude") || cfg.Codex != filepath.Join(shimsDir(t), "codex") || !strings.Contains(cfg.Scripts.Setup, "boxer up") {
 		t.Fatalf("%+v", cfg)
 	}
 	if _, err := Conductor(root, ""); err == nil {
@@ -854,7 +854,7 @@ func TestConductorKeepsTheUsersBytes(t *testing.T) {
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		os.WriteFile(p, []byte(body), 0o644)
 		for i := 0; i < 2; i++ {
-			if _, err := Conductor(root, "/shims"); err != nil {
+			if _, err := Conductor(root, shimsDir(t)); err != nil {
 				t.Fatal(err)
 			}
 		}

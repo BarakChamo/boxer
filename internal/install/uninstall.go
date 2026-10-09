@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/BarakChamo/boxer/internal/hook"
 )
 
 // Uninstall removes what Install wrote for harness under root, and only that. Merged files keep
@@ -106,8 +108,7 @@ func UserStatus(harness string) string {
 	case "claude-code":
 		own = []bool{hasBoxerHook(filepath.Join(claudeHome(), "settings.json"))}
 	case "codex":
-		b, _ := os.ReadFile(filepath.Join(codexHome(), "config.toml"))
-		own = []bool{strings.Contains(string(b), blockStart)}
+		own = []bool{strings.Contains(string(peek(filepath.Join(codexHome(), "config.toml"))), blockStart)}
 	case "copilot":
 		home := copilotHome()
 		own = []bool{
@@ -144,10 +145,7 @@ func projectEntries(h, root string) (own, shared []bool) {
 	at := func(rel string) string { return filepath.Join(root, rel) }
 	hook := func(rel string) bool { return hasBoxerHook(at(rel)) }
 	server := func(rel, section string) bool { return hasJSONKey(at(rel), section) }
-	section := func(rel string) bool {
-		b, _ := os.ReadFile(at(rel))
-		return strings.Contains(string(b), sectionMarker)
-	}
+	section := func(rel string) bool { return strings.Contains(string(peek(at(rel))), sectionMarker) }
 	skill := exists(at(".agents/skills/boxer/SKILL.md"))
 	switch h {
 	case "claude-code":
@@ -206,10 +204,18 @@ func exists(p string) bool {
 	return err == nil
 }
 
-// boxerHook matches the one command boxer has ever written into a hooks file. A search for the
-// text "boxer hook" anywhere in an entry also matched a user's `./tools/unboxer hook-audit`, which
-// install then deleted.
-var boxerHook = regexp.MustCompile(`^boxer hook [a-z][a-z0-9-]*$`)
+// boxerHook matches the one command boxer has ever written into a hooks file: `boxer hook` and a
+// dialect name from the hook table. A search for the text "boxer hook" anywhere in an entry also
+// matched a user's `./tools/unboxer hook-audit`, and any lower-case word after it matched a user's
+// own `boxer hook audit` wrapper; install deleted both.
+var boxerHook = func() *regexp.Regexp {
+	var names []string
+	for n := range hook.Dialects {
+		names = append(names, regexp.QuoteMeta(n))
+	}
+	slices.Sort(names)
+	return regexp.MustCompile(`^boxer hook (` + strings.Join(names, "|") + `)$`)
+}()
 
 // isBoxerHook reports whether one hook entry is boxer's own.
 func isBoxerHook(v any) bool {
@@ -267,8 +273,11 @@ func UninstallGit(repoRoot string) (Result, error) {
 	if err != nil {
 		return *r, err
 	}
+	if dir := filepath.Dir(path); exists(dir) && !isDir(dir) {
+		return *r, nil // hooks are off (core.hooksPath = /dev/null), so there is no hook of boxer's
+	}
 	r.removeBlock(path, gitBlockStart, gitBlockEnd)
-	if b, err := os.ReadFile(path); r.err == nil && err == nil && strings.TrimSpace(string(b)) == "#!/bin/sh" {
+	if b := peek(path); r.err == nil && strings.TrimSpace(string(b)) == "#!/bin/sh" {
 		r.removeOne(path)
 	}
 	return *r, r.finish()
@@ -285,6 +294,14 @@ func UninstallConductor(root string) (Result, error) {
 }
 
 // --- the undo of each write ------------------------------------------------------------------
+
+// done records path as changed, once: removing gemini-cli's hooks and then its MCP server from the
+// same settings file reported that file twice.
+func (r *Result) done(path string) {
+	if !slices.Contains(r.Written, path) {
+		r.Written = append(r.Written, path)
+	}
+}
 
 // unmergeHooks drops boxer's hook entries, then the groups and events that held only them, then
 // the hooks table if boxer's were all it held, then the file if nothing else is in it.
@@ -404,7 +421,7 @@ func (r *Result) editJSON(root, path string, edit func(map[string]any)) {
 		r.Notes = append(r.Notes, path+" now holds only $schema; delete it if boxer created it.")
 	} else if len(m) == 0 && !linked && !tracked(path) {
 		if r.removeOne(path) {
-			r.Written = append(r.Written, path)
+			r.done(path)
 			r.pruneDirs(root, filepath.Dir(path))
 		}
 		return
@@ -412,7 +429,7 @@ func (r *Result) editJSON(root, path string, edit func(map[string]any)) {
 		r.Notes = append(r.Notes, path+" is now empty and git tracks it, so it was kept; delete it if boxer created it.")
 	}
 	if r.writeFile(path, f.bytes(m), 0o644) {
-		r.Written = append(r.Written, path)
+		r.done(path)
 	}
 }
 
@@ -436,7 +453,7 @@ func (r *Result) removeSection(root, path string) {
 	if r.err != nil {
 		return
 	}
-	cur, err := os.ReadFile(path)
+	cur, err := readFile(path, r.retry())
 	if os.IsNotExist(err) {
 		return
 	}
@@ -452,21 +469,30 @@ func (r *Result) removeSection(root, path string) {
 		}
 		return
 	}
-	start := i
-	if strings.HasSuffix(s[:i], "\r\n\r\n") {
-		start = i - 4
-	} else if strings.HasSuffix(s[:i], "\n\n") {
-		start = i - 2
+	start, nl := i, "\n"
+	if strings.HasSuffix(s[:i], "\r\n") {
+		nl = "\r\n"
+	}
+	sep := nl + nl
+	switch {
+	case strings.HasSuffix(s[:i], nl+sep) || (strings.HasSuffix(s[:i], sep) && strings.TrimSpace(s[end:]) == ""):
+		start = i - len(sep) // the separator appendSection put after the file's last line
+	case strings.HasSuffix(s[:i], sep) && strings.HasPrefix(s[end:], nl):
+		// A section with text after it and one blank line before it (placed by hand, or kept in
+		// place from an older release): it goes with the blank line after it, so the text on
+		// either side keeps the blank line between them. Taking the one before it, as for an
+		// appended section, ran the two paragraphs together.
+		end += len(nl)
 	}
 	s = s[:start] + s[end:]
 	if strings.TrimSpace(s) == "" && !isLink(path) && !tracked(path) {
 		if r.removeOne(path) {
-			r.Written = append(r.Written, path)
+			r.done(path)
 		}
 		return
 	}
 	if r.writeFile(path, []byte(s), 0o644) {
-		r.Written = append(r.Written, path)
+		r.done(path)
 	}
 }
 
@@ -504,7 +530,7 @@ func (r *Result) removeBlock(path, start, end string) {
 	if r.err != nil {
 		return
 	}
-	cur, err := os.ReadFile(path)
+	cur, err := readFile(path, r.retry())
 	if os.IsNotExist(err) {
 		return
 	}
@@ -527,7 +553,7 @@ func (r *Result) removeBlock(path, start, end string) {
 		ok = r.writeFile(path, []byte(s), 0o644)
 	}
 	if ok {
-		r.Written = append(r.Written, path)
+		r.done(path)
 	}
 }
 
@@ -539,7 +565,7 @@ func (r *Result) removeFile(root, path string) {
 		return
 	}
 	if r.removeOne(path) {
-		r.Written = append(r.Written, path)
+		r.done(path)
 		r.pruneDirs(root, filepath.Dir(path))
 	}
 }
@@ -576,7 +602,7 @@ func (r *Result) removeTree(root, dir string) {
 		return
 	}
 	r.undo = append(r.undo, dirs...)
-	r.Written = append(r.Written, dir)
+	r.done(dir)
 	r.pruneDirs(root, filepath.Dir(dir))
 }
 

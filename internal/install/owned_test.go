@@ -1,0 +1,308 @@
+package install
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/BarakChamo/boxer/internal/bundle"
+	"github.com/BarakChamo/boxer/internal/config"
+)
+
+var shimDirs sync.Map
+
+// shimsDir is one temporary shim directory per test, so a test can name it twice.
+func shimsDir(t *testing.T) string {
+	if d, ok := shimDirs.Load(t); ok {
+		return d.(string)
+	}
+	d := filepath.Join(t.TempDir(), "shims")
+	shimDirs.Store(t, d)
+	return d
+}
+
+// within fails the test instead of hanging it when f blocks.
+func within(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { f(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("%s hung", what)
+	}
+}
+
+// A FIFO where boxer reads or writes a file hung install, uninstall and the status checks behind
+// `integrations --json`. Each now refuses at once, with the fix, and writes nothing.
+func TestAFIFOIsRefusedNotWaitedOn(t *testing.T) {
+	for _, rel := range []string{".claude/settings.json", ".mcp.json", ".claude/agents/boxed.md", ".claude/skills/boxer/SKILL.md"} {
+		root := t.TempDir()
+		os.MkdirAll(filepath.Dir(filepath.Join(root, rel)), 0o755)
+		if err := syscall.Mkfifo(filepath.Join(root, rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		within(t, "install with a FIFO at "+rel, func() {
+			_, err := Install("claude-code", config.Defaults(), "t", root)
+			if err == nil || !strings.Contains(err.Error(), "not a regular file") || !strings.Contains(err.Error(), "\nfix: remove or rename "+filepath.Join(root, rel)) {
+				t.Errorf("%s: %v", rel, err)
+			}
+		})
+		if _, err := os.Stat(filepath.Join(root, ".claude", "settings.json")); rel != ".claude/settings.json" && err == nil {
+			t.Errorf("%s: settings.json was written although the install was refused", rel)
+		}
+		within(t, "status with a FIFO at "+rel, func() { Status("claude-code", root); Drift(root, "t") })
+	}
+	for _, rel := range []string{"AGENTS.md", ".gemini/settings.json"} {
+		root := t.TempDir()
+		os.MkdirAll(filepath.Dir(filepath.Join(root, rel)), 0o755)
+		syscall.Mkfifo(filepath.Join(root, rel), 0o644)
+		within(t, "uninstall with a FIFO at "+rel, func() {
+			h := map[string]string{"AGENTS.md": "pi", ".gemini/settings.json": "gemini-cli"}[rel]
+			if _, err := Uninstall(h, root); err == nil || !strings.Contains(err.Error(), "\nfix: ") {
+				t.Errorf("%s: %v", rel, err)
+			}
+		})
+	}
+}
+
+// The temporary directory the bundle is rendered into goes when the process is interrupted, not
+// only when Install returns.
+func TestRenderDirGoesOnInterrupt(t *testing.T) {
+	if os.Getenv("BOXER_TEST_RENDER_CHILD") != "" {
+		tmp, _, err := render("claude-code", "t", "boxer-install-")
+		if err != nil {
+			os.Exit(3)
+		}
+		fmt.Println(tmp)
+		time.Sleep(time.Minute)
+		os.Exit(4)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRenderDirGoesOnInterrupt$")
+	cmd.Env = append(os.Environ(), "BOXER_TEST_RENDER_CHILD=1", "TMPDIR="+t.TempDir())
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := strings.TrimSpace(line)
+	if _, err := os.Stat(tmp); err != nil {
+		t.Fatalf("not rendered: %v", err)
+	}
+	cmd.Process.Signal(os.Interrupt)
+	err = cmd.Wait()
+	if st, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || !st.Signaled() || st.Signal() != syscall.SIGINT {
+		t.Fatalf("the process should end by the interrupt as it would have: %v", err)
+	}
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Fatalf("%s left behind", tmp)
+	}
+}
+
+// A value of a type boxer does not write into was dropped without a word. It is refused, with the
+// key and what it holds, and the file is untouched.
+func TestAValueOfTheWrongTypeIsRefused(t *testing.T) {
+	cfg := config.Defaults()
+	tool := config.Defaults()
+	tool.Mode = "tool"
+	for _, c := range []struct{ harness, rel, body, key string }{
+		{"gemini-cli", ".gemini/settings.json", `{"hooks": {"BeforeTool": {"note": "keep me"}}}`, `"hooks.BeforeTool" is an object`},
+		{"gemini-cli", ".gemini/settings.json", `{"mcpServers": ["legacy"]}`, `"mcpServers" is a list`},
+		{"gemini-cli", ".gemini/settings.json", `{"hooks": null}`, `"hooks" is null`},
+		{"gemini-cli", ".gemini/settings.json", `{"hooks": []}`, `"hooks" is a list`},
+		{"gemini-cli", ".gemini/settings.json", `{"hooks": "x"}`, `"hooks" is a string`},
+		{"gemini-cli", ".gemini/settings.json", `{"tools": {"exclude": "x"}}`, `"tools.exclude" is a string`},
+		{"gemini-cli", ".gemini/settings.json", `{"tools": {"exclude": [1]}}`, `"tools.exclude" is a list`},
+		{"claude-code", ".mcp.json", `{"mcpServers": 7}`, `"mcpServers" is a number`},
+		{"opencode", "opencode.json", `{"mcp": true}`, `"mcp" is true or false`},
+	} {
+		root := t.TempDir()
+		p := filepath.Join(root, c.rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(c.body), 0o644)
+		_, err := Install(c.harness, tool, "t", root)
+		if err == nil || !strings.Contains(err.Error(), c.key) || !strings.Contains(err.Error(), "\nfix: ") {
+			t.Errorf("%s: want a refusal naming %s, got %v", c.body, c.key, err)
+		}
+		if b, _ := os.ReadFile(p); string(b) != c.body {
+			t.Errorf("%s: the file changed to %s", c.body, b)
+		}
+	}
+	// An object, and an event that is a list, are still merged into.
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, ".gemini"), 0o755)
+	os.WriteFile(filepath.Join(root, ".gemini", "settings.json"), []byte(`{"hooks": {"AfterTool": "theirs", "BeforeTool": []}}`), 0o644)
+	if _, err := Install("gemini-cli", cfg, "t", root); err != nil {
+		t.Fatalf("an event boxer does not hook is not boxer's to judge: %v", err)
+	}
+}
+
+// A dangling symlink is written through, which creates the file it names. A failure later in the
+// same install put the link back but left that file.
+func TestRollbackRemovesAFileMadeThroughADanglingLink(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes through a read-only directory")
+	}
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, ".claude", "agents"), 0o755)
+	os.Symlink("gone.json", filepath.Join(root, ".claude", "settings.json"))
+	os.Chmod(filepath.Join(root, ".claude", "agents"), 0o555)
+	defer os.Chmod(filepath.Join(root, ".claude", "agents"), 0o755)
+	if _, err := Install("claude-code", config.Defaults(), "t", root); err == nil {
+		t.Fatal("the read-only agents directory should fail the install")
+	}
+	if _, err := os.Lstat(filepath.Join(root, ".claude", "gone.json")); !os.IsNotExist(err) {
+		t.Fatal("rollback left the file it created through the dangling link")
+	}
+	if l, err := os.Readlink(filepath.Join(root, ".claude", "settings.json")); err != nil || l != "gone.json" {
+		t.Fatalf("the link must stay as it was: %q %v", l, err)
+	}
+}
+
+// Failures that came back as a bare system error now carry a fix line.
+func TestFailuresCarryAFixLine(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, ".claude"), 0o755)
+	os.Symlink("settings.json", filepath.Join(root, ".claude", "settings.json"))
+	if _, err := Install("claude-code", config.Defaults(), "t", root); err == nil || !strings.Contains(err.Error(), "\nfix: ") {
+		t.Errorf("a symlink loop: %v", err)
+	}
+	for _, c := range [][2]string{{"pi", "AGENTS.md"}, {"gemini-cli", "GEMINI.md"}} {
+		root := t.TempDir()
+		os.MkdirAll(filepath.Join(root, c[1], "x"), 0o755)
+		if _, err := Uninstall(c[0], root); err == nil || !strings.Contains(err.Error(), "is a directory") || !strings.Contains(err.Error(), "\nfix: ") {
+			t.Errorf("uninstall %s with %s a directory: %v", c[0], c[1], err)
+		}
+	}
+}
+
+func TestHooksPathDevNullSaysHooksAreOff(t *testing.T) {
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if out, err := exec.Command("git", "-C", repo, "config", "core.hooksPath", os.DevNull).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	_, err := Git(repo)
+	if err == nil || !strings.Contains(err.Error(), "core.hooksPath") || !strings.Contains(err.Error(), "\nfix: git config --unset core.hooksPath") {
+		t.Fatalf("%v", err)
+	}
+	if r, err := UninstallGit(repo); err != nil || len(r.Written) != 0 {
+		t.Fatalf("nothing to remove where hooks are off: %v %v", r.Written, err)
+	}
+}
+
+// install conductor names harness shims; they are written, and the status checks they are there.
+func TestConductorWritesTheShimsItNames(t *testing.T) {
+	root := t.TempDir()
+	r, err := Conductor(root, shimsDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []string{"claude", "codex", "opencode"} {
+		if fi, err := os.Stat(filepath.Join(shimsDir(t), b)); err != nil || fi.Mode()&0o111 == 0 {
+			t.Fatalf("%s shim missing: %v (wrote %v)", b, err, r.Written)
+		}
+	}
+	if s := ConductorStatus(root); s != "installed" {
+		t.Fatal(s)
+	}
+	os.Remove(filepath.Join(shimsDir(t), "codex"))
+	if s := ConductorStatus(root); s != "partial" {
+		t.Fatalf("a missing shim must read partial, got %s", s)
+	}
+	if s := ConductorStatus(t.TempDir()); s != "no" {
+		t.Fatal(s)
+	}
+	// A file boxer did not write where a shim goes is refused, and the settings are not written.
+	other := t.TempDir()
+	d := filepath.Join(t.TempDir(), "shims")
+	os.MkdirAll(d, 0o755)
+	os.WriteFile(filepath.Join(d, "claude"), []byte("#!/bin/sh\necho mine\n"), 0o755)
+	if _, err := Conductor(other, d); err == nil || !strings.Contains(err.Error(), "\nfix: ") {
+		t.Fatalf("%v", err)
+	}
+	if ConductorStatus(other) != "no" {
+		t.Fatal("settings written although the shims were refused")
+	}
+}
+
+// Only boxer's own hook commands are boxer's: `boxer hook audit` is a user's wrapper.
+func TestOnlyDialectHooksAreBoxers(t *testing.T) {
+	for cmd, want := range map[string]bool{
+		"boxer hook claude-code": true, "boxer hook gemini-cli": true, " boxer hook codex ": true,
+		"boxer hook audit": false, "boxer hook mylogger": false, "boxer hook claude-code --x": false,
+	} {
+		if got := isBoxerHook(map[string]any{"command": cmd}); got != want {
+			t.Errorf("%q: %v", cmd, got)
+		}
+	}
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, ".claude"), 0o755)
+	mine := `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"boxer hook audit"}]}]}}`
+	os.WriteFile(filepath.Join(root, ".claude", "settings.json"), []byte(mine), 0o644)
+	if _, err := Install("claude-code", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, ".claude", "settings.json")); !strings.Contains(string(b), "boxer hook audit") {
+		t.Fatal("install deleted the user's own hook")
+	}
+}
+
+// A section placed between two paragraphs comes out with one blank line left between them; an
+// appended one comes out leaving the file as it was.
+func TestRemoveSectionKeepsTheBlankLineAroundIt(t *testing.T) {
+	tmp, cleanup, err := render(bundle.Package, "t", "boxer-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	section, _ := os.ReadFile(filepath.Join(tmp, "AGENTS.md"))
+	for _, nl := range []string{"\n", "\r\n"} {
+		sec := strings.ReplaceAll(string(section), "\n", nl)
+		for before, want := range map[string]string{
+			"# Proj" + nl + nl + sec + nl + "## Notes" + nl:      "# Proj" + nl + nl + "## Notes" + nl,
+			"# Proj" + nl + nl + nl + sec + nl + "## Notes" + nl: "# Proj" + nl + nl + "## Notes" + nl,
+			"# Proj" + nl + nl + nl + sec:                        "# Proj" + nl,
+		} {
+			root := t.TempDir()
+			os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(before), 0o644)
+			if _, err := Uninstall("pi", root); err != nil {
+				t.Fatal(err)
+			}
+			if b, _ := os.ReadFile(filepath.Join(root, "AGENTS.md")); string(b) != want {
+				t.Errorf("from %q\n got %q\nwant %q", before[:12], b, want)
+			}
+		}
+	}
+}
+
+// Removing the hooks and the MCP server from the same file reports it once.
+func TestUninstallReportsAFileOnce(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Install("gemini-cli", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Uninstall("gemini-cli", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, w := range r.Written {
+		if seen[w] {
+			t.Fatalf("%s reported twice: %v", w, r.Written)
+		}
+		seen[w] = true
+	}
+}

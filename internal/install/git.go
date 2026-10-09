@@ -53,10 +53,17 @@ func Git(repoRoot string) (Result, error) {
 		return Result{}, err
 	}
 	r := &Result{again: "boxer install git"}
+	// `core.hooksPath = /dev/null` is the usual way to switch every hook off, and the refusal
+	// boxer gave for it was "make /dev/null/post-checkout writable".
+	if dir := filepath.Dir(path); exists(dir) && !isDir(dir) {
+		return *r, fmt.Errorf("git hooks are turned off in this repository: core.hooksPath is %s, which is not a directory, so git would never run boxer's hook\nfix: git config --unset core.hooksPath (or point it at a hooks directory), then run `boxer install git` again", dir)
+	}
 	block := gitBlockStart + "\n" + gitHookBody + "\n" + gitBlockEnd + "\n"
-	if b, err := os.ReadFile(path); os.IsNotExist(err) {
+	if b, err := readFile(path, r.retry()); os.IsNotExist(err) {
 		block = "#!/bin/sh\n" + block
-	} else if err == nil {
+	} else if err != nil {
+		return *r, err
+	} else {
 		// A hook without its executable bit is one git skips, often on purpose. Making it
 		// executable for boxer's block would switch the user's own lines back on with it. husky 9
 		// runs its hook with `sh -e .husky/post-checkout`, so there the bit means nothing and an
@@ -131,6 +138,10 @@ func GitInstalled(repoRoot string) bool {
 	if err != nil {
 		return false
 	}
-	b, err := os.ReadFile(path)
-	return err == nil && strings.Contains(string(b), gitBlockStart)
+	return strings.Contains(string(peek(path)), gitBlockStart)
+}
+
+func isDir(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
 }

@@ -239,10 +239,10 @@ func keys(m map[string]string) []string {
 // held the user's settings too keeps them.
 func TestUninstallConductor(t *testing.T) {
 	root := t.TempDir()
-	if _, err := Conductor(root, "/opt/shims"); err != nil {
+	if _, err := Conductor(root, shimsDir(t)); err != nil {
 		t.Fatal(err)
 	}
-	if !ConductorInstalled(root) {
+	if ConductorStatus(root) != "installed" {
 		t.Fatal("install wrote nothing")
 	}
 	if _, err := UninstallConductor(root); err != nil {
@@ -254,7 +254,7 @@ func TestUninstallConductor(t *testing.T) {
 	os.MkdirAll(filepath.Join(root, ".conductor"), 0o755)
 	mine := "[scripts]\nsetup = \"make\"\n"
 	os.WriteFile(filepath.Join(root, ".conductor", "settings.toml"), []byte(mine), 0o644)
-	Conductor(root, "/opt/shims")
+	Conductor(root, shimsDir(t))
 	if _, err := UninstallConductor(root); err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func TestReplaceBlockAtEndOfFile(t *testing.T) {
 	}
 	q := filepath.Join(t.TempDir(), "settings.json")
 	os.WriteFile(q, []byte("{}"), 0o644)
-	if err := r.mergeJSON(q, func(m map[string]any) { m["a"] = "x && <y>" }); err != nil || r.commit() != nil {
+	if err := r.mergeJSON(q, func(m map[string]any) error { m["a"] = "x && <y>"; return nil }); err != nil || r.commit() != nil {
 		t.Fatalf("{} is a JSON object: %v", err)
 	}
 	if b, _ := os.ReadFile(q); !strings.Contains(string(b), "x && <y>") {
@@ -415,14 +415,14 @@ func TestConductorSettingsStayValidTOML(t *testing.T) {
 	p := filepath.Join(root, ".conductor", "settings.toml")
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	os.WriteFile(p, []byte("theme = \"dark\"\n\n[ui]\nfont = 12\n"), 0o644)
-	if _, err := Conductor(root, "/opt/shims"); err != nil {
+	if _, err := Conductor(root, shimsDir(t)); err != nil {
 		t.Fatal(err)
 	}
 	var m map[string]any
 	if _, err := toml.DecodeFile(p, &m); err != nil {
 		t.Fatalf("invalid TOML: %v", err)
 	}
-	if m["claude_code_executable_path"] != "/opt/shims/claude" || m["theme"] != "dark" {
+	if m["claude_code_executable_path"] != filepath.Join(shimsDir(t), "claude") || m["theme"] != "dark" {
 		t.Fatalf("top-level keys must stay top-level: %v", m)
 	}
 	if ui := m["ui"].(map[string]any); len(ui) != 1 {
@@ -430,7 +430,7 @@ func TestConductorSettingsStayValidTOML(t *testing.T) {
 	}
 	// Twice is the same file.
 	before, _ := os.ReadFile(p)
-	Conductor(root, "/opt/shims")
+	Conductor(root, shimsDir(t))
 	if after, _ := os.ReadFile(p); string(after) != string(before) {
 		t.Fatalf("a second install changed the file:\n%s\n---\n%s", before, after)
 	}
@@ -440,7 +440,7 @@ func TestConductorSettingsStayValidTOML(t *testing.T) {
 	}
 
 	os.WriteFile(p, []byte("[scripts]\nsetup = \"make\"\n"), 0o644)
-	if _, err := Conductor(root, "/opt/shims"); err == nil || !strings.Contains(err.Error(), "[scripts]") {
+	if _, err := Conductor(root, shimsDir(t)); err == nil || !strings.Contains(err.Error(), "[scripts]") {
 		t.Fatalf("an existing [scripts] must be refused: %v", err)
 	}
 	if b, _ := os.ReadFile(p); string(b) != "[scripts]\nsetup = \"make\"\n" {

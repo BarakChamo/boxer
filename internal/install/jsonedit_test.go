@@ -158,7 +158,7 @@ func TestRefusalsForDirectoriesAndConductorHaveFitFixes(t *testing.T) {
 		root := t.TempDir()
 		os.MkdirAll(filepath.Join(root, ".conductor"), 0o755)
 		os.WriteFile(filepath.Join(root, ".conductor", "settings.toml"), []byte(body), 0o644)
-		if _, err := Conductor(root, "/shims"); err == nil || !strings.Contains(err.Error(), "\nfix: ") {
+		if _, err := Conductor(root, shimsDir(t)); err == nil || !strings.Contains(err.Error(), "\nfix: ") {
 			t.Errorf("%q: want a refusal with a fix line, got %v", body, err)
 		}
 	}
