@@ -1287,6 +1287,11 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 	if len(pos) > 0 {
 		dir = pos[0]
 	}
+	// Each writes its own file, and --shell used to win without a word about the harness shims.
+	if *shell && *harnesses != "" {
+		fmt.Fprintln(stderr, "boxer shim install: --shell and --harness write different files; run them as two commands\nfix: boxer shim install --shell, then boxer shim install --harness "+*harnesses)
+		return 2
+	}
 	if *shell {
 		path, err := shim.InstallShell(dir)
 		if err != nil {
@@ -1340,6 +1345,9 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 		if !slices.Contains(cfg.Passthrough, p) {
 			programs = append(programs, p)
 		}
+	}
+	if slices.Contains(programs, "*") {
+		fmt.Fprintln(stderr, `boxer: warning: intercept "*" is a policy for the hook, not a program, so it cannot be shimmed by name and no program shims are written; to shim programs, list them by name in intercept instead of "*"`)
 	}
 	paths, err := shim.Install(dir, programs)
 	if err != nil {
@@ -1442,7 +1450,10 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "boxer install conductor:", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "conductor:\n  wrote %s\n", r.Written[0])
+		fmt.Fprintln(stdout, "conductor:")
+		for _, w := range r.Written {
+			fmt.Fprintf(stdout, "  wrote %s\n", w)
+		}
 		for _, n := range r.Notes {
 			fmt.Fprintf(stdout, "  note: %s\n", n)
 		}
@@ -1608,7 +1619,9 @@ func uninstallCmd(args []string, stdout, stderr io.Writer) int {
 
 // wholeCommand puts the command that was run in place of the refused harness's own in err's fix
 // line. Every harness was put back, so running only the refused one again, as the line said,
-// installed that one alone.
+// installed that one alone. Only the fix line changes: text after it can be a block to paste that
+// carries boxer's own marker, and rewriting the command in that marker made a pasted block one
+// that integrations and uninstall did not recognise.
 func wholeCommand(err error, verb, h string, pos []string, user bool) error {
 	flag := ""
 	if user {
@@ -1616,7 +1629,13 @@ func wholeCommand(err error, verb, h string, pos []string, user bool) error {
 	}
 	one := "`boxer " + verb + " " + h + flag + "`"
 	all := "`boxer " + verb + " " + strings.Join(pos, " ") + flag + "`"
-	return errors.New(strings.ReplaceAll(err.Error(), one, all))
+	lines := strings.Split(err.Error(), "\n")
+	for i, l := range lines {
+		if strings.HasPrefix(l, "fix:") {
+			lines[i] = strings.ReplaceAll(l, one, all)
+		}
+	}
+	return errors.New(strings.Join(lines, "\n"))
 }
 
 // cwdRoot returns (worktreeRoot, repoRoot) for config loading outside a resolved Env.
