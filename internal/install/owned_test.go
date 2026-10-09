@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -147,25 +148,32 @@ func TestAValueOfTheWrongTypeIsRefused(t *testing.T) {
 	}
 }
 
-// A dangling symlink is written through, which creates the file it names. A failure later in the
-// same install put the link back but left that file.
-func TestRollbackRemovesAFileMadeThroughADanglingLink(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root writes through a read-only directory")
+// A dangling symlink is not written through. Doing so created the file it names, and uninstall,
+// unable to tell that file from the user's, deleted the user's link and left boxer's file behind.
+func TestADanglingLinkIsRefused(t *testing.T) {
+	root := gitRepo(t)
+	settings := filepath.Join(root, ".claude", "settings.json")
+	hook := filepath.Join(root, ".git", "hooks", "post-checkout")
+	os.MkdirAll(filepath.Dir(settings), 0o755)
+	os.MkdirAll(filepath.Dir(hook), 0o755)
+	os.Symlink("gone.json", settings)
+	os.Symlink("../../nowhere", hook)
+	before := tree(t, root)
+	for name, install := range map[string]func() error{
+		"settings.json": func() error { _, err := Install("claude-code", config.Defaults(), "t", root); return err },
+		"post-checkout": func() error { _, err := Git(root); return err },
+	} {
+		if err := install(); err == nil || !strings.Contains(err.Error(), "does not exist") || !strings.Contains(err.Error(), "\nfix: ") {
+			t.Errorf("%s: want a refusal with a fix, got %v", name, err)
+		}
 	}
-	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, ".claude", "agents"), 0o755)
-	os.Symlink("gone.json", filepath.Join(root, ".claude", "settings.json"))
-	os.Chmod(filepath.Join(root, ".claude", "agents"), 0o555)
-	defer os.Chmod(filepath.Join(root, ".claude", "agents"), 0o755)
-	if _, err := Install("claude-code", config.Defaults(), "t", root); err == nil {
-		t.Fatal("the read-only agents directory should fail the install")
+	if after := tree(t, root); !reflect.DeepEqual(after, before) {
+		t.Fatalf("a refused install changed the repository:\n%v\n%v", before, after)
 	}
-	if _, err := os.Lstat(filepath.Join(root, ".claude", "gone.json")); !os.IsNotExist(err) {
-		t.Fatal("rollback left the file it created through the dangling link")
-	}
-	if l, err := os.Readlink(filepath.Join(root, ".claude", "settings.json")); err != nil || l != "gone.json" {
-		t.Fatalf("the link must stay as it was: %q %v", l, err)
+	for _, p := range []string{filepath.Join(root, ".claude", "gone.json"), filepath.Join(root, "nowhere")} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("created %s through the link", p)
+		}
 	}
 }
 

@@ -146,15 +146,6 @@ func (r *Result) save(path string) {
 	}
 	s.dirs = missingDirs(path)
 	r.undo = append(r.undo, s)
-	// A dangling link is written through, which creates the file it names; rollback removes that
-	// file (and the directories made for it), not only puts the link back.
-	if s.link != "" && !s.existed {
-		target := s.link
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(path), target)
-		}
-		r.undo = append(r.undo, saved{path: target, dirs: missingDirs(target)})
-	}
 }
 
 // missingDirs lists path's parent directories that do not exist yet, deepest first.
@@ -206,7 +197,9 @@ func peek(path string) []byte {
 }
 
 // writable is nil when path can be written as a regular file: it is absent, a regular file, or a
-// symlink to one (or to nothing yet).
+// symlink to one. A symlink to nothing is refused: writing through it created the file it names,
+// which uninstall could not tell from the user's, so it deleted the user's link and left boxer's
+// file.
 func writable(path, again string) error {
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -214,7 +207,8 @@ func writable(path, again string) error {
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
 		if fi, err = os.Stat(path); os.IsNotExist(err) {
-			return nil
+			link, _ := os.Readlink(path)
+			return fmt.Errorf("%s is a symlink to %s, which does not exist; not writing through it\nfix: create the file it names, or remove the link, then run `%s` again", path, link, again)
 		} else if err != nil {
 			return fmt.Errorf("cannot follow the symlink at %s (%v); not touching it\nfix: point %s at a real file, or remove it, then run `%s` again", path, err, path, again)
 		}
