@@ -3283,7 +3283,34 @@ func lockScope(key string) (func(), error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return lockFile(filepath.Join(dir, key))
+	unlock, err := lockFile(filepath.Join(dir, key))
+	if err != nil {
+		return nil, err
+	}
+	// The state directory is not the same for every boxer: a harness that strips XDG_STATE_HOME
+	// from the environment it gives its MCP server or hooks runs a second boxer with another lock
+	// directory, and the two created and started the same machine at once; smolvm ended one boot
+	// with SIGTERM and the sandbox failed to start. The machine is the user's, whatever the state
+	// directory, so a second lock under the user cache directory is taken too, always after the
+	// first, so the order is the same in every process.
+	hostUnlock, err := lockFile(hostLockPath(key))
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return func() { hostUnlock(); unlock() }, nil
+}
+
+// hostLockPath is a scope's lock under the user cache directory, which every boxer process of a
+// user shares whatever its XDG_STATE_HOME.
+func hostLockPath(key string) string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		dir = os.TempDir()
+	}
+	dir = filepath.Join(dir, "boxer", "locks")
+	_ = os.MkdirAll(dir, 0o755)
+	return filepath.Join(dir, key)
 }
 
 // LockScope takes the scope's lock, waiting for it: for work outside Ensure that must not overlap
@@ -3297,8 +3324,16 @@ func TryLockScope(key string) (unlock func(), ok bool) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, false
 	}
-	unlock, err := lockFileHow(filepath.Join(dir, key), syscall.LOCK_EX|syscall.LOCK_NB)
-	return unlock, err == nil
+	stateUnlock, err := lockFileHow(filepath.Join(dir, key), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		return nil, false
+	}
+	hostUnlock, err := lockFileHow(hostLockPath(key), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		stateUnlock()
+		return nil, false
+	}
+	return func() { hostUnlock(); stateUnlock() }, true
 }
 
 // lockFile takes an exclusive flock on path, creating it.

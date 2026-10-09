@@ -659,3 +659,26 @@ func TestWorktreeMarkerDirFollowsOnlyARealLink(t *testing.T) {
 		t.Fatal("a FIFO .git hung the read")
 	}
 }
+
+// Two boxers with different state directories (a harness that strips XDG_STATE_HOME from its MCP
+// server's environment) provisioned the same sandbox at once; smolvm ended one's boot with SIGTERM.
+// The scope's lock under the user cache directory is shared whatever the state directory.
+func TestTheScopeLockHoldsAcrossStateDirectories(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	unlock, err := lockScope("sb-0123456789ab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir()) // the second boxer's own state directory
+	if _, ok := TryLockScope("sb-0123456789ab"); ok {
+		t.Fatal("a boxer with another state directory took the lock of a scope already being provisioned")
+	}
+	unlock()
+	release, ok := TryLockScope("sb-0123456789ab")
+	if !ok {
+		t.Fatal("the lock was not given up")
+	}
+	release()
+}

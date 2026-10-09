@@ -171,6 +171,9 @@ with `boxer trust` (or set `BOXER_TRUST=1` in CI).
   relaunches services. A missing runtime is reported as not installed; `gc`, `url` and `watch`
   report an unavailable backend with a cause and fix. Repeated egress refusals are named, and a
   preset and its own hosts are not drift.
+- Two boxers with different state directories, such as a hook and an MCP warm-up whose harness
+  strips `XDG_STATE_HOME`, no longer provision the same sandbox at once: a lock under the user
+  cache directory keeps them apart. One's start used to end the other's boot with SIGTERM.
 - Install refuses values of the wrong type rather than dropping them, a FIFO no longer hangs
   install or `integrations`, rollback removes a file it created through a dangling symlink,
   `install conductor` writes the shims it names, and only boxer's own dialect names count as its

@@ -38,6 +38,7 @@ func ForgetScope(key string) {
 	_ = os.Remove(branchableMarker(key))
 	unpublishURLs(key)
 	removeUnheldLock(filepath.Join(root, "locks", key))
+	removeUnheldLock(hostLockPath(key))
 }
 
 // staleAfter is how long worktree state and orphaned machine state survive their sandbox.
@@ -82,6 +83,7 @@ func SweepState(live map[string]bool, now time.Time) int {
 				if removeUnheldLock(p) {
 					removed++
 				}
+				removeUnheldLock(hostLockPath(key)) // the same scope's lock under the user cache
 				continue
 			}
 			if os.Remove(p) == nil {
