@@ -73,6 +73,20 @@ func TestStartBackendNamesTheInstalledRuntime(t *testing.T) {
 	if got := StartBackend("docker", "darwin"); !strings.Contains(got, "unset DOCKER_CONTEXT") || !strings.Contains(got, "nope") {
 		t.Errorf("DOCKER_CONTEXT: %q", got)
 	}
+	// A context that does not exist points at nothing to start, and the fix said to start it.
+	missing := "#!/bin/sh\ncase \"$2\" in show) echo nope;; ls) printf '%s\\n' default;; inspect) echo \"context \\\"$3\\\": context not found\" >&2; exit 1;; esac\n"
+	if err := os.WriteFile(context, []byte(missing), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := StartBackend("docker", "darwin"); !strings.Contains(got, "nope, which does not exist") || strings.Contains(got, "start what") {
+		t.Errorf("DOCKER_CONTEXT naming no context: %q", got)
+	}
+	t.Setenv("DOCKER_CONTEXT", "")
+	if got := StartBackend("docker", "darwin"); !strings.Contains(got, "nope, does not exist") || strings.Contains(got, "start what") {
+		t.Errorf("docker context use of no context: %q", got)
+	}
+	t.Setenv("DOCKER_CONTEXT", "nope")
+	contexts("nope default")
 	t.Setenv("DOCKER_CONTEXT", "")
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
 	if got := StartBackend("docker", "darwin"); !strings.Contains(got, "unset DOCKER_HOST") || !strings.Contains(got, "unix:///nonexistent") {

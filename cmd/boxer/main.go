@@ -191,7 +191,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return completionCmd(args[1:], stdout, stderr)
 	case "url", "open":
 		if len(args) > 1 && args[1] == "--all" {
-			return urlAllCmd(args[0] == "open", stdout, stderr)
+			return urlAllCmd(args[0] == "open", args[2:], stdout, stderr)
 		}
 		e, err := box.Resolve("", "", scope.Identity{})
 		if err != nil {

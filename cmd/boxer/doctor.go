@@ -30,10 +30,13 @@ import (
 // doctorReport is everything `doctor` knows; the human form prints it in the order it was
 // always printed, --json emits it whole.
 type doctorReport struct {
-	Version      string          `json:"version"`
-	Inside       bool            `json:"inside"`
-	Smolvm       string          `json:"smolvm"`
-	SmolvmError  string          `json:"smolvm_error,omitempty"`
+	Version     string `json:"version"`
+	Inside      bool   `json:"inside"`
+	Smolvm      string `json:"smolvm"`
+	SmolvmError string `json:"smolvm_error,omitempty"`
+	// installed is whether the backend's program is on PATH, so a runtime that is there but does
+	// not answer, a stopped docker daemon, is not printed as missing.
+	installed    bool
 	Backend      *vm.Caps        `json:"backend,omitempty"`
 	BoxerPath    string          `json:"boxer_path"`
 	Git          *doctorGit      `json:"git,omitempty"`
@@ -180,6 +183,7 @@ func collectDoctor(e *box.Env, resolveErr error) *doctorReport {
 	}
 	if v, err := client.Version(); err != nil {
 		r.SmolvmError = err.Error()
+		r.installed = vm.Installed(client)
 	} else {
 		r.Smolvm = v
 	}
@@ -288,7 +292,9 @@ func printDoctor(r *doctorReport, w io.Writer) int {
 	if r.Inside {
 		fmt.Fprintln(w, "inside:    this process is already in a boxer guest; hooks are silent and `boxer run` executes directly")
 	}
-	if r.SmolvmError != "" {
+	if r.SmolvmError != "" && r.installed {
+		fmt.Fprintln(w, "runtime:   NOT ANSWERING —", strings.Join(strings.Fields(r.SmolvmError), " "))
+	} else if r.SmolvmError != "" {
 		fmt.Fprintln(w, "runtime:   MISSING —", r.SmolvmError)
 	} else {
 		fmt.Fprintln(w, "runtime:  ", r.Smolvm)

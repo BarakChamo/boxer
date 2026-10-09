@@ -1,9 +1,11 @@
 package vm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -286,11 +288,17 @@ func (a Apple) Exec(o ExecOpts, argv ...string) (int, error) {
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigs)
-	stdout, head := streams(o.Stdout, o.Stderr)
+	var stderr io.Writer
+	if o.Stderr != nil {
+		stderr = xpcFilter{o.Stderr}
+	}
+	stdout, head := streams(o.Stdout, stderr)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.Stdin, stdout, head
-	// The signal is never passed to this CLI: it answers "missing signal in xpc message" and keeps
-	// waiting on the guest command, which kept boxer waiting with it. With no Interrupt to stop the
-	// command, the CLI is ended after the grace instead.
+	// boxer never passes the signal to this CLI, but a Ctrl-C at a terminal reaches it anyway, with
+	// the rest of the foreground process group. It cannot pass the signal on: it prints "failed to
+	// send signal: ... missing signal in xpc message", which xpcFilter drops since boxer stops the
+	// command itself, and keeps waiting on the guest command, which kept boxer waiting with it.
+	// With no Interrupt to stop the command, the CLI is ended after the grace instead.
 	interrupt := o.Interrupt
 	if interrupt == nil {
 		interrupt = func(os.Signal) {}
@@ -313,6 +321,29 @@ func (a Apple) Exec(o ExecOpts, argv ...string) (int, error) {
 		return 1, err
 	}
 	return 0, nil
+}
+
+// xpcFilter drops the line Apple's CLI prints when a terminal's signal reaches it and it cannot
+// pass it on. The line is about the CLI's plumbing, not the command, and boxer has stopped the
+// command another way.
+type xpcFilter struct{ w io.Writer }
+
+func (f xpcFilter) Write(p []byte) (int, error) {
+	if !bytes.Contains(p, []byte("missing signal in xpc message")) {
+		return f.w.Write(p)
+	}
+	var kept []byte
+	for _, line := range bytes.SplitAfter(p, []byte("\n")) {
+		if !bytes.HasPrefix(line, []byte("failed to send signal:")) || !bytes.Contains(line, []byte("missing signal in xpc message")) {
+			kept = append(kept, line...)
+		}
+	}
+	if len(kept) > 0 {
+		if _, err := f.w.Write(kept); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
 }
 
 // appleOwnErrors are the starts of the container CLI's own error lines: "Error: get failed: ..."

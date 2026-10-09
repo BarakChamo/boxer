@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -115,8 +116,14 @@ func TestAnExistingSandboxReportsTheImageItRuns(t *testing.T) {
 	if img, _ := e.Image(); img != current {
 		t.Fatalf("reported %q, but the sandbox runs %q", img, current)
 	}
-	if !strings.Contains(warn.String(), "Dockerfile changed") || !strings.Contains(warn.String(), "fix: boxer up --rebuild") {
-		t.Fatalf("the change is not said: %q", warn.String())
+	// Said as drift, which status reports too: up and run warned of it in a line of their own,
+	// which status, and status --json, never had.
+	e.VM = vm.Client{}
+	if d := e.Drift(vm.Machine{Image: current}); !slices.Contains(d, "build") {
+		t.Fatalf("the change is not drift: %v", d)
+	}
+	if d := e.Drift(vm.Machine{Image: e.scopeTag()}); slices.Contains(d, "build") {
+		t.Fatalf("an image built from this Dockerfile is drift: %v", d)
 	}
 	// A sandbox from an image boxer did not build is not boxer's to describe.
 	e = &Env{Scope: e.Scope, Stderr: &warn, Cfg: e.Cfg}

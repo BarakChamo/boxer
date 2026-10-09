@@ -342,6 +342,9 @@ func startDockerDarwin() string {
 func dockerContextFix(goos string) string {
 	ctx := os.Getenv("DOCKER_CONTEXT")
 	if ctx != "" && !runtimeContext[ctx] {
+		if noContext(ctx) {
+			return "unset DOCKER_CONTEXT (it points docker at context " + ctx + ", which does not exist; docker context ls lists those that do)"
+		}
 		return "unset DOCKER_CONTEXT (it points docker at context " + ctx + "), or start what that context points at"
 	}
 	if ctx == "" {
@@ -363,10 +366,29 @@ func dockerContextFix(goos string) string {
 	c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	out, _ := exec.CommandContext(c, "docker", "context", "ls", "--format", "{{.Name}}").Output()
+	use, also := "docker context use "+home, ", or start what "+ctx+" points at"
 	if !slices.Contains(strings.Fields(string(out)), home) {
-		return "docker context use <name> (the current context, " + ctx + ", is not answering; docker context ls shows the others and where each points), or start what " + ctx + " points at"
+		use = "docker context use <name>"
 	}
-	return "docker context use " + home + " (the current context, " + ctx + ", is not answering; docker context ls shows where each points), or start what " + ctx + " points at"
+	// One that does not exist points at nothing to start.
+	if noContext(ctx) {
+		return use + " (the current context, " + ctx + ", does not exist; docker context ls lists those that do)"
+	}
+	if use == "docker context use <name>" {
+		return use + " (the current context, " + ctx + ", is not answering; docker context ls shows the others and where each points)" + also
+	}
+	return use + " (the current context, " + ctx + ", is not answering; docker context ls shows where each points)" + also
+}
+
+// noContext reports whether docker says it has no context named ctx. Asked without
+// DOCKER_CONTEXT, which docker would otherwise list as a context whether or not it exists.
+func noContext(ctx string) bool {
+	c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(c, "docker", "context", "inspect", ctx)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "DOCKER_CONTEXT=") })
+	out, err := cmd.CombinedOutput()
+	return err != nil && strings.Contains(string(out), "not found")
 }
 
 // runtimeContext names the docker contexts a runtime creates for itself.
@@ -1006,6 +1028,9 @@ func (e *Env) Drift(m vm.Machine) []string {
 			continue
 		}
 		changed = append(changed, k)
+	}
+	if e.dockerfileChanged(m) {
+		changed = append(changed, "build")
 	}
 	sort.Strings(changed)
 	return changed

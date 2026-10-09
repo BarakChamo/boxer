@@ -71,6 +71,12 @@ func TestLsSaysABackendIsNotAnsweringOnOneLine(t *testing.T) {
 		strings.Count(errb.String(), "boxer: ") != 1 || !strings.Contains(errb.String(), "BACKEND_UNAVAILABLE") || !strings.Contains(errb.String(), "fix: ") {
 		t.Fatalf("want one boxer refusal with the runtime's message on one line, a cause and a fix:\n%s", errb.String())
 	}
+	// doctor called an installed runtime that does not answer MISSING.
+	out.Reset()
+	run([]string{"doctor"}, strings.NewReader(""), &out, &errb)
+	if !strings.Contains(out.String(), "runtime:   NOT ANSWERING — ") || strings.Contains(out.String(), "MISSING") {
+		t.Fatalf("doctor:\n%s", out.String())
+	}
 }
 
 // gc, gc --dry-run, watch, url, stop and rm with the backend down print boxer's refusal, with its
@@ -81,12 +87,18 @@ func TestABackendThatIsDownIsSaidOnce(t *testing.T) {
 	vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
 	vmtest.FailVerb(t, "machine status", "daemon not reachable")
 	vmtest.FailVerb(t, "machine ls", "daemon not reachable")
-	for _, args := range [][]string{{"gc"}, {"gc", "--dry-run"}, {"watch"}, {"url"}, {"stop", "swift-crab"}, {"rm", "swift-crab"}, {"stop", "--all"}} {
+	// url --all printed the runtime's raw error, and a bare stop the refusal and then its usage.
+	for _, args := range [][]string{{"gc"}, {"gc", "--dry-run"}, {"watch"}, {"url"}, {"url", "--all"}, {"stop"}, {"stop", "swift-crab"}, {"rm", "swift-crab"}, {"stop", "--all"}} {
 		var out, errb bytes.Buffer
 		code := run(args, strings.NewReader(""), &out, &errb)
-		if code != 1 || strings.Count(errb.String(), "BACKEND_UNAVAILABLE") != 1 || strings.Count(errb.String(), "daemon not reachable") != 1 {
+		if code != 1 || strings.Count(errb.String(), "BACKEND_UNAVAILABLE") != 1 || strings.Count(errb.String(), "daemon not reachable") != 1 ||
+			strings.Contains(errb.String(), "needs to know which") {
 			t.Errorf("%v: exit %d, want boxer's refusal once:\n%s", args, code, errb.String())
 		}
+	}
+	// url has no JSON form, and --all took --json silently.
+	if code, out := call(t, nil, "url", "--all", "--json"); code != 2 || strings.Contains(out, "daemon") {
+		t.Errorf("url --all --json: %d %s", code, out)
 	}
 	var out, errb bytes.Buffer
 	if code := run([]string{"ls", "--json"}, strings.NewReader(""), &out, &errb); code != 1 || out.Len() != 0 {

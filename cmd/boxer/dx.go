@@ -438,6 +438,11 @@ func stopRmCmd(verb string, args []string, stdin io.Reader, stdout, stderr io.Wr
 	case *all:
 		targets = ms
 	case *interactive || (len(names) == 0 && !*gone && !*stopped):
+		// The backend's refusal is the answer: the usage after it sent the reader to name a
+		// sandbox that could not be listed.
+		if !listed {
+			return unavailable("the sandboxes to " + verb)
+		}
 		if out.Mode != cli.Human {
 			fmt.Fprintf(stderr, "boxer: %s needs to know which sandboxes: name them, or pass --all, --gone or --stopped\n", verb)
 			fmt.Fprintf(stderr, "boxer: fix: boxer ls --json, then boxer %s <name>\n", verb)
@@ -1090,10 +1095,18 @@ func urlCmd(open bool, e *box.Env, args []string, stdout, stderr io.Writer) int 
 // urlAllCmd prints, and with open opens, every running sandbox's servers on this backend: one line
 // per server, the sandbox's name and then its address. Several agents in several worktrees each
 // run a dev server, and finding them one worktree at a time was the chore this removes.
-func urlAllCmd(open bool, stdout, stderr io.Writer) int {
-	ms, err := vm.Owned(vm.Host(hostBackend()))
+func urlAllCmd(open bool, args []string, stdout, stderr io.Writer) int {
+	// As `url --json` is refused: there is no JSON form, and --json was taken silently and the
+	// text printed.
+	if len(args) > 0 {
+		fmt.Fprintf(stderr, "boxer url --all takes no other argument, not %q\n", args[0])
+		return 2
+	}
+	b := vm.Host(hostBackend())
+	ms, err := vm.Owned(b)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		// The refusal a backend that is down or missing gets everywhere else, not its raw words.
+		fmt.Fprintln(stderr, box.Unavailable(b, err))
 		return 1
 	}
 	sort.Slice(ms, func(i, j int) bool { return ms[i].Name < ms[j].Name })

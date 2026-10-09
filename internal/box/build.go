@@ -302,16 +302,25 @@ func (e *Env) scopeTag() string {
 // adoptRunningImage notes the image the existing sandbox m was created from. That, not the tag
 // this configuration would build, is what `up` reports and a run records: after an edit to the
 // Dockerfile the new tag is not built until the sandbox is recreated, and naming it described an
-// image that did not exist. The edit itself is said, as drift is.
+// image that did not exist. The edit itself is drift, named by Drift (dockerfileChanged).
 func (e *Env) adoptRunningImage(m vm.Machine) {
 	running := plainTag(m.Image)
 	if e.Cfg.Build == "" || e.built != "" || !strings.HasPrefix(filepath.Base(running), "boxer-") {
 		return
 	}
 	e.running = running
-	if !strings.HasPrefix(filepath.Base(running), e.buildTag()+"-") && filepath.Base(running) != e.buildTag() {
-		fmt.Fprintln(e.Stderr, "boxer: warning: the Dockerfile changed since this sandbox was created, and the sandbox still runs the image built before; fix: boxer up --rebuild")
+}
+
+// dockerfileChanged reports a sandbox running an image boxer built from a Dockerfile that has
+// changed since. It is drift ("build"), so status names it as up and run do; they warned of it in
+// a line of their own, which status never printed.
+func (e *Env) dockerfileChanged(m vm.Machine) bool {
+	running := filepath.Base(plainTag(m.Image))
+	if e.Cfg.Build == "" || !strings.HasPrefix(running, "boxer-") {
+		return false
 	}
+	tag := e.buildTag()
+	return !strings.HasPrefix(running, tag+"-") && running != tag
 }
 
 // plainTag is an image reference as boxer tagged it, without the registry and the :latest a
