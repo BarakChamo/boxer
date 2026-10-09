@@ -136,6 +136,10 @@ func (e *Env) PrepareFork() error {
 		return err
 	}
 	setBranchable(e.Scope.Key, true)
+	// The restart ended the `start` services, and `up` then reported the sandbox running without
+	// them: its provisioned stamp said ready. They are launched again, and the children branched
+	// from it start with them.
+	e.resumeServices("preparing the fork")
 	e.event(obs.Provision, obs.OK, 0, map[string]any{"kind": "fork-prepare"})
 	return nil
 }
@@ -166,6 +170,13 @@ func (e *Env) Fork(count int) ([]string, error) {
 	// command provisioned it again and launched the services a second time.
 	for _, n := range names {
 		setProvisioned(n, "ok")
+		// A child whose copy did not carry the services running, a fresh boot, launches them;
+		// one that did is left alone (startServices checks the boot).
+		if c, cerr := e.At(n); cerr == nil {
+			if serr := c.startServices(); serr != nil {
+				fmt.Fprintf(e.Stderr, "boxer: starting the services of %s: %v\n", n, serr)
+			}
+		}
 	}
 	// The children made before a failure are returned with it: they are running, and a caller
 	// that is not told about them cannot remove them.
