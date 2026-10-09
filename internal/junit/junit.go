@@ -186,11 +186,6 @@ func Collect(root string, patterns []string, since time.Time) (Summary, error) {
 				outside(pat)
 				continue
 			}
-			if errors.Is(err, config.ErrNotRegular) {
-				seen[m] = true
-				out.NotRegular = append(out.NotRegular, m)
-				continue
-			}
 			if errors.Is(err, config.ErrTooLarge) {
 				seen[m] = true
 				out.TooLarge = append(out.TooLarge, m)
