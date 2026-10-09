@@ -95,6 +95,9 @@ type Env struct {
 	// built is what buildImage produced this command: the tag, or on smolvm the archive, which
 	// only exists once the build has run and so cannot be predicted by Image beforehand.
 	built string
+	// adopted is set when create found another boxer making this scope's machine and waited for
+	// it: the machine is that process's, so this one must not delete it when its own start fails.
+	adopted bool
 	// running is the built image an existing sandbox was created from (see adoptRunningImage).
 	running string
 	// retry provisions a running sandbox again when its setup failed or its services did not
@@ -695,7 +698,7 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		// A backend that cannot carry boxer's label gets the mark on boxer's side instead, so
 		// `ls` and `gc` can still tell this machine apart from one boxer did not create.
 		vm.RecordOwned(e.VM, e.Scope.Key)
-		created = true
+		created = !e.adopted
 	} else if p := provisioned(e.Scope.Key); m.Running() && p != "" && (!e.retry || p == "ok") && provisionedSetup(e.Scope.Key, setupHash(e.Cfg)) {
 		e.warnStartChanged()
 		// A running sandbox's routes are registered, but the proxy serving them may not be: it
@@ -723,14 +726,14 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		if errors.As(err, &intr) {
 			return created, err
 		}
-		serr := e.startError(err)
-		// A machine this call made and could not start is no use to anyone, and smolvm leaves it
-		// in `created`, holding its name for the next try.
-		if created {
-			_ = e.deleteVM()
-			created = false
+		// Another boxer may have started it meanwhile: a start that lost that race is no failure.
+		// A machine that failed to start is left for the next command, not deleted: two boxers with
+		// different lock directories (a hook and an MCP warm-up whose harness strips
+		// XDG_STATE_HOME) start the same machine at once, and the loser deleting it ended the
+		// winner's boot. Busy host ports, the usual reason a start fails, are refused before create.
+		if m2, ok2, xerr := e.Exists(); xerr != nil || !ok2 || !m2.Running() {
+			return created, e.startError(err)
 		}
-		return created, serr
 	}
 	if err := checkpoint(); err != nil {
 		return created, err
@@ -1345,6 +1348,7 @@ func (e *Env) create() (err error) {
 			// Another boxer (a hook, a detached warm-up, an MCP server) is creating this scope
 			// under a different lock directory (a harness that strips XDG_STATE_HOME from its
 			// shell environment, for one). Wait for it rather than fail the command.
+			e.adopted = true
 			return e.awaitCreated()
 		}
 		// A refusal is not a failure to be retried or diagnosed — it is this backend saying it

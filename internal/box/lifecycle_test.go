@@ -331,7 +331,7 @@ func TestARecreateDoesNotStopASandboxWhosePortsAreRecorded(t *testing.T) {
 
 // A machine this call made and could not start is deleted, rather than left in `created` holding
 // its name, and the refusal still says why it would not start.
-func TestAMachineThatWouldNotStartIsNotLeftBehind(t *testing.T) {
+func TestAMachineThatWouldNotStartIsLeftForTheNextTry(t *testing.T) {
 	e, _ := lifecycleEnv(t, "")
 	vmtest.FailVerb(t, "machine start", "the hypervisor said no")
 	_, err := e.Ensure(true, false)
@@ -339,8 +339,10 @@ func TestAMachineThatWouldNotStartIsNotLeftBehind(t *testing.T) {
 	if !errors.As(err, &be) || be.Cause != "START_FAILED" || !strings.Contains(be.Reason, "the hypervisor said no") {
 		t.Fatalf("want START_FAILED, got %v", err)
 	}
-	if _, ok, _ := e.VM.Status(e.Scope.Key); ok {
-		t.Fatal("the machine that would not start was left behind")
+	// Deleting it was tried and lost sandboxes: two boxers with different lock directories start
+	// the same machine at once, and the one whose start failed deleted the other's booting VM.
+	if _, ok, _ := e.VM.Status(e.Scope.Key); !ok {
+		t.Fatal("the machine that would not start was deleted; another boxer may be starting it")
 	}
 }
 
