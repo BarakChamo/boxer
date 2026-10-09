@@ -1095,14 +1095,14 @@ func TestTheSameWorktreePreparesItselfOnce(t *testing.T) {
 // sandboxes, so the error says that.
 func TestSetupOutOfMemoryExplainsItself(t *testing.T) {
 	e := &Env{Cfg: config.Config{Memory: "4G"}}
-	oom := e.setupError("setup", "`setup`", 137, "npm install", nil)
+	oom := e.setupError("setup", "`setup`", 137, "npm install", refusal{})
 	if !strings.Contains(oom.Reason, "out of memory") {
 		t.Fatalf("reason: %q", oom.Reason)
 	}
 	if !strings.Contains(oom.Fix, "memory") || !strings.Contains(oom.Fix, "4G") {
 		t.Fatalf("the fix must name the current allocation: %q", oom.Fix)
 	}
-	other := e.setupError("setup", "`setup`", 1, "npm install", nil)
+	other := e.setupError("setup", "`setup`", 1, "npm install", refusal{})
 	if strings.Contains(other.Reason, "out of memory") {
 		t.Fatalf("an ordinary failure is not an OOM: %q", other.Reason)
 	}
@@ -1278,19 +1278,35 @@ func TestNewEgressFindsTheOverlap(t *testing.T) {
 	full := func(d string) []vm.EgressEvent { return slices.Repeat(ev(d), egressLimit) }
 	for _, c := range []struct {
 		before, after, want []vm.EgressEvent
+		maybe               bool
 	}{
 		// Fifty refusals of one host, and fifty more: the two capped lists are equal, and the
-		// command's refusals were reported as none.
-		{full("api.example.com:443"), full("api.example.com:443"), ev("api.example.com:443")},
-		{nil, ev("a"), ev("a")},
-		{ev("a", "b"), ev("a", "b"), nil},
-		{ev("a", "b"), ev("a", "b", "b"), ev("b")},
-		{ev("a", "b", "c"), ev("b", "c", "d"), ev("d")}, // the oldest dropped off the front
-		{ev("a"), ev("x", "y"), ev("x", "y")},           // nothing in common: all of it is new
+		// command's refusals were reported as none. The newest is named, as only possibly this
+		// command's: it may have caused none.
+		{full("api.example.com:443"), full("api.example.com:443"), ev("api.example.com:443"), true},
+		{nil, ev("a"), ev("a"), false},
+		{ev("a", "b"), ev("a", "b"), nil, false},
+		{ev("a", "b"), ev("a", "b", "b"), ev("b"), false},
+		{ev("a", "b", "c"), ev("b", "c", "d"), ev("d"), false}, // the oldest dropped off the front
+		{ev("a"), ev("x", "y"), ev("x", "y"), false},           // nothing in common: all of it is new
 	} {
-		if got := newEgress(c.before, c.after); (len(got) != 0 || len(c.want) != 0) && !slices.Equal(got, c.want) {
-			t.Errorf("newEgress(%v, %v) = %v, want %v", c.before, c.after, got, c.want)
+		got, maybe := newEgress(c.before, c.after)
+		if (len(got) != 0 || len(c.want) != 0) && !slices.Equal(got, c.want) || maybe != c.maybe {
+			t.Errorf("newEgress(%v, %v) = %v %v, want %v %v", c.before, c.after, got, maybe, c.want, c.maybe)
 		}
+	}
+}
+
+// A refusal boxer can only guess at is worded as one, in run's line and in setup's refusal.
+func TestAGuessedRefusalSaysMay(t *testing.T) {
+	e := &Env{}
+	r := refusal{hosts: []string{"api.example.com"}, maybe: true}
+	if got := e.setupError("setup", "`setup`", 1, "npm ci", r).Reason; !strings.Contains(got, "may have refused api.example.com") || strings.Contains(got, "because") {
+		t.Fatalf("setup: %q", got)
+	}
+	r.maybe = false
+	if got := e.setupError("setup", "`setup`", 1, "npm ci", r).Reason; !strings.Contains(got, "because the egress allowlist refused api.example.com") {
+		t.Fatalf("setup, certain: %q", got)
 	}
 }
 

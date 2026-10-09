@@ -2091,26 +2091,27 @@ func DeniedHosts(client vm.Backend, name string, cfg config.Config) []string {
 // (each read is a smolvm start-up, about 40ms).
 // ponytail: a command that is refused within the read's first milliseconds can land in the mark
 // and go unnamed; reading before the command starts would close that, for 40ms on every run.
-func (e *Env) egressMark() func(failed bool) []string {
+func (e *Env) egressMark() func(failed bool) refusal {
 	reporter, ok := e.VM.(vm.EgressReporter)
 	if e.Cfg.Network.Mode != "allowlist" || !ok {
-		return func(bool) []string { return nil }
+		return func(bool) refusal { return refusal{} }
 	}
 	before := make(chan []vm.EgressEvent, 1)
 	go func() {
 		evs, _ := reporter.Egress(e.Scope.Key, egressLimit)
 		before <- evs
 	}()
-	return func(failed bool) []string {
+	return func(failed bool) refusal {
 		seen := <-before
 		if !failed {
-			return nil
+			return refusal{}
 		}
 		after, err := reporter.Egress(e.Scope.Key, egressLimit)
 		if err != nil {
-			return nil
+			return refusal{}
 		}
-		return deniedHosts(newEgress(seen, after))
+		evs, maybe := newEgress(seen, after)
+		return refusal{hosts: deniedHosts(evs), maybe: maybe}
 	}
 }
 
@@ -2121,21 +2122,38 @@ const egressLimit = 50
 // its oldest entries as new ones arrived, so the overlap is found as the longest end of before
 // that after starts with. Timestamps are left out of the comparison: they are smolvm's reading
 // time, not part of what happened.
-func newEgress(before, after []vm.EgressEvent) []vm.EgressEvent {
+//
+// maybe reports that what it returns is a guess: two full lists that match tell nothing. Fifty
+// refusals of one host read the same before and after fifty more, and the command's refusals went
+// unnamed; smolvm gives no count or sequence to tell them apart, so the newest is returned as
+// possibly this command's. It was named as certainly this command's, when the command may have
+// caused no refusal at all, and the caller now words it as a possibility.
+func newEgress(before, after []vm.EgressEvent) (evs []vm.EgressEvent, maybe bool) {
 	same := func(a, b vm.EgressEvent) bool { return a.Operation == b.Operation && a.Dest == b.Dest }
 	for k := min(len(before), len(after)); k > 0; k-- {
 		if slices.EqualFunc(before[len(before)-k:], after[:k], same) {
-			// Two full lists that match tell nothing: fifty refusals of one host read the same
-			// before and after fifty more, and the command's refusals went unnamed. smolvm gives no
-			// count or sequence to tell them apart, so the newest is named as possibly this
-			// command's rather than nothing at all.
 			if k == len(after) && len(before) >= egressLimit && len(after) >= egressLimit {
-				return after[len(after)-1:]
+				return after[len(after)-1:], true
 			}
-			return after[k:]
+			return after[k:], false
 		}
 	}
-	return after
+	return after, false
+}
+
+// refusal is what egressMark found a command refused: the hosts, newest first, and whether that is
+// only possibly so (see newEgress).
+type refusal struct {
+	hosts []string
+	maybe bool
+}
+
+// verb is the refusal's verb phrase, "refused" or "may have refused".
+func (r refusal) verb() string {
+	if r.maybe {
+		return "may have refused"
+	}
+	return "refused"
 }
 
 // deniedHosts is the distinct hosts in evs, newest first.
@@ -2682,17 +2700,21 @@ func allowFix(denied []string) string {
 // "exit 137" learns nothing; a person reading "the guest ran out of memory" knows to raise
 // `memory` or run fewer sandboxes at once, which is the actual fix. `npm install` in several
 // sandboxes at the same time is the way most people will meet it.
-func (e *Env) setupError(what, key string, code int, cmd string, denied []string) *Error {
+func (e *Env) setupError(what, key string, code int, cmd string, denied refusal) *Error {
 	reason := fmt.Sprintf("%s step failed (exit %d): %s", what, code, cmd)
 	fix := "fix the " + key + " list in boxer.toml, then: boxer up"
 	// An install that failed under the allowlist almost always failed because of it, and the
 	// command cannot say so — npm reports ENOTFOUND for a host it was never allowed to resolve.
 	// `boxer run` already names the refused host; setup did not, and sent people to rewrite a
 	// setup list that was fine. Checked before the out-of-memory case, which it is not.
-	if len(denied) > 0 && code != 137 {
-		return &Error{Reason: fmt.Sprintf("%s step failed (exit %d) because the egress allowlist refused %s: %s", what, code, strings.Join(denied, ", "), cmd),
+	if len(denied.hosts) > 0 && code != 137 {
+		because := "because the egress allowlist refused"
+		if denied.maybe {
+			because = "and the egress allowlist may have refused"
+		}
+		return &Error{Reason: fmt.Sprintf("%s step failed (exit %d) %s %s: %s", what, code, because, strings.Join(denied.hosts, ", "), cmd),
 			Cause: "SETUP_FAILED", Scope: e.Scope,
-			Fix: allowFix(denied)}
+			Fix: allowFix(denied.hosts)}
 	}
 	if code == 137 {
 		reason = fmt.Sprintf("%s step was killed, out of memory (exit 137): %s", what, cmd)
@@ -2986,14 +3008,14 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	ho.release()
 	he.release()
 	outcome := obs.OK
-	if hosts := denied(err != nil || code != 0); err != nil || code != 0 {
+	if r := denied(err != nil || code != 0); err != nil || code != 0 {
 		outcome = obs.Failed
 		// A command that failed under an allowlist usually failed because of the allowlist, and
 		// the guest cannot say so: it saw a DNS or connect error with no policy in it. Only what
 		// was refused during this command is named; see egressMark.
-		if denied := hosts; len(denied) > 0 {
-			fmt.Fprintf(o.Stderr, "boxer: the egress allowlist refused %s during this command\n", strings.Join(denied, ", "))
-			fmt.Fprintf(o.Stderr, "boxer: fix: %s\n", allowFix(denied))
+		if len(r.hosts) > 0 {
+			fmt.Fprintf(o.Stderr, "boxer: the egress allowlist %s %s during this command\n", r.verb(), strings.Join(r.hosts, ", "))
+			fmt.Fprintf(o.Stderr, "boxer: fix: %s\n", allowFix(r.hosts))
 		}
 	}
 	e.event(obs.Run, outcome, time.Since(start), map[string]any{"exit": code, "command": strings.Join(argv, " ")})
