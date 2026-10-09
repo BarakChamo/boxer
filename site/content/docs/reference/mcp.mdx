@@ -12,8 +12,9 @@ boxer mcp [--harness NAME]
 It serves MCP over stdio as newline-delimited JSON-RPC 2.0, protocol `2025-06-18` (or `2025-03-26`
 and `2024-11-05` when the client asks for one). `boxer_run` calls run side by side and each answers
 when it finishes, so `ping` and other calls are answered during a long run. It answers
-`initialize`, `ping`, `tools/list`, `tools/call`, `resources/list` and `resources/read`. A batch (a JSON array) is answered with `-32600`, invalid request. It ignores
-notifications. Any harness that supports MCP can use it, including harnesses boxer has no
+`initialize`, `ping`, `tools/list`, `tools/call`, `resources/list` and `resources/read`. A batch (a JSON array) is answered with `-32600`, invalid request, as is
+any other valid JSON that is not a request object with a `method` (`null`, `{}`, `5`); `-32700`,
+parse error, is only for a line that is not JSON. It ignores notifications. Any harness that supports MCP can use it, including harnesses boxer has no
 specific integration for.
 
 `--harness` selects the `[harness.<name>]` override layer, so per-harness settings such as `mode`
@@ -39,7 +40,7 @@ apply here too.
 | --- | --- | --- |
 | `command` | string | A POSIX shell line, run with `sh -c` in the guest. Give this or `task` |
 | `task` | string | A [`[tasks]`](/docs/configure/tasks) entry to run, with its environment and timeout, as `boxer run --task` does |
-| `cwd` | string | Optional. The directory to run in. Defaults to the server's working directory; a relative path is relative to the server's worktree. A directory in another repository is refused; another worktree of the same one is not |
+| `cwd` | string | Optional. The directory to run in: a host path, or a path under the guest mount. Defaults to the server's working directory; a relative path is relative to the server's worktree. A directory in another repository is refused, even when that repository's configuration does not load; another worktree of the same one is not |
 
 Returns stdout and stderr interleaved, followed by `[exit N]`. When the run wrote JUnit reports
 (the task's `junit`, else [`[results] auto`](/docs/reference/configuration#resultsauto)), the
@@ -48,14 +49,15 @@ output ends with the same summary `boxer run` prints, and
 is a string; any other type is refused with `<field> must be a string`. Output over 128 KB keeps its first
 and last 64 KB, with a line saying how many bytes were left out between them. Stdin is empty. `isError` is set when
 the exit is non-zero or when boxer refused. A refusal is the same `boxer: <reason>` text, with
-`cause` and `fix` lines, that the CLI prints. The sandbox is created first when
+`cause` and `fix` lines, that the CLI prints: an unknown `task` is `NO_SUCH_TASK`, with the declared
+names in the reason and the fix. The sandbox is created first when
 [`create_on`](/docs/reference/configuration#create_on) includes `run`.
 
 ### `boxer_status`
 
 | Field | Type | |
 | --- | --- | --- |
-| `cwd` | string | Optional |
+| `cwd` | string | Optional. As for `boxer_run` |
 
 One line with the scope, isolation, state, image, worktree and mount path, then one line per
 forwarded guest port, fixed or `auto:`, with its [URL](/docs/configure/urls), else
@@ -70,6 +72,7 @@ A client may pass a host path or a guest path. boxer accepts both:
 - A relative path is taken from the server's worktree root.
 - A host path inside the worktree becomes the matching guest directory.
 - A path under the guest mount maps back to the host worktree.
+- A path inside another git repository is refused.
 - Anything else falls back to the server's own working directory, and the result starts with a
   `note:` line saying so.
 

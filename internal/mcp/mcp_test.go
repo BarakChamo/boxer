@@ -369,8 +369,10 @@ func TestRunATaskByName(t *testing.T) {
 	if out, isErr := s.call("boxer_run", map[string]any{"task": "hello", "cwd": dir}); isErr || !strings.Contains(out, "task-ran") {
 		t.Fatalf("%v %s", isErr, out)
 	}
-	if out, isErr := s.call("boxer_run", map[string]any{"task": "nope", "cwd": dir}); !isErr || !strings.Contains(out, "hello") {
-		t.Fatalf("an unknown task names the known ones: %s", out)
+	// The CLI's refusal: a reason, the cause and a fix the agent can act on through this tool.
+	if out, isErr := s.call("boxer_run", map[string]any{"task": "nope", "cwd": dir}); !isErr || !strings.HasPrefix(out, "boxer: no task named") ||
+		!strings.Contains(out, "NO_SUCH_TASK") || !strings.Contains(out, "fix:       call boxer_run with task set to one of: hello") {
+		t.Fatalf("an unknown task is refused as the CLI refuses it: %s", out)
 	}
 	if _, isErr := s.call("boxer_run", map[string]any{"task": "hello", "command": "ls", "cwd": dir}); !isErr {
 		t.Fatal("command and task together are refused")
@@ -419,6 +421,17 @@ func TestRelativeCwdTypesAndBatches(t *testing.T) {
 	if len(lines) != 1 || !strings.Contains(lines[0], "-32600") {
 		t.Fatalf("a batch: %v", lines)
 	}
+	// Valid JSON that is not a request is answered as an invalid request, not left unanswered
+	// (`null` and `{}` read as notifications) or called unparseable (`5`).
+	for _, body := range []string{"null", "{}", "5", `"x"`, `{"jsonrpc":"2.0","id":3}`} {
+		lines := serve(t, body)
+		if len(lines) != 1 || !strings.Contains(lines[0], "-32600") {
+			t.Errorf("%s: %v", body, lines)
+		}
+	}
+	if lines := serve(t, `{"jsonrpc":"2.0","id":3}`); !strings.Contains(lines[0], `"id":3`) {
+		t.Errorf("an invalid request keeps its id: %v", lines)
+	}
 }
 
 // The server runs in its own repository only: a cwd in another one is refused.
@@ -429,6 +442,11 @@ func TestACwdInAnotherRepositoryIsRefused(t *testing.T) {
 	s := &Server{Resolve: box.Resolve, Version: "t"}
 	if out, isErr := s.call("boxer_run", map[string]any{"command": "true", "cwd": other}); !isErr || !strings.Contains(out, "another repository") {
 		t.Fatalf("%v %s", isErr, out)
+	}
+	// Whose configuration does not load: the call fell through to this repository, with a note.
+	broken := vmtest.Repo(t, "this is not toml\n")
+	if out, isErr := s.call("boxer_run", map[string]any{"command": "true", "cwd": broken}); !isErr || !strings.Contains(out, "another repository") {
+		t.Fatalf("a broken repository elsewhere: %v %s", isErr, out)
 	}
 }
 

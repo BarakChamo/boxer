@@ -66,6 +66,9 @@ var resources = []map[string]any{{
 	"mimeType":    "text/markdown",
 }}
 
+var cwdSchema = map[string]any{"type": "string", "description": "Directory to run in: a host path in this repository " +
+	"(relative to its worktree) or a path under the guest mount. Defaults to the server's working directory"}
+
 var tools = []map[string]any{
 	{
 		"name":        "boxer_run",
@@ -75,14 +78,14 @@ var tools = []map[string]any{
 			"properties": map[string]any{
 				"command": map[string]any{"type": "string", "description": "POSIX shell command line, executed with sh -c"},
 				"task":    map[string]any{"type": "string", "description": "Name of a task boxer.toml declares, run instead of a command line; the brief lists them"},
-				"cwd":     map[string]any{"type": "string", "description": "Host directory to run in; defaults to the repository root"},
+				"cwd":     cwdSchema,
 			},
 		},
 	},
 	{
 		"name":        "boxer_status",
 		"description": "Report the sandbox for the current scope: whether it exists, is running, its image, and the mount path.",
-		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"cwd": map[string]any{"type": "string"}}},
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"cwd": cwdSchema}},
 	},
 }
 
@@ -126,9 +129,19 @@ func (s *Server) Serve(r io.Reader, w io.Writer) error {
 			send(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32600, "batch requests are not supported; send one request per line"}})
 			continue
 		}
-		var req request
-		if err := json.Unmarshal(line, &req); err != nil {
+		if !json.Valid(line) {
 			send(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32700, "parse error"}})
+			continue
+		}
+		// Valid JSON that is not a request object (`null`, `{}`, `5`) is an invalid request. Read
+		// as a notification, `null` and `{}` went unanswered and left a blocking client waiting.
+		var req request
+		if err := json.Unmarshal(line, &req); line[0] != '{' || err != nil || req.Method == "" {
+			id := req.ID
+			if id == nil {
+				id = json.RawMessage("null")
+			}
+			send(response{JSONRPC: "2.0", ID: id, Error: &rpcError{-32600, "invalid request: want a JSON-RPC object with a method"}})
 			continue
 		}
 		if req.ID == nil { // notification
@@ -314,13 +327,15 @@ func (s *Server) resolve(cwd string) (*box.Env, string, error) {
 		}
 		cwd = filepath.Join(base.Scope.Root, cwd)
 	}
-	e, err := s.Resolve(cwd, s.Harness, scope.Identity{})
-	if err == nil && cwd != "" && !sameRepository(cwd) {
+	if cwd != "" && otherRepository(cwd) {
 		// The server belongs to the repository it was started in. Another repository's
 		// sandbox, mounted read-write under that repository's boxer.toml, is not this tool's to
-		// run in, and was a way past a harness's own path restrictions.
+		// run in, and was a way past a harness's own path restrictions. Checked before resolving:
+		// when that repository's configuration did not load, the call fell through to running in
+		// this one.
 		return nil, "", fmt.Errorf("cwd %q is in another repository than this server's; run boxer there instead", cwd)
 	}
+	e, err := s.Resolve(cwd, s.Harness, scope.Identity{})
 	if err == nil || cwd == "" {
 		return e, "", err
 	}
@@ -408,7 +423,13 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 		case taskName != "":
 			t, ok := e.Cfg.Tasks[taskName]
 			if !ok {
-				return fmt.Sprintf("no task named %q in boxer.toml; tasks: %s", taskName, strings.Join(e.Cfg.TaskNames(), ", ")), true
+				// The refusal `boxer run --task` prints, with a fix this tool can act on.
+				reason, fix := fmt.Sprintf("no task named %q in boxer.toml", taskName), "none declared; add a [tasks] table to boxer.toml"
+				if names := e.Cfg.TaskNames(); len(names) > 0 {
+					reason += "; it declares " + strings.Join(names, ", ")
+					fix = "call boxer_run with task set to one of: " + strings.Join(names, ", ")
+				}
+				return (&box.Error{Reason: reason, Cause: "NO_SUCH_TASK", Scope: e.Scope, Fix: fix}).Error(), true
 			}
 			task = t
 			argv = []string{"sh", "-c", t.Cmd}
@@ -479,6 +500,13 @@ func sortedKeys(m map[string]string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// otherRepository reports whether dir is inside a git repository other than the one this process
+// runs in. A path in no repository (a guest path, a plain directory) is not another repository.
+func otherRepository(dir string) bool {
+	g, err := scope.Detect(dir)
+	return err == nil && g.CommonDir != "" && !sameRepository(dir)
 }
 
 // sameRepository reports whether dir is in the repository this process runs in: the same git
