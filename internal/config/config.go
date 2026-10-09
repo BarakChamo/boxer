@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"path"
@@ -1150,6 +1151,11 @@ func (c Config) Validate() error {
 		}
 	}
 	// Each starts with its key, so the error names the file that set it.
+	// TOML reads nan and inf as numbers. NaN compares false with everything, so the disk check
+	// that should keep boxer from filling the disk never fired; an infinite margin refused every pack.
+	if math.IsNaN(c.MinFreeGB) || math.IsInf(c.MinFreeGB, 0) {
+		return fmt.Errorf("min_free_gb = %v; want a number of GB such as 5, or 0 to switch the check off", c.MinFreeGB)
+	}
 	if c.MinFreeGB < 0 {
 		return fmt.Errorf("min_free_gb = %v; it cannot be negative", c.MinFreeGB)
 	}

@@ -257,3 +257,68 @@ func TestDevcontainerDirectoryIsRefused(t *testing.T) {
 		t.Fatalf("want a refusal naming the directory: %v", err)
 	}
 }
+
+// Found by the fifth pre-launch round: the operator's intercept_also was compared nowhere, so a
+// repository's `intercept_also = []` took terraform off the operator's list without a prompt, and
+// the hook let `terraform apply` run on the host.
+func TestNarrowingInterceptAlsoIsHeldBack(t *testing.T) {
+	op := Defaults()
+	op.InterceptAlso = []string{"rake", "terraform"}
+	c := op
+	c.InterceptAlso = nil
+	fb, held := c.SafeFallback(op)
+	if !slices.Equal(held, []string{"intercept"}) {
+		t.Fatalf("held %v", held)
+	}
+	for _, p := range []string{"rake", "terraform"} {
+		if !slices.Contains(fb.Intercepted(), p) {
+			t.Errorf("%s is no longer intercepted: %v", p, fb.Intercepted())
+		}
+	}
+	if c.HostDigest() == op.HostDigest() {
+		t.Error("the digest does not see intercept_also")
+	}
+	// Moving a program from intercept_also into intercept narrows nothing.
+	c = op
+	c.Intercept = append(slices.Clone(op.Intercept), "terraform")
+	c.InterceptAlso = []string{"rake"}
+	if _, held := c.SafeFallback(op); len(held) != 0 {
+		t.Errorf("an unchanged set was held back: %v", held)
+	}
+}
+
+// smolvm reads a source ending in .tar, .tar.gz or .tgz as an archive on disk, so a repository's
+// `image = "x.tar"` was a host file the backend read, and it was not held back.
+func TestArchiveImagesAreLocal(t *testing.T) {
+	for _, img := range []string{"x.tar", "x.tgz", "x.tar.gz", "a/../../x.tar", "X.TAR", "./rootfs", "/abs", "~/img"} {
+		if !LocalImage(img) {
+			t.Errorf("%q is a path on this host", img)
+		}
+		c := Defaults()
+		c.Image = img
+		if _, held := c.SafeFallback(Defaults()); !slices.Equal(held, []string{"image"}) {
+			t.Errorf("%q: held %v", img, held)
+		}
+	}
+	for _, img := range []string{"node:24", "ghcr.io/o/tar:1", "alpine"} {
+		if LocalImage(img) {
+			t.Errorf("%q is a registry reference", img)
+		}
+	}
+}
+
+// TOML reads nan and inf as floats; NaN compared false with every free-space figure and switched
+// the disk check off.
+func TestNonFiniteMinFreeIsRefused(t *testing.T) {
+	for _, v := range []string{"nan", "-nan", "inf", "+inf", "-inf"} {
+		if _, err := load(t, "min_free_gb = "+v); err == nil || !strings.Contains(err.Error(), "min_free_gb") {
+			t.Errorf("min_free_gb = %s: %v", v, err)
+		}
+	}
+	op := Defaults()
+	c := op
+	c.MinFreeGB = op.MinFreeGB / 2
+	if _, held := c.SafeFallback(op); !slices.Equal(held, []string{"min_free_gb"}) {
+		t.Errorf("a lower margin was not held back: %v", held)
+	}
+}

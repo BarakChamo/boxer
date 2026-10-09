@@ -40,10 +40,16 @@ func LoadOperator() (Config, error) {
 }
 
 // LocalImage reports an image that names a path on this machine rather than a registry reference:
-// the paths box.IsLocalImage treats as a `docker save` archive or a rootfs directory.
+// the paths box.IsLocalImage treats as a `docker save` archive or a rootfs directory. smolvm also
+// reads any source ending in .tar, .tar.gz or .tgz as an archive on disk, wherever it points
+// ("x.tar", "a/../../x.tar"), so those are local too. The suffix is compared without case: holding
+// back a registry image that happens to end that way costs a prompt, and missing an archive hands
+// the guest a host file.
 func LocalImage(image string) bool {
+	lower := strings.ToLower(image)
 	return image == "-" || strings.HasPrefix(image, "./") || strings.HasPrefix(image, "../") ||
-		strings.HasPrefix(image, "/") || strings.HasPrefix(image, "~/")
+		strings.HasPrefix(image, "/") || strings.HasPrefix(image, "~/") ||
+		strings.HasSuffix(lower, ".tar") || strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz")
 }
 
 // HostDigest is a hash of the values a change to which could reach the host. It is stable across
@@ -232,15 +238,18 @@ func (c Config) SafeFallback(base Config) (Config, []string) {
 	// "repo" shares one sandbox between every worktree of the repository.
 	hold("isolation", c.Isolation == "repo" && base.Isolation != "repo", func() { out.Isolation = base.Isolation })
 	// Intercept at least the operator's set: a guest that narrowed it does not get commands run on
-	// the host, and `["*"]` (everything) is kept.
+	// the host, and `["*"]` (everything) is kept. The set is intercept and intercept_also together
+	// (Intercepted): comparing intercept alone let a repository's `intercept_also = []` drop the
+	// programs the operator added there, and they ran on the host unasked.
 	if !slices.Contains(c.Intercept, "*") {
-		union := append([]string(nil), c.Intercept...)
-		for _, p := range base.Intercept {
-			if !slices.Contains(union, p) {
-				union = append(union, p)
+		have := c.Intercepted()
+		var missing []string
+		for _, p := range base.Intercepted() {
+			if !slices.Contains(have, p) {
+				missing = append(missing, p)
 			}
 		}
-		hold("intercept", !sameList(union, c.Intercept), func() { out.Intercept = union })
+		hold("intercept", len(missing) > 0, func() { out.Intercept = append(slices.Clone(c.Intercept), missing...) })
 	}
 	// Passthrough no more than the operator's: a guest-added passthrough (a build tool, a shell)
 	// is dropped, so it cannot move a command onto the host.
@@ -294,7 +303,7 @@ func (c Config) Proposed(key string) string {
 		"idle_timeout": c.IdleTimeout, "packs_keep_last": c.PacksKeepLast, "auto_reclaim": c.AutoReclaim,
 		"reclaim_every": c.ReclaimEvery, "mode": c.Mode, "enforcement": c.Enforcement,
 		"on_sandbox_unavailable": c.OnSandboxUnavailable, "backend": c.Backend, "isolation": c.Isolation,
-		"intercept": c.Intercept, "passthrough": c.Passthrough,
+		"intercept": c.Intercepted(), "passthrough": c.Passthrough,
 		"network":     m{"mode": c.Network.Mode, "allow_hosts": c.Network.AllowHosts, "allow_presets": c.Network.AllowPresets},
 		"integration": c.Integration, "network.dns": c.Network.DNS, "harness": harness,
 		"image": c.Image, "min_free_gb": c.MinFreeGB,

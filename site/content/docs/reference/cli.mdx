@@ -387,9 +387,9 @@ person who has seen the configuration runs this. Each key is held under its own 
 | --- | --- |
 | differs from yours at all | `prep` (`commands` or `target`), `build`, `smolfile`, `network.dns`, `telemetry.path`, `telemetry.endpoint`, `[harness.*]`, and `[urls]` while it is on |
 | adds an entry yours does not have | `mounts`, `secrets`, `env_passthrough`, `network.ports`, `passthrough`, `network.allow_hosts` and `network.allow_presets` (only when the network is `allowlist`; with it `on` or `off` they do nothing), and each `devcontainer.json` `${localEnv:NAME}` |
-| is a local path that differs from yours | `image` (`./`, `../`, `/` or `~/`: smolvm boots a host directory or archive) |
+| is a local path that differs from yours | `image` (starting `./`, `../`, `/` or `~/`, or ending in `.tar`, `.tar.gz` or `.tgz`: smolvm boots a host directory or archive) |
 | turns it on where yours is off, or has managers other than yours | `cache` |
-| loosens yours | `mode = "off"`, a lower `min_free_gb`, an `enforcement` of `hook` or `audit` when yours is stricter, `on_sandbox_unavailable = "passthrough"`, a container `backend`, `isolation = "repo"`, `integration = "inside"`, an `intercept` missing one of yours, a wider `network.mode`, a shorter `idle_timeout` or `reclaim_every`, a smaller `packs_keep_last`, and `auto_reclaim = true` when yours is off |
+| loosens yours | `mode = "off"`, a lower `min_free_gb`, an `enforcement` of `hook` or `audit` when yours is stricter, `on_sandbox_unavailable = "passthrough"`, a container `backend`, `isolation = "repo"`, `integration = "inside"`, an `intercept` and `intercept_also` that together miss one of the programs yours intercept, a wider `network.mode`, a shorter `idle_timeout` or `reclaim_every`, a smaller `packs_keep_last`, and `auto_reclaim = true` when yours is off |
 
 That includes the first configuration in a fresh clone. Until then the sandbox still runs, with
 your own values for those keys (boxer's defaults, `~/.config/boxer/boxer.toml`, `BOXER_*`
