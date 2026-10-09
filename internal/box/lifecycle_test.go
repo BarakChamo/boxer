@@ -384,6 +384,142 @@ func TestBusyHostPorts(t *testing.T) {
 	}
 }
 
+// closeOnLog closes l a moment after smolvm is first asked for verb, standing for a port that
+// whatever held it gives up then.
+func closeOnLog(t *testing.T, log, verb string, l net.Listener, after time.Duration) {
+	t.Helper()
+	go func() {
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if b, _ := os.ReadFile(log); strings.Contains(string(b), verb) {
+				time.Sleep(after)
+				break
+			}
+		}
+		_ = l.Close()
+	}()
+}
+
+// A recreate with unchanged ports waits for the deleted sandbox's own ports to be given up before
+// it creates the new one. docker under OrbStack keeps listening on a removed container's forwards
+// for half a second and more, and the create's port check failed about half the time.
+func TestARecreateWaitsForTheOldSandboxsPortsToFree(t *testing.T) {
+	port, err := freePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, log := lifecycleEnv(t, "[network]\nports = [\""+port+":8081\"]\n")
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	// The old sandbox's forward, which lingers a moment past its delete.
+	l, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeOnLog(t, log, "machine delete", l, 700*time.Millisecond)
+	if _, err := e.Ensure(true, true); err != nil {
+		t.Fatalf("the recreate failed on its own former port: %v", err)
+	}
+}
+
+// A sandbox from before fixed forwards were labelled (boxer 1.4) labels only its `auto:` ports, so
+// a busy fixed port may be its own: it is stopped to find out, as one with no labels at all was.
+// Only having no labels at all counted, and such a sandbox was kept with its own port named as
+// another process's.
+func TestARecreateStopsAnOlderSandboxWhoseLabelsCannotSay(t *testing.T) {
+	port, err := freePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auto, err := freePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, log := lifecycleEnv(t, "[network]\nports = [\"auto:3000\", \""+port+":8081\"]\n")
+	// Made as boxer 1.4 made it: its scope, and a label for the auto: port only.
+	if err := e.VM.Create(vm.CreateSpec{Name: e.Scope.Key, Image: "alpine", Labels: map[string]string{
+		vm.LabelPrefix + "scope": e.Scope.Key, vm.LabelPrefix + "root": e.Scope.Root, vm.LabelPrefix + "port.3000": auto}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.VM.Start(e.Scope.Key); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:"+port) // the sandbox's own forward, until it stops
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeOnLog(t, log, "machine stop", l, 0)
+	if _, err := e.Ensure(true, true); err != nil {
+		t.Fatalf("the recreate refused the sandbox's own port: %v", err)
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "machine stop") {
+		t.Fatal("the sandbox was not stopped to learn whether the port was its own")
+	}
+}
+
+// Which busy ports a sandbox may hold itself for all its labels say.
+func TestMayHold(t *testing.T) {
+	labelled := vm.Machine{Labels: map[string]string{settingLabel + "ports": "x", vm.LabelPrefix + "port.8081": "18081"}}
+	old := vm.Machine{Labels: map[string]string{vm.LabelPrefix + "port.3000": "40000"}}
+	wide := "20000-20099:8000-8099"
+	for _, c := range []struct {
+		m     vm.Machine
+		specs []string
+		busy  string
+		want  bool
+	}{
+		{labelled, []string{"18082:8082"}, "127.0.0.1:18082", false}, // a forward it was never given
+		{old, []string{"18082:8082"}, "127.0.0.1:18082", true},       // labels from before fixed ones were
+		{labelled, []string{wide}, "127.0.0.1:20050", true},          // a range too wide to label
+	} {
+		if got := mayHold(c.m, c.specs, []string{c.busy}); got != c.want {
+			t.Errorf("%v with %v busy: mayHold %v, want %v", c.specs, c.busy, got, c.want)
+		}
+	}
+}
+
+// On a container backend, which binds a forward with no address on 127.0.0.1 only, another
+// process holding one of the sandbox's own ports on [::] is busy: the new sandbox's check reached
+// it on 127.0.0.1 after the old one was deleted. On smolvm, which binds [::1] too, it is not
+// looked for, since the holder there is the sandbox.
+func TestARecreateSeesAForeignDualStackHolderOfItsOwnPort(t *testing.T) {
+	if !ipv6Loopback() {
+		t.Skip("no IPv6 loopback")
+	}
+	wild, err := net.Listen("tcp", "[::]:0")
+	if err != nil {
+		t.Skip("no dual-stack listener here")
+	}
+	defer wild.Close() //nolint:errcheck // the test's own listener
+	port := strconv.Itoa(wild.Addr().(*net.TCPAddr).Port)
+	own := map[string]string{"8081": port}
+	cfg := config.Defaults()
+	cfg.Network.Ports = []string{port + ":8081"}
+	docker := &Env{Cfg: cfg, VM: vm.NewDocker("docker")}
+	if got := strings.Join(docker.busyForRecreate(own), ","); got != "[::1]:"+port {
+		t.Fatalf("docker: busy %q, want the [::1] holder", got)
+	}
+	smolvm := &Env{Cfg: cfg, VM: vm.Client{}}
+	if got := smolvm.busyForRecreate(own); len(got) != 0 {
+		t.Fatalf("smolvm: busy %v, want none", got)
+	}
+}
+
+// A refusal names each busy address with a verb that agrees, and both addresses whole when one
+// port is busy on two.
+func TestBusyPortsNamesEach(t *testing.T) {
+	for in, want := range map[string]string{
+		"127.0.0.1:18090":                 "host port 18090 in network.ports is",
+		"127.0.0.1:18090,127.0.0.1:18091": "host ports 18090 and 18091 in network.ports are",
+		"127.0.0.1:18090,[::1]:18090":     "host ports 127.0.0.1:18090 and [::1]:18090 in network.ports are",
+		"[::1]:1,127.0.0.1:2,127.0.0.1:3": "host ports [::1]:1, 2 and 3 in network.ports are",
+	} {
+		if got := busyPorts(strings.Split(in, ",")); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
+}
+
 // Forwards and mounts written differently but meaning the same, and a host name in another case,
 // are not drift; the resolver is not drift where the backend does not use it. Each of these
 // warned on a real sandbox.

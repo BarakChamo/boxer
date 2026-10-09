@@ -299,7 +299,7 @@ func (e *Env) startError(err error) *Error {
 	// port held through a wildcard listener, which binding alone does not see, got no name at all.
 	if busy := vm.BusyHostPorts(specs, nil); len(busy) > 0 {
 		_, port, _ := net.SplitHostPort(busy[0])
-		return e.fail(&Error{Reason: "sandbox failed to start: host port " + portNames(busy) + " in network.ports is in use by another process",
+		return e.fail(&Error{Reason: "sandbox failed to start: " + busyPorts(busy) + " in use by another process",
 			Cause: "START_FAILED", Scope: e.Scope,
 			Fix: "lsof -nP -iTCP:" + port + " -sTCP:LISTEN names what holds it; stop that, or change network.ports in boxer.toml"})
 	}
@@ -1104,16 +1104,16 @@ func (e *Env) obtainImage() error {
 // process: the working sandbox was deleted, and the new one then failed to start with the port in
 // use, which left nothing. A port the sandbox m holds itself is its own to give up, and its
 // port.* labels say which those are. stopped reports that m was stopped to find out, which only a
-// sandbox made before those labels needs: stopping one ends its in-flight commands and restarts
-// its services, so it is not done when the labels can answer.
+// busy port its labels cannot vouch for needs (see mayHold): stopping one ends its in-flight
+// commands and restarts its services, so it is not done when the labels can answer.
 func (e *Env) portsFree(m vm.Machine) (stopped bool, err error) {
 	own := PortsOf(m)
-	busy := busyHostPorts(e.Cfg.Network.Ports, own)
-	if len(busy) > 0 && m.Running() && len(own) == 0 {
+	busy := e.busyForRecreate(own)
+	if len(busy) > 0 && m.Running() && mayHold(m, e.Cfg.Network.Ports, busy) {
 		if err := e.stopVM(); err != nil {
 			return false, e.backendError(err)
 		}
-		if busy = busyHostPorts(e.Cfg.Network.Ports, own); len(busy) == 0 {
+		if busy = e.busyForRecreate(own); len(busy) == 0 {
 			return true, nil // the recreate deletes it next
 		}
 		if err := e.restartKept(); err != nil {
@@ -1124,19 +1124,92 @@ func (e *Env) portsFree(m vm.Machine) (stopped bool, err error) {
 		return false, nil
 	}
 	_, port, _ := net.SplitHostPort(busy[0])
-	return false, e.fail(&Error{Reason: "host port " + portNames(busy) + " in network.ports is in use by another process, so the sandbox was kept rather than recreated",
+	return false, e.fail(&Error{Reason: busyPorts(busy) + " in use by another process, so the sandbox was kept rather than recreated",
 		Cause: "START_FAILED", Scope: e.Scope,
 		Fix: "lsof -nP -iTCP:" + port + " -sTCP:LISTEN names what holds it; stop that, or change network.ports in boxer.toml, then: boxer up --recreate"})
 }
 
-// portNames names busy host addresses as a person wrote them: the port alone on loopback, which
-// is where a forward with no address binds, and the address otherwise.
-func portNames(busy []string) string {
+// busyForRecreate is busyHostPorts for a recreate, which also looks past the ports the sandbox
+// holds itself. The container backends bind a forward with no address on 127.0.0.1 alone, so
+// another process can hold the same port on [::], and the new sandbox's port check, which dials
+// 127.0.0.1, then reached that holder: the sandbox was deleted and its replacement refused. A
+// foreign holder of one of its own ports on [::1] is busy. smolvm binds [::1] as well, where the
+// holder there is the sandbox.
+func (e *Env) busyForRecreate(own map[string]string) []string {
+	busy := busyHostPorts(e.Cfg.Network.Ports, own)
+	if e.VM.Name() == "smolvm" || len(own) == 0 || !ipv6Loopback() {
+		return busy
+	}
+	mine := map[string]bool{}
+	for _, h := range own {
+		mine[h] = true
+	}
+	for _, p := range e.Cfg.Network.Ports {
+		for _, at := range vm.HostAddrs(p) {
+			host, port, _ := net.SplitHostPort(at)
+			v6 := net.JoinHostPort("::1", port)
+			if host == "127.0.0.1" && mine[port] && !slices.Contains(busy, v6) && !vm.HostPortFree(v6) {
+				busy = append(busy, v6)
+			}
+		}
+	}
+	return busy
+}
+
+// ipv6Loopback reports whether this host has [::1] to bind; one without would read every port
+// there as taken.
+func ipv6Loopback() bool {
+	l, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		return false
+	}
+	_ = l.Close()
+	return true
+}
+
+// mayHold reports whether the sandbox m may itself hold one of the busy host addresses for all
+// its labels say. A sandbox made before fixed forwards were labelled (boxer 1.4, which has no
+// recorded settings either) labels only its `auto:` ports; and a range of 64 ports or more, or a
+// bare port, is published without a label. A busy forward its labels could have named but do not
+// is one it never had.
+func mayHold(m vm.Machine, specs, busy []string) bool {
+	if _, ok := m.Labels[settingLabel+"ports"]; !ok {
+		return true
+	}
+	for _, p := range specs {
+		if fixedForwards(p) != nil {
+			continue
+		}
+		for _, at := range vm.HostAddrs(p) {
+			if slices.Contains(busy, at) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// busyPorts names busy host addresses as a person wrote them, with the verb that agrees: the port
+// alone on loopback, which is where a forward with no address binds, and the address otherwise,
+// and each one whole when one port is busy on two addresses.
+func busyPorts(busy []string) string {
+	ports := map[string]int{}
+	for _, at := range busy {
+		_, port, _ := net.SplitHostPort(at)
+		ports[port]++
+	}
 	names := make([]string, len(busy))
 	for i, at := range busy {
-		names[i] = strings.TrimPrefix(at, "127.0.0.1:")
+		_, port, _ := net.SplitHostPort(at)
+		names[i] = at
+		if ports[port] == 1 {
+			names[i] = strings.TrimPrefix(at, "127.0.0.1:")
+		}
 	}
-	return strings.Join(names, ", ")
+	if len(names) == 1 {
+		return "host port " + names[0] + " in network.ports is"
+	}
+	return "host ports " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " in network.ports are"
 }
 
 // restartKept starts again, with its services, a sandbox the recreate stopped and then kept.

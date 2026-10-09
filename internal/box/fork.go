@@ -2,9 +2,11 @@ package box
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -92,17 +94,22 @@ func (e *Env) deleteVM() error {
 	// The image it was made from too: after the Dockerfile changed, the tag this configuration
 	// would build is a different one, and the old tag was left behind by every rebuild.
 	image := ""
+	var held []string
 	if m, ok := e.seenMachine(); ok {
 		image = m.Image
 		if e.Cfg.URLs.Enabled {
 			ports = e.hostPorts(m)
 		}
+		held = e.heldAddrs(m)
 	}
 	e.seen = nil
 	setBranchable(e.Scope.Key, false)
 	err := e.VM.Delete(e.Scope.Key)
 	if err == nil && len(ports) > 0 {
 		removeRoutesTo(ports)
+	}
+	if err == nil {
+		awaitFreed(held, 5*time.Second)
 	}
 	// After the delete, and regardless of whether it succeeded: Delete tolerates an already-gone
 	// machine, so a failure here means something else, and keeping a mark for a machine that may
@@ -113,6 +120,45 @@ func (e *Env) deleteVM() error {
 		e.forgetBuildTag(image)
 	}
 	return err
+}
+
+// heldAddrs are the host addresses the sandbox m publishes, by its port labels, on the address its
+// forward names, or 127.0.0.1 where no forward in the configuration names one.
+func (e *Env) heldAddrs(m vm.Machine) []string {
+	var out []string
+	for _, host := range PortsOf(m) {
+		at := net.JoinHostPort("127.0.0.1", host)
+		for _, p := range e.Cfg.Network.Ports {
+			for _, a := range vm.HostAddrs(p) {
+				if _, port, _ := net.SplitHostPort(a); port == host {
+					at = a
+				}
+			}
+		}
+		if !slices.Contains(out, at) {
+			out = append(out, at)
+		}
+	}
+	return out
+}
+
+// awaitFreed waits, up to limit, for the host addresses a deleted sandbox published to be free.
+// docker under OrbStack keeps listening on a removed container's forwards for half a second and
+// more, so `up --recreate` with the same ports, or `down` followed at once by `up`, found its own
+// former ports in use about half the time and failed the create.
+func awaitFreed(addrs []string, limit time.Duration) {
+	for deadline := time.Now().Add(limit); ; time.Sleep(100 * time.Millisecond) {
+		busy := false
+		for _, at := range addrs {
+			if !vm.HostPortFree(at) {
+				busy = true
+				break
+			}
+		}
+		if !busy || time.Now().After(deadline) {
+			return
+		}
+	}
 }
 
 // discardCreated deletes the sandbox an interrupted provisioning created, and asks again while the
