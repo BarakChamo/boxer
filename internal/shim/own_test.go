@@ -6,6 +6,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // A bin directory holds other people's files: an installer's symlink to the real binary, a user's
@@ -96,4 +97,127 @@ func TestPruneGoesByMarker(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(bin, "pnpm")); err != nil {
 		t.Fatal("a symlink was pruned")
 	}
+}
+
+// The marker file is held to the same rules as a shim: a symlink at its name was written through,
+// and a FIFO there hung the install. Either is refused before anything is written.
+func TestTheMarkerIsNeverWrittenThroughOrWaitedOn(t *testing.T) {
+	for _, marker := range []string{Marker, HarnessMarker} {
+		bin := t.TempDir()
+		victim := filepath.Join(t.TempDir(), "p")
+		os.WriteFile(victim, []byte("mine\n"), 0o644)
+		os.Symlink(victim, filepath.Join(bin, marker))
+		var err error
+		if marker == Marker {
+			_, err = Install(bin, []string{"go"})
+		} else if _, err = InstallHarness(bin, []string{"agent"}); err != nil {
+			_, err = InstallShell(bin)
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), "boxer: ") || !strings.Contains(err.Error(), "\nfix: ") {
+			t.Fatalf("%s: want a refusal with a fix, got %v", marker, err)
+		}
+		if b, _ := os.ReadFile(victim); string(b) != "mine\n" {
+			t.Fatalf("%s: written through the link: %q", marker, b)
+		}
+		if ents, _ := os.ReadDir(bin); len(ents) != 1 {
+			t.Fatalf("%s: wrote shims beside a marker it refused", marker)
+		}
+
+		fifo := t.TempDir()
+		if err := syscall.Mkfifo(filepath.Join(fifo, marker), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := Install(fifo, []string{"go"})
+			if marker == HarnessMarker {
+				_, err = InstallShell(fifo)
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+				t.Fatalf("%s FIFO: %v", marker, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s FIFO: the install hung", marker)
+		}
+	}
+	// boxer's own marker is replaced as before.
+	bin := t.TempDir()
+	for i := 0; i < 2; i++ {
+		if _, err := Install(bin, []string{"go"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A write that fails part-way puts the directory back as it was, and every failure is a boxer: line
+// with a fix: a directory at the marker, a read-only directory and a rename that fails all came
+// back as bare system errors.
+func TestAFailedShimInstallLeavesTheDirectoryAsItWas(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "shims")
+	if _, err := Install(bin, []string{"go", "pip"}); err != nil {
+		t.Fatal(err)
+	}
+	os.Symlink(filepath.Join(bin, "go"), filepath.Join(bin, "npm"))
+	before := listing(t, bin)
+	calls := 0
+	rename = func(from, to string) error {
+		if calls++; calls == 5 {
+			return syscall.EPERM
+		}
+		return os.Rename(from, to)
+	}
+	defer func() { rename = os.Rename }()
+	_, err := Install(bin, []string{"go", "npm", "pip", "yarn"})
+	if err == nil || !strings.HasPrefix(err.Error(), "boxer: cannot write ") || !strings.Contains(err.Error(), "\nfix: ") {
+		t.Fatalf("want a boxer: error with a fix, got %v", err)
+	}
+	if after := listing(t, bin); after != before {
+		t.Fatalf("the directory changed:\nbefore %s\nafter  %s", before, after)
+	}
+	// Into a directory that did not exist: the directories it made go as well.
+	calls = 0
+	fresh := filepath.Join(t.TempDir(), "x", "y")
+	if _, err := InstallHarness(fresh, []string{"agent", "other", "third", "fourth"}); err == nil {
+		t.Fatal("want the injected failure")
+	}
+	if _, err := os.Lstat(filepath.Dir(fresh)); !os.IsNotExist(err) {
+		t.Fatalf("left the directories it made: %v", err)
+	}
+	rename = os.Rename
+
+	dir := t.TempDir()
+	os.Mkdir(filepath.Join(dir, Marker), 0o755)
+	if _, err := Install(dir, []string{"go"}); err == nil || !strings.HasPrefix(err.Error(), "boxer: ") || !strings.Contains(err.Error(), "\nfix: ") {
+		t.Fatalf("a directory at the marker: %v", err)
+	}
+	if os.Getuid() != 0 {
+		ro := t.TempDir()
+		os.Chmod(ro, 0o555)
+		defer os.Chmod(ro, 0o755)
+		if _, err := Install(ro, []string{"go"}); err == nil || !strings.HasPrefix(err.Error(), "boxer: cannot write ") || !strings.Contains(err.Error(), "\nfix: ") {
+			t.Fatalf("a read-only directory: %v", err)
+		}
+	}
+}
+
+// listing is every name in dir with its mode, link and bytes.
+func listing(t *testing.T, dir string) string {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range ents {
+		p := filepath.Join(dir, e.Name())
+		fi, _ := os.Lstat(p)
+		link, _ := os.Readlink(p)
+		b, _ := os.ReadFile(p)
+		out = append(out, e.Name()+" "+fi.Mode().String()+" "+link+" "+string(b))
+	}
+	return strings.Join(out, "|")
 }

@@ -78,7 +78,7 @@ func Install(dir string, programs []string) ([]string, error) {
 			if _, ok := files[e.Name()]; ok || !e.Type().IsRegular() {
 				continue
 			}
-			if b, err := readSmall(filepath.Join(dir, e.Name())); err == nil && bytes.Contains(b, []byte(shimMarker)) {
+			if b, err := readSmall(filepath.Join(dir, e.Name())); err == nil && bytes.HasPrefix(secondLine(b), []byte(shimMarker)) {
 				_ = os.Remove(filepath.Join(dir, e.Name()))
 			}
 		}
@@ -88,27 +88,40 @@ func Install(dir string, programs []string) ([]string, error) {
 
 // The second line of each kind of file boxer writes here, which is how it knows a file is its own.
 // A bin directory is shared ground: a harness's native installer and Homebrew put a symlink to the
-// real binary there, and writing through one replaced the harness itself with a shim.
+// real binary there, and writing through one replaced the harness itself with a shim. The marker
+// file is boxer's by its whole content.
 const (
-	shimMarker    = "\n# boxer shim: "
-	harnessMarker = "\n# boxer harness shim: "
-	shellMarker   = "\n# boxer shell wrapper: "
+	shimMarker    = "# boxer shim: "
+	harnessMarker = "# boxer harness shim: "
+	shellMarker   = "# boxer shell wrapper: "
+	markerText    = "boxer shims; boxer removes this directory from its own PATH\n"
 )
 
+// secondLine is b's second line, where each of the markers above sits.
+func secondLine(b []byte) []byte {
+	_, rest, _ := bytes.Cut(b, []byte("\n"))
+	line, _, _ := bytes.Cut(rest, []byte("\n"))
+	return line
+}
+
 // owned returns nil when path may be written: it is absent, or it is a file boxer wrote (a regular
-// file with one of the markers above, or a symlink to one, which is replaced rather than written
-// through). Anything else is refused with the reason.
+// file with one of the markers above on its second line, the marker file, or a symlink to one of
+// those, which is replaced rather than written through). Anything else is refused with the reason.
 func owned(path string) error {
 	fi, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
-		return err
+		return failed(path, err)
 	}
 	ours := func() bool {
 		b, err := readSmall(path)
-		return err == nil && (bytes.Contains(b, []byte(shimMarker)) || bytes.Contains(b, []byte(harnessMarker)) || bytes.Contains(b, []byte(shellMarker)))
+		if err != nil {
+			return false
+		}
+		l := secondLine(b)
+		return string(b) == markerText || bytes.HasPrefix(l, []byte(shimMarker)) || bytes.HasPrefix(l, []byte(harnessMarker)) || bytes.HasPrefix(l, []byte(shellMarker))
 	}
 	what := "a file boxer did not write"
 	switch {
@@ -125,36 +138,88 @@ func owned(path string) error {
 	return fmt.Errorf("boxer: %s already exists and is %s; boxer never replaces a file it does not own\nfix: give the shims a directory of their own: run the same `boxer shim install` with %s (or another empty directory) as the directory, and put it first on PATH", path, what, DefaultDir())
 }
 
+// failed is the error for a shim directory boxer could not write, after it put back what it had
+// written: a bare "rename: operation not permitted" left the reader with half the shims and no next
+// command.
+func failed(path string, err error) error {
+	return fmt.Errorf("boxer: cannot write %s (%v); the shim directory was left as it was\nfix: make %s a directory you can write, with files you can replace (chmod u+w; on macOS also chflags nouchg), then run the same `boxer shim install` again", path, err, filepath.Dir(path))
+}
+
 // readSmall reads a file without blocking on a FIFO; a file too large to be a shim is not one.
 func readSmall(path string) ([]byte, error) {
 	return config.ReadGuestFile(path, "", 64<<10)
 }
 
-// place checks every name in dir before writing any, then writes each through a temporary file
-// renamed over the old one, so a symlink is replaced rather than followed. It returns the paths
-// written.
+// place checks every name in dir, and the marker that names dir as boxer's (SanitizePath drops a
+// directory with either marker from boxer's own PATH), before writing any. It writes each through
+// a temporary file renamed over the old one, so a symlink is replaced rather than followed, and
+// returns the shims written. A write that fails puts back every file written before it and removes
+// the directories it made: a failure part-way used to leave half the shims and the marker.
 func place(dir, marker string, names []string, files map[string][]byte) ([]string, error) {
-	for _, n := range names {
+	all := append([]string{marker}, names...)
+	for _, n := range all {
 		if err := owned(filepath.Join(dir, n)); err != nil {
 			return nil, err
 		}
 	}
-	if err := mark(dir, marker); err != nil {
-		return nil, err
+	var made []string
+	for d := filepath.Clean(dir); d != filepath.Dir(d); d = filepath.Dir(d) {
+		if _, err := os.Lstat(d); err == nil {
+			break
+		}
+		made = append(made, d)
+	}
+	var undo []func()
+	fail := func(path string, err error) ([]string, error) {
+		for i := len(undo) - 1; i >= 0; i-- {
+			undo[i]()
+		}
+		for _, d := range made {
+			_ = os.Remove(d) // only an empty one goes
+		}
+		return nil, failed(path, err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fail(filepath.Join(dir, marker), err)
 	}
 	var written []string
-	for _, n := range names {
-		path := filepath.Join(dir, n)
-		if err := replace(path, files[n]); err != nil {
-			return written, err
+	for _, n := range all {
+		path, data, mode := filepath.Join(dir, n), files[n], os.FileMode(0o755)
+		if n == marker {
+			data, mode = []byte(markerText), 0o644
 		}
-		written = append(written, path)
+		back := restorer(path)
+		if err := replace(path, data, mode); err != nil {
+			return fail(path, err)
+		}
+		undo = append(undo, back)
+		if n != marker {
+			written = append(written, path)
+		}
 	}
 	return written, nil
 }
 
-// replace writes data to path as a new executable file renamed into place.
-func replace(path string, data []byte) error {
+// restorer returns what puts path back as it is now: gone when absent, the link when a symlink, and
+// otherwise the file with its bytes and mode.
+func restorer(path string) func() {
+	fi, err := os.Lstat(path)
+	switch {
+	case err != nil:
+		return func() { _ = os.Remove(path) }
+	case fi.Mode()&os.ModeSymlink != 0:
+		link, _ := os.Readlink(path)
+		return func() { _ = os.Remove(path); _ = os.Symlink(link, path) }
+	}
+	b, _ := readSmall(path)
+	return func() { _ = replace(path, b, fi.Mode().Perm()) }
+}
+
+// rename is os.Rename; a test replaces it to fail part-way through an install.
+var rename = os.Rename
+
+// replace writes data to path as a new file with mode, renamed into place.
+func replace(path string, data []byte, mode os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-")
 	if err != nil {
 		return err
@@ -164,10 +229,10 @@ func replace(path string, data []byte) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Chmod(f.Name(), 0o755)
+		err = os.Chmod(f.Name(), mode)
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), path)
+		err = rename(f.Name(), path)
 	}
 	if err != nil {
 		_ = os.Remove(f.Name())
@@ -271,15 +336,6 @@ func InstallShell(dir string) (string, error) {
 // hook reads Marker as "the program shims are on PATH" before letting a block-only harness defer
 // to them, and a directory of harness shims holds none of those.
 const HarnessMarker = ".boxer-harness-shims"
-
-// mark creates dir and names it as boxer's: SanitizePath drops a directory with either marker from
-// boxer's own PATH, and harness shims and boxer-bash had none.
-func mark(dir, marker string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, marker), []byte("boxer shims; boxer removes this directory from its own PATH\n"), 0o644)
-}
 
 func isShimDir(dir string) bool {
 	for _, m := range []string{Marker, HarnessMarker} {
