@@ -63,7 +63,7 @@ func SweepState(live map[string]bool, now time.Time) int {
 		}
 		return now.Sub(last) > staleAfter
 	}
-	for _, dir := range []string{"last-used", "runs", "branchable", "setup", "prep", "locks", "provisioned", "backend"} {
+	for _, dir := range []string{"last-used", "runs", "branchable", "setup", "prep", "locks", "provisioned", "backend", "builds"} {
 		entries, err := os.ReadDir(filepath.Join(root, dir))
 		if err != nil {
 			continue

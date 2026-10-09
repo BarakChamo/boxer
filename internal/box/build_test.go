@@ -1,11 +1,15 @@
 package box
 
 import (
+	"errors"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BarakChamo/boxer/internal/scope"
 	"github.com/BarakChamo/boxer/internal/vm"
@@ -378,5 +382,94 @@ func TestARecreateKeepsTheTagItJustBuilt(t *testing.T) {
 	e.forgetBuildTag("docker.io/library/" + e.scopeTag() + ":latest")
 	if b, _ := os.ReadFile(log); strings.Contains(string(b), "image rm "+e.scopeTag()) {
 		t.Fatalf("the tag about to be booted was removed:\n%s", b)
+	}
+}
+
+// A signal only boxer was sent did not reach the builder: boxer waited out the whole build, and
+// the tag the build then left was never removed by `down` or gc. The builder now gets the signal,
+// and a tag this build made is removed.
+func TestAnInterruptedBuildStopsTheBuilderAndDropsItsTag(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	vmtest.Install(t)
+	dir := t.TempDir()
+	log, started, got := filepath.Join(dir, "log"), filepath.Join(dir, "started"), filepath.Join(dir, "got")
+	// The builder ignores nothing: TERM ends it and says so. `image inspect` says the tag is new.
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$1 $2\" in\n" +
+		"  build*) trap 'echo TERM > " + got + "; exit 143' TERM; : > " + started + "; n=0; while [ $n -lt 150 ]; do sleep 0.1; n=$((n+1)); done;;\n" +
+		"  'image inspect') exit 1;;\nesac\n"
+	bin := filepath.Join(dir, "docker")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := BuildBin
+	BuildBin = bin
+	t.Cleanup(func() { BuildBin = old })
+	repo := vmtest.Repo(t, vmtest.NoWorktreeCheck+"build = \"Dockerfile\"\n")
+	if err := os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM alpine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e, err := Resolve(repo, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	keep := make(chan os.Signal, 1)
+	signal.Notify(keep, syscall.SIGTERM)
+	defer signal.Stop(keep)
+	done := make(chan error, 1)
+	go func() { _, err := e.buildImage(); done <- err }()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the build never started")
+		}
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("boxer waited for the build to finish")
+	}
+	var intr *vm.Interrupted
+	if !errors.As(err, &intr) || intr.Signal != syscall.SIGTERM {
+		t.Fatalf("want *vm.Interrupted carrying SIGTERM, got %v", err)
+	}
+	if b, _ := os.ReadFile(got); !strings.Contains(string(b), "TERM") {
+		t.Fatal("the builder was not sent the signal")
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "image rm "+e.scopeTag()) {
+		t.Fatalf("the interrupted build's tag was left:\n%s", b)
+	}
+}
+
+// gc reclaims a per-scope build tag whose scope has no sandbox and whose worktree is gone or was
+// never recorded, and keeps one whose sandbox or worktree is still there.
+func TestStaleBuildTags(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	tags := []string{
+		"localhost/boxer-aaaaaaaaaaaa-111111111111:latest", // has a sandbox
+		"boxer-aaaaaaaaaaaa-222222222222:latest",           // its worktree is here
+		"boxer-aaaaaaaaaaaa-333333333333",                  // its worktree is gone
+		"boxer-aaaaaaaaaaaa-444444444444",                  // never recorded
+		"boxer-aaaaaaaaaaaa",                               // the shared base: not per scope
+		"alpine:latest",
+	}
+	bin := filepath.Join(dir, "docker")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' "+strings.Join(tags, " ")+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := BuildBin
+	BuildBin = bin
+	t.Cleanup(func() { BuildBin = old })
+	recordBuild("sb-222222222222", dir)
+	recordBuild("sb-333333333333", filepath.Join(dir, "gone"))
+	_, got := StaleBuildTags("smolvm", map[string]bool{"sb-111111111111": true})
+	if want := "boxer-aaaaaaaaaaaa-333333333333 boxer-aaaaaaaaaaaa-444444444444"; strings.Join(got, " ") != want {
+		t.Fatalf("stale tags %v, want %s", got, want)
 	}
 }

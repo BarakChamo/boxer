@@ -3,12 +3,17 @@ package box
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BarakChamo/boxer/internal/vm"
@@ -63,11 +68,7 @@ func (e *Env) buildImage() (string, error) {
 	// is built or stored twice.
 	base := e.buildTag()
 	tag := e.scopeTag()
-	bin := BuildBin
-	switch e.Cfg.Backend {
-	case "docker", "podman", "container":
-		bin = e.Cfg.Backend
-	}
+	bin := builderBin(e.Cfg.Backend)
 	if _, err := exec.LookPath(bin); err != nil {
 		fix := "install " + bin
 		if e.Cfg.Backend == "smolvm" || e.Cfg.Backend == "" {
@@ -76,7 +77,20 @@ func (e *Env) buildImage() (string, error) {
 		return "", e.fail(&Error{Reason: "build needs " + bin + " on the host, and it is not on PATH", Cause: "BUILD_FAILED", Scope: e.Scope, Fix: fix})
 	}
 	fmt.Fprintf(e.Stderr, "boxer: building %s from %s\n", tag, rel(e.Scope.Root, dockerfile))
+	// Which worktree the tag is for, so gc can tell a tag whose worktree is gone from one that is
+	// only between sandboxes.
+	recordBuild(e.Scope.Key, e.Scope.Root)
+	existed := exec.Command(bin, "image", "inspect", tag).Run() == nil
 	if err := e.hostRun(bin, "build", "-t", tag, "-f", dockerfile, context); err != nil {
+		var intr *vm.Interrupted
+		if errors.As(err, &intr) {
+			// A builder that got as far as tagging left a tag nothing will use. One from an
+			// earlier build is the sandbox's image, and stays.
+			if !existed {
+				removeTag(bin, tag)
+			}
+			return "", err
+		}
 		return "", e.fail(&Error{Reason: "image build failed: " + err.Error(), Cause: "BUILD_FAILED", Scope: e.Scope,
 			Fix: "run `" + bin + " build -f " + rel(e.Scope.Root, dockerfile) + " " + rel(e.Scope.Root, context) + "` to see the whole error"})
 	}
@@ -106,6 +120,10 @@ func (e *Env) buildImage() (string, error) {
 	tmp := fmt.Sprintf("%s.%d.part", archive, os.Getpid()) // two creates saving at once each get their own
 	if err := e.hostRun(bin, "save", "-o", tmp, tag); err != nil {
 		_ = os.Remove(tmp)
+		var intr *vm.Interrupted
+		if errors.As(err, &intr) {
+			return "", err
+		}
 		return "", e.fail(&Error{Reason: "saving the built image: " + err.Error(), Cause: "BUILD_FAILED", Scope: e.Scope, Fix: "boxer doctor"})
 	}
 	if err := os.Rename(tmp, archive); err != nil {
@@ -136,10 +154,113 @@ func mtime(p string) time.Time {
 	return time.Time{}
 }
 
+// hostRun runs a builder on the host and passes an interrupt on to it. It runs in a process group
+// of its own, so a signal only boxer was sent (an orchestrator's SIGTERM, a kill) still reaches
+// it: boxer used to wait out the whole build. The group is killed if the signal has not ended it
+// within vm.KillAfter, or at a second signal, and the caller gets *vm.Interrupted.
 func (e *Env) hostRun(bin string, args ...string) error {
 	cmd := exec.Command(bin, args...)
 	cmd.Stdout, cmd.Stderr = e.Stderr, e.Stderr
-	return cmd.Run()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if e.sigs != nil { // the second signal is this function's to answer
+		e.sigs.guest.Add(1)
+		defer e.sigs.guest.Add(-1)
+	}
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case s := <-sigs:
+		sig, _ := s.(syscall.Signal)
+		group := -cmd.Process.Pid
+		_ = syscall.Kill(group, sig)
+		select {
+		case <-done:
+		case <-sigs:
+			_ = syscall.Kill(group, syscall.SIGKILL)
+			<-done
+		case <-time.After(vm.KillAfter):
+			_ = syscall.Kill(group, syscall.SIGKILL)
+			<-done
+		}
+		return &vm.Interrupted{Signal: sig}
+	}
+}
+
+// builderBin is the program that builds `build` for a backend: the container runtimes build into
+// their own store, and smolvm boots an archive BuildBin saved.
+func builderBin(backend string) string {
+	switch backend {
+	case "docker", "podman", "container":
+		return backend
+	}
+	return BuildBin
+}
+
+// removeTag removes one image tag, best effort: a tag already gone is fine.
+func removeTag(bin, tag string) {
+	verb := []string{"image", "rm", tag}
+	if bin == "container" {
+		verb = []string{"image", "delete", tag}
+	}
+	_ = exec.Command(bin, verb...).Run()
+}
+
+// buildRecord is where the worktree a scope's build tag was made for is written down.
+func buildRecord(key string) string { return filepath.Join(stateRoot(), "builds", key) }
+
+func recordBuild(key, root string) {
+	if err := os.MkdirAll(filepath.Dir(buildRecord(key)), 0o755); err == nil {
+		_ = os.WriteFile(buildRecord(key), []byte(root), 0o644)
+	}
+}
+
+// buildTagPattern is a per-scope build tag: the Dockerfile's hash, then the scope key's.
+var buildTagPattern = regexp.MustCompile(`^boxer-[0-9a-f]{12}-([0-9a-f]{12})$`)
+
+// StaleBuildTags lists the per-scope build tags in backend's builder whose scope has no sandbox in
+// live and whose worktree is gone, or was never recorded. An interrupted build, or a create that
+// failed after its build, left them, and `down` removes only the tag of a sandbox it deletes. A
+// builder that is not installed or does not answer has none to give.
+func StaleBuildTags(backend string, live map[string]bool) (bin string, tags []string) {
+	bin = builderBin(backend)
+	args := []string{"image", "ls", "--format", "{{.Repository}}:{{.Tag}}"}
+	if bin == "container" {
+		args = []string{"image", "list", "-q"}
+	}
+	out, err := exec.Command(bin, args...).Output()
+	if err != nil {
+		return bin, nil
+	}
+	for _, ref := range strings.Fields(string(out)) {
+		tag := plainTag(ref)
+		m := buildTagPattern.FindStringSubmatch(tag)
+		if m == nil || live["sb-"+m[1]] || slices.Contains(tags, tag) {
+			continue
+		}
+		if root, err := os.ReadFile(buildRecord("sb-" + m[1])); err == nil && len(root) > 0 {
+			if _, err := os.Stat(string(root)); !os.IsNotExist(err) {
+				continue // its worktree is still there, and may build again
+			}
+		}
+		tags = append(tags, tag)
+	}
+	return bin, tags
+}
+
+// RemoveBuildTag removes a tag StaleBuildTags named, and its record.
+func RemoveBuildTag(bin, tag string) {
+	removeTag(bin, tag)
+	if m := buildTagPattern.FindStringSubmatch(tag); m != nil {
+		_ = os.Remove(buildRecord("sb-" + m[1]))
+	}
 }
 
 func rel(root, p string) string {
@@ -190,11 +311,7 @@ func (e *Env) forgetBuildTag(was string) {
 	if e.Cfg.Build == "" {
 		return
 	}
-	bin := BuildBin
-	switch e.Cfg.Backend {
-	case "docker", "podman", "container":
-		bin = e.Cfg.Backend
-	}
+	bin := builderBin(e.Cfg.Backend)
 	tags := []string{e.scopeTag()}
 	// podman reports the image as localhost/boxer-…:latest and Apple container as boxer-…:latest,
 	// which never equalled the plain tag, so every rebuild there left the old one behind.
@@ -207,10 +324,7 @@ func (e *Env) forgetBuildTag(was string) {
 		if e.built != "" && tag == plainTag(e.built) {
 			continue
 		}
-		verb := []string{"image", "rm", tag}
-		if bin == "container" {
-			verb = []string{"image", "delete", tag}
-		}
-		_ = exec.Command(bin, verb...).Run() // best effort: a tag already gone is fine
+		removeTag(bin, tag)
 	}
+	_ = os.Remove(buildRecord(e.Scope.Key))
 }
