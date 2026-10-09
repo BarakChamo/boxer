@@ -23,6 +23,17 @@ export PATH
 BOXER_SHIM=1 exec boxer run -- %[1]s "$@"
 `
 
+// pruned are the program shims every release has written, this one first: a file is pruned only
+// when it is one of them, byte for byte, for its own name. A marker anywhere in a file, as prune
+// once looked for, deleted a user's script that mentioned it, and a shim the user has edited is
+// theirs now.
+var pruned = []string{template,
+	// 1.4.1
+	"#!/bin/sh\n# boxer shim: %[1]s runs inside the sandbox for this worktree.\nd=$(cd \"$(dirname \"$0\")\" && pwd)\nnew=; IFS=:; for p in $PATH; do [ \"$p\" = \"$d\" ] || new=\"${new:+$new:}$p\"; done; unset IFS\nPATH=$new\nexport PATH\nBOXER_SHIM=1 exec boxer run -- %[1]s \"$@\"\n",
+	// 0.1.0 to 1.4.0
+	"#!/bin/sh\n# boxer shim: %[1]s runs inside the sandbox for this worktree.\nd=$(cd \"$(dirname \"$0\")\" && pwd)\nnew=; IFS=:; for p in $PATH; do [ \"$p\" = \"$d\" ] || new=\"${new:+$new:}$p\"; done; unset IFS\nPATH=$new\nexport PATH\nexec boxer run -- %[1]s \"$@\"\n",
+}
+
 // Marker names a directory as boxer's own shims. boxer drops any PATH entry containing it before
 // spawning anything, because a shim it resolves itself is a shim that calls back into boxer: the
 // smolvm launcher runs `uname`, and with a `uname` shim on PATH that became `boxer run -- uname`
@@ -70,16 +81,20 @@ func Install(dir string, programs []string) ([]string, error) {
 		return written, err
 	}
 	// A program taken out of the list keeps its old shim otherwise, and taking `node` out is what
-	// the docs advise when a node-based harness breaks. Only a regular file carrying the program
-	// shim's marker line goes; anything else in the directory is someone's, and a symlink is never
-	// followed to find out.
+	// the docs advise when a node-based harness breaks. Only a regular file that is a program shim
+	// a release wrote for that name goes; anything else in the directory is someone's, and a
+	// symlink is never followed to find out.
 	if ents, err := os.ReadDir(dir); err == nil {
 		for _, e := range ents {
 			if _, ok := files[e.Name()]; ok || !e.Type().IsRegular() {
 				continue
 			}
-			if b, err := readSmall(filepath.Join(dir, e.Name())); err == nil && bytes.HasPrefix(secondLine(b), []byte(shimMarker)) {
-				_ = os.Remove(filepath.Join(dir, e.Name()))
+			b, err := readSmall(filepath.Join(dir, e.Name()))
+			for _, t := range pruned {
+				if err == nil && string(b) == fmt.Sprintf(t, e.Name()) {
+					_ = os.Remove(filepath.Join(dir, e.Name()))
+					break
+				}
 			}
 		}
 	}

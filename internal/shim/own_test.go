@@ -1,6 +1,7 @@
 package shim
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,23 +80,32 @@ func TestInstallNeverReplacesFilesItDoesNotOwn(t *testing.T) {
 	}
 }
 
-// Prune goes by the marker line, so a shim an older release wrote goes too, and a symlink is never
-// followed to decide.
-func TestPruneGoesByMarker(t *testing.T) {
+// Prune takes a shim this or an older release wrote, and nothing else: a user's script that carries
+// the marker text, or a shim the user edited, stays, and a symlink is never followed to decide.
+func TestPruneTakesOnlyBoxersShims(t *testing.T) {
 	bin := t.TempDir()
-	old := "#!/bin/sh\n# boxer shim: yarn runs inside the sandbox.\nexec boxer run -- yarn\n"
-	os.WriteFile(filepath.Join(bin, "yarn"), []byte(old), 0o755)
+	write := func(name, body string) { os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755) }
+	write("yarn", fmt.Sprintf(pruned[2], "yarn"))
+	write("pip", fmt.Sprintf(pruned[1], "pip"))
+	write("cargo", fmt.Sprintf(template, "cargo"))
+	write("mine", "#!/bin/sh\necho hi\n# boxer shim: is what boxer writes\n")
+	write("edited", strings.Replace(fmt.Sprintf(template, "edited"), "exec boxer", "echo wrapped; exec boxer", 1))
+	write("renamed", fmt.Sprintf(template, "npm"))
 	elsewhere := filepath.Join(t.TempDir(), "pnpm")
-	os.WriteFile(elsewhere, []byte(old), 0o755)
+	os.WriteFile(elsewhere, []byte(fmt.Sprintf(template, "pnpm")), 0o755)
 	os.Symlink(elsewhere, filepath.Join(bin, "pnpm"))
 	if _, err := Install(bin, []string{"go"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(bin, "yarn")); err == nil {
-		t.Fatal("an old boxer shim was not pruned")
+	for _, n := range []string{"yarn", "pip", "cargo"} {
+		if _, err := os.Stat(filepath.Join(bin, n)); err == nil {
+			t.Errorf("boxer's shim %s was not pruned", n)
+		}
 	}
-	if _, err := os.Lstat(filepath.Join(bin, "pnpm")); err != nil {
-		t.Fatal("a symlink was pruned")
+	for _, n := range []string{"mine", "edited", "renamed", "pnpm"} {
+		if _, err := os.Lstat(filepath.Join(bin, n)); err != nil {
+			t.Errorf("%s is not boxer's shim and was pruned", n)
+		}
 	}
 }
 
