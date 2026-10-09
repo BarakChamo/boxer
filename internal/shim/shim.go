@@ -2,11 +2,14 @@
 package shim
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/BarakChamo/boxer/internal/config"
 )
 
 // template removes the shim directory from PATH before handing off, so nothing boxer or smolvm
@@ -53,39 +56,123 @@ func SanitizePath(path string) string {
 // still running two days later. An interactive guest shell is `boxer-bash` (InstallShell) for
 // exactly this reason; the wildcard `*` is a policy for the hook, not a list of programs.
 func Install(dir string, programs []string) ([]string, error) {
-	if err := mark(dir, Marker); err != nil {
-		return nil, err
-	}
-	var written []string
+	var names []string
+	files := map[string][]byte{}
 	for _, p := range programs {
 		if p == "*" || p == "boxer" || p == "smolvm" || p == "sh" || p == "bash" || filepath.Base(p) != p {
 			continue
 		}
-		path := filepath.Join(dir, p)
-		if err := os.WriteFile(path, []byte(fmt.Sprintf(template, p)), 0o755); err != nil {
-			return written, err
-		}
-		written = append(written, path)
+		names = append(names, p)
+		files[p] = []byte(fmt.Sprintf(template, p))
+	}
+	written, err := place(dir, Marker, names, files)
+	if err != nil {
+		return written, err
 	}
 	// A program taken out of the list keeps its old shim otherwise, and taking `node` out is what
-	// the docs advise when a node-based harness breaks. Only a file that is exactly boxer's shim
-	// for its own name goes; anything else in the directory is someone's.
-	keep := map[string]bool{}
-	for _, w := range written {
-		keep[filepath.Base(w)] = true
-	}
+	// the docs advise when a node-based harness breaks. Only a regular file carrying the program
+	// shim's marker line goes; anything else in the directory is someone's, and a symlink is never
+	// followed to find out.
 	if ents, err := os.ReadDir(dir); err == nil {
 		for _, e := range ents {
-			name := e.Name()
-			if keep[name] || name == Marker || e.IsDir() {
+			if _, ok := files[e.Name()]; ok || !e.Type().IsRegular() {
 				continue
 			}
-			if b, err := os.ReadFile(filepath.Join(dir, name)); err == nil && string(b) == fmt.Sprintf(template, name) {
-				_ = os.Remove(filepath.Join(dir, name))
+			if b, err := readSmall(filepath.Join(dir, e.Name())); err == nil && bytes.Contains(b, []byte(shimMarker)) {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
 			}
 		}
 	}
 	return written, nil
+}
+
+// The second line of each kind of file boxer writes here, which is how it knows a file is its own.
+// A bin directory is shared ground: a harness's native installer and Homebrew put a symlink to the
+// real binary there, and writing through one replaced the harness itself with a shim.
+const (
+	shimMarker    = "\n# boxer shim: "
+	harnessMarker = "\n# boxer harness shim: "
+	shellMarker   = "\n# boxer shell wrapper: "
+)
+
+// owned returns nil when path may be written: it is absent, or it is a file boxer wrote (a regular
+// file with one of the markers above, or a symlink to one, which is replaced rather than written
+// through). Anything else is refused with the reason.
+func owned(path string) error {
+	fi, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	ours := func() bool {
+		b, err := readSmall(path)
+		return err == nil && (bytes.Contains(b, []byte(shimMarker)) || bytes.Contains(b, []byte(harnessMarker)) || bytes.Contains(b, []byte(shellMarker)))
+	}
+	what := "a file boxer did not write"
+	switch {
+	case fi.Mode()&os.ModeSymlink != 0:
+		if ours() {
+			return nil
+		}
+		what = "a symlink boxer did not make (an installer's link to the real program, perhaps)"
+	case !fi.Mode().IsRegular():
+		what = "not a regular file"
+	case ours():
+		return nil
+	}
+	return fmt.Errorf("boxer: %s already exists and is %s; boxer never replaces a file it does not own\nfix: give the shims a directory of their own: run the same `boxer shim install` with %s (or another empty directory) as the directory, and put it first on PATH", path, what, DefaultDir())
+}
+
+// readSmall reads a file without blocking on a FIFO; a file too large to be a shim is not one.
+func readSmall(path string) ([]byte, error) {
+	return config.ReadGuestFile(path, "", 64<<10)
+}
+
+// place checks every name in dir before writing any, then writes each through a temporary file
+// renamed over the old one, so a symlink is replaced rather than followed. It returns the paths
+// written.
+func place(dir, marker string, names []string, files map[string][]byte) ([]string, error) {
+	for _, n := range names {
+		if err := owned(filepath.Join(dir, n)); err != nil {
+			return nil, err
+		}
+	}
+	if err := mark(dir, marker); err != nil {
+		return nil, err
+	}
+	var written []string
+	for _, n := range names {
+		path := filepath.Join(dir, n)
+		if err := replace(path, files[n]); err != nil {
+			return written, err
+		}
+		written = append(written, path)
+	}
+	return written, nil
+}
+
+// replace writes data to path as a new executable file renamed into place.
+func replace(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(f.Name(), 0o755)
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
 
 // harnessTemplate also declares the agent kind for a multiplexer that classifies a pane by the
@@ -106,18 +193,11 @@ exec boxer shell %[1]s -- "$@"
 // InstallHarness writes shims named after harness binaries that exec `boxer shell <name>`, so an
 // orchestrator that spawns the harness by name lands inside the guest.
 func InstallHarness(dir string, names []string) ([]string, error) {
-	if err := mark(dir, HarnessMarker); err != nil {
-		return nil, err
-	}
-	var written []string
+	files := map[string][]byte{}
 	for _, n := range names {
-		path := filepath.Join(dir, n)
-		if err := os.WriteFile(path, []byte(fmt.Sprintf(harnessTemplate, n)), 0o755); err != nil {
-			return written, err
-		}
-		written = append(written, path)
+		files[n] = []byte(fmt.Sprintf(harnessTemplate, n))
 	}
-	return written, nil
+	return place(dir, HarnessMarker, names, files)
 }
 
 // DefaultDir is where `boxer shim install` writes without an argument.
@@ -180,11 +260,11 @@ exec sh "$@"' boxer-bash "$@"
 
 // InstallShell writes dir/boxer-bash and returns its path.
 func InstallShell(dir string) (string, error) {
-	if err := mark(dir, HarnessMarker); err != nil {
+	written, err := place(dir, HarnessMarker, []string{"boxer-bash"}, map[string][]byte{"boxer-bash": []byte(shellTemplate)})
+	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, "boxer-bash")
-	return path, os.WriteFile(path, []byte(shellTemplate), 0o755)
+	return written[0], nil
 }
 
 // HarnessMarker names a directory of harness shims or boxer-bash. It is a marker of its own: the
