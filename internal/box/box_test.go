@@ -1635,7 +1635,7 @@ func TestAChangedCreateTimeSettingIsNamed(t *testing.T) {
 	if _, err := e2.Ensure(true, false); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(errb.String(), "changed mount_at, network since") || !strings.Contains(errb.String(), "fix: boxer up --recreate") {
+	if !strings.Contains(errb.String(), "differs from the one this sandbox was created with (mount_at, network)") || !strings.Contains(errb.String(), "fix: boxer up --recreate") {
 		t.Fatalf("no drift warning:\n%s", errb.String())
 	}
 	if e2.MountAt() != was {
