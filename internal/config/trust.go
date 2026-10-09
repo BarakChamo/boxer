@@ -27,7 +27,9 @@ import (
 // the operator set (boxer's default, the user's own boxer.toml, a BOXER_* variable), which the
 // guest cannot write. Each key is held under its own condition (SafeFallback): an enforcement key
 // only when it loosens the operator's, a list of host paths or names only when it adds to theirs,
-// and a few, such as prep and build, on any change at all; everything else (image, cpus, tasks,
+// and a few, such as prep and build, on any change at all; an image only when it is a local path,
+// and min_free_gb only when it lowers the operator's margin. Everything else (a registry image,
+// cpus and memory, which only size the sandbox, tasks,
 // ready) takes effect without a prompt.
 
 // LoadOperator is the configuration the person running boxer set outside any repository: boxer's
@@ -35,6 +37,13 @@ import (
 // so they are what a held-back key falls back to.
 func LoadOperator() (Config, error) {
 	return LoadFiles(userFile())
+}
+
+// LocalImage reports an image that names a path on this machine rather than a registry reference:
+// the paths box.IsLocalImage treats as a `docker save` archive or a rootfs directory.
+func LocalImage(image string) bool {
+	return image == "-" || strings.HasPrefix(image, "./") || strings.HasPrefix(image, "../") ||
+		strings.HasPrefix(image, "/") || strings.HasPrefix(image, "~/")
 }
 
 // HostDigest is a hash of the values a change to which could reach the host. It is stable across
@@ -85,6 +94,14 @@ func (c Config) HostDigest() string {
 	add("idle_timeout", c.IdleTimeout)
 	add("packs_keep_last", fmt.Sprint(c.PacksKeepLast))
 	add("auto_reclaim", fmt.Sprint(c.AutoReclaim), c.ReclaimEvery)
+	// Added only when they can be held, so a configuration approved before they were held keeps
+	// its approval.
+	if LocalImage(c.Image) {
+		add("image", c.Image)
+	}
+	if c.MinFreeGB != Defaults().MinFreeGB {
+		add("min_free_gb", fmt.Sprint(c.MinFreeGB))
+	}
 	for _, name := range c.harnessNamesSorted() {
 		h := c.Harness[name]
 		add("harness."+name, h.Mode, h.Enforcement, h.Isolation)
@@ -175,6 +192,11 @@ func (c Config) SafeFallback(base Config) (Config, []string) {
 		out.Build, out.BuildContext = base.Build, base.BuildContext
 	})
 	hold("smolfile", c.Smolfile != base.Smolfile, func() { out.Smolfile = base.Smolfile })
+	// A local image (a rootfs directory, a `docker save` archive) is a host path the backend reads
+	// and boots, as a mount hands one over; an image pulled from a registry is not held.
+	hold("image", c.Image != base.Image && LocalImage(c.Image), func() { out.Image = base.Image })
+	// min_free_gb is the host's disk margin boxer will not spend on its cache; 0 switches it off.
+	hold("min_free_gb", c.MinFreeGB < base.MinFreeGB, func() { out.MinFreeGB = base.MinFreeGB })
 	hold("cache", c.Cache.Enabled && (!base.Cache.Enabled || !sameList(c.Cache.Managers, base.Cache.Managers)),
 		func() { out.Cache = base.Cache })
 	hold("secrets", !within(c.Secrets, base.Secrets), func() { out.Secrets = base.Secrets })
@@ -229,13 +251,18 @@ func (c Config) SafeFallback(base Config) (Config, []string) {
 		}
 	}
 	hold("passthrough", !sameList(keptPass, c.Passthrough), func() { out.Passthrough = keptPass })
-	// Network no wider than the operator's, and no hosts the operator did not allow.
-	hold("network", networkRank[c.Network.Mode] > networkRank[base.Network.Mode] ||
-		!within(c.Network.AllowHosts, base.Network.AllowHosts) || !within(c.Network.AllowPresets, base.Network.AllowPresets),
+	// Network no wider than the operator's, and no hosts the operator did not allow. Hosts only
+	// count under "allowlist": with the network on or off they do nothing, and holding them there
+	// warned about a key with no effect.
+	wider := networkRank[c.Network.Mode] > networkRank[base.Network.Mode]
+	mode := c.Network.Mode
+	if wider {
+		mode = base.Network.Mode
+	}
+	hold("network", wider || mode == "allowlist" &&
+		(!within(c.Network.AllowHosts, base.Network.AllowHosts) || !within(c.Network.AllowPresets, base.Network.AllowPresets)),
 		func() {
-			if networkRank[c.Network.Mode] > networkRank[base.Network.Mode] {
-				out.Network.Mode = base.Network.Mode
-			}
+			out.Network.Mode = mode
 			out.Network.AllowHosts, out.Network.AllowPresets = base.Network.AllowHosts, base.Network.AllowPresets
 		})
 	// "inside" mounts every harness's config directory from the host, credentials included, and
@@ -270,6 +297,7 @@ func (c Config) Proposed(key string) string {
 		"intercept": c.Intercept, "passthrough": c.Passthrough,
 		"network":     m{"mode": c.Network.Mode, "allow_hosts": c.Network.AllowHosts, "allow_presets": c.Network.AllowPresets},
 		"integration": c.Integration, "network.dns": c.Network.DNS, "harness": harness,
+		"image": c.Image, "min_free_gb": c.MinFreeGB,
 	}[key]
 	if !ok {
 		return ""

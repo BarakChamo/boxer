@@ -2,6 +2,7 @@ package config
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -69,6 +70,10 @@ func TestSafeFallbackHoldsBackWhatReachesTheHost(t *testing.T) {
 		"smolfile":           func(c *Config) { c.Smolfile = "Smolfile" },
 		"integration":        func(c *Config) { c.Integration = "inside" },
 		"network.dns":        func(c *Config) { c.Network.DNS = "203.0.113.9" },
+		// Found by the fourth pre-launch round: a local image is a host path smolvm boots, and
+		// min_free_gb = 0 switches off the host's disk margin.
+		"image":       func(c *Config) { c.Image = "~/" },
+		"min_free_gb": func(c *Config) { c.MinFreeGB = 0 },
 	} {
 		c := Defaults()
 		set(&c)
@@ -90,6 +95,33 @@ func TestSafeFallbackHoldsBackWhatReachesTheHost(t *testing.T) {
 	c.Backend, c.Isolation = "smolvm", "session"
 	if _, changed := c.SafeFallback(base); len(changed) != 0 {
 		t.Fatalf("a tightening must not be held back: %v", changed)
+	}
+}
+
+// Keys with no effect are not held: allow_hosts does nothing with the network on, and a registry
+// image or a larger margin reaches nothing on the host. Holding allow_hosts there warned that the
+// network was held back when nothing about it would change.
+func TestSafeFallbackIgnoresKeysWithNoEffect(t *testing.T) {
+	base := Defaults()
+	base.Network.Mode = "on"
+	c := base
+	c.Network.AllowHosts = []string{"example.com"}
+	c.Image = "node:24"
+	c.MinFreeGB = base.MinFreeGB + 1
+	if _, changed := c.SafeFallback(base); len(changed) != 0 {
+		t.Fatalf("held back %v", changed)
+	}
+	c = Defaults()
+	c.Network.Mode = "on"
+	c.Network.AllowHosts = []string{"example.com"}
+	if fb, changed := c.SafeFallback(Defaults()); !slices.Equal(changed, []string{"network"}) ||
+		fb.Network.Mode != Defaults().Network.Mode || len(fb.Network.AllowHosts) != 0 {
+		t.Fatalf("a wider network falls back with the operator's hosts: %v %+v", changed, fb.Network)
+	}
+	c = Defaults()
+	c.Image = "-"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "stdin") {
+		t.Fatalf("image = \"-\" must be refused: %v", err)
 	}
 }
 

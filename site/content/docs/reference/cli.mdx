@@ -383,15 +383,18 @@ person who has seen the configuration runs this. Each key is held under its own 
 | Held back when the repository's value | Keys |
 | --- | --- |
 | differs from yours at all | `prep` (`commands` or `target`), `build`, `smolfile`, `network.dns`, `telemetry.path`, `telemetry.endpoint`, `[harness.*]`, and `[urls]` while it is on |
-| adds an entry yours does not have | `mounts`, `secrets`, `env_passthrough`, `network.ports`, `passthrough`, `network.allow_hosts`, `network.allow_presets`, and each `devcontainer.json` `${localEnv:NAME}` |
-| turns it on, or changes its managers, where yours is off | `cache` |
-| loosens yours | `mode = "off"`, an `enforcement` of `hook` or `audit` when yours is stricter, `on_sandbox_unavailable = "passthrough"`, a container `backend`, `isolation = "repo"`, `integration = "inside"`, an `intercept` missing one of yours, a wider `network.mode`, a shorter `idle_timeout` or `reclaim_every`, a smaller `packs_keep_last`, and `auto_reclaim = true` when yours is off |
+| adds an entry yours does not have | `mounts`, `secrets`, `env_passthrough`, `network.ports`, `passthrough`, `network.allow_hosts` and `network.allow_presets` (only when the network is `allowlist`; with it `on` or `off` they do nothing), and each `devcontainer.json` `${localEnv:NAME}` |
+| is a local path that differs from yours | `image` (`./`, `../`, `/` or `~/`: smolvm boots a host directory or archive) |
+| turns it on where yours is off, or has managers other than yours | `cache` |
+| loosens yours | `mode = "off"`, a lower `min_free_gb`, an `enforcement` of `hook` or `audit` when yours is stricter, `on_sandbox_unavailable = "passthrough"`, a container `backend`, `isolation = "repo"`, `integration = "inside"`, an `intercept` missing one of yours, a wider `network.mode`, a shorter `idle_timeout` or `reclaim_every`, a smaller `packs_keep_last`, and `auto_reclaim = true` when yours is off |
 
 That includes the first configuration in a fresh clone. Until then the sandbox still runs, with
 your own values for those keys (boxer's defaults, `~/.config/boxer/boxer.toml`, `BOXER_*`
 variables), which are never held back. A value outside those conditions, such as a longer
-`idle_timeout` or a dropped mount, and every other key (`image`, `cpus`, `tasks`, `ready`), takes
-effect without approval.
+`idle_timeout` or a dropped mount, and every other key (a registry `image`, `cpus`, `memory`,
+`tasks`, `ready`), takes effect without approval. `cpus` and `memory`, and a devcontainer's
+`hostRequirements` that set them, only size the sandbox: they reach no host path, command or
+shared name, so they are not held.
 [Security](/docs/concepts/security#repository-configuration-is-executable-input) says what each key
 reaches.
 

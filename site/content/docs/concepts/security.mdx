@@ -163,8 +163,8 @@ The worktree is mounted read-write, so code in the sandbox — the agent, or an 
 triggers — can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. So a
 repository's files are not trusted to set the keys that reach the host or loosen the sandbox:
 
-- `prep`, `mounts`, `build`, `smolfile`, `cache`, `network.ports` and `integration = "inside"`, which
-  run host commands, hand the sandbox host paths (inside mode mounts every harness's config
+- `prep`, `mounts`, `build`, `smolfile`, `cache`, `network.ports`, an `image` that is a local path
+  and `integration = "inside"`, which run host commands, hand the sandbox host paths (inside mode mounts every harness's config
   directory, credentials included) or publish its ports on the host
 - `mode = "off"`, an `enforcement` weaker than yours (`hook`, which lets PATH shims run an
   intercepted program on the host, or `audit`; `shim` and `both` are not held),
@@ -179,7 +179,8 @@ repository's files are not trusted to set the keys that reach the host or loosen
   until approved, each resolves as if the host had no such variable, to the file's own default
 - a shorter `idle_timeout` or a smaller `packs_keep_last`, which decide when `boxer gc` deletes the
   packs every repository on the host shares, and `auto_reclaim = true` (when yours is off) or a
-  shorter `reclaim_every`, which decide whether and how often ordinary commands run that sweep
+  shorter `reclaim_every`, which decide whether and how often ordinary commands run that sweep, and
+  a lower `min_free_gb`, the disk margin boxer keeps free on the host
 
 Each is held back until a person approves the configuration with
 [`boxer trust`](/docs/reference/cli#boxer-trust). That includes the first configuration in a fresh
@@ -191,10 +192,12 @@ Not every change is held. `prep`, `build`, `smolfile`, `network.dns`, `telemetry
 `telemetry.endpoint`, `[harness.*]` and `[urls]` while it is on are held on any change from your
 value, a tightening included. `mounts`, `secrets`, `env_passthrough`, `network.ports`,
 `passthrough`, `allow_hosts`, `allow_presets` and `${localEnv:NAME}` are held only when the file adds
-an entry you do not have; dropping one is not held. `cache` is held when the file turns it on or
-changes its managers while yours is off. The rest are held only when they loosen yours: a narrower
+an entry you do not have; dropping one is not held, and `allow_hosts` and `allow_presets` are not
+held at all unless the network is `allowlist`, the only mode they change. A local-path `image` is
+held on any change from yours. `cache` is held when the file turns it on while yours is off, or has
+it on with managers other than yours, whether yours is on or off. The rest are held only when they loosen yours: a narrower
 `intercept`, a wider `network.mode`, a weaker `mode`, `enforcement`, `on_sandbox_unavailable`,
-`backend`, `isolation` or `integration`, and the reclaim settings above. The
+`backend`, `isolation` or `integration`, a lower `min_free_gb`, and the reclaim settings above. The
 [`boxer trust`](/docs/reference/cli#boxer-trust) reference has the same conditions as a table.
 
 A repository's `boxer.toml` or `devcontainer.json` that is a link to a file outside the repository,

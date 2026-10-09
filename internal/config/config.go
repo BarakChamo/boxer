@@ -1064,6 +1064,11 @@ func (c Config) Validate() error {
 	if strings.ContainsFunc(c.Image, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
 		return fmt.Errorf("image = %q; an image reference or path cannot hold spaces or control characters", c.Image)
 	}
+	// "-" had smolvm read the image from boxer's stdin, which is the hook's event, the MCP stream
+	// or the command's own input: boxer would consume it, or hang waiting on a terminal.
+	if c.Image == "-" {
+		return fmt.Errorf("image = \"-\"; boxer cannot read an image from stdin, which its commands use for themselves: save it to a file and give that path")
+	}
 	for _, m := range c.Mounts {
 		if _, guest, ok := strings.Cut(m, ":"); !ok || !strings.HasPrefix(guest, "/") {
 			return fmt.Errorf("mounts entry %q: want host:/guest/path or host:/guest/path:ro, the guest path absolute", m)

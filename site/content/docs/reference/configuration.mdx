@@ -291,8 +291,11 @@ network.mode = "on"
 `string`, default `""`. Env `BOXER_IMAGE`.
 
 The guest image: an OCI reference, or a local `docker save` archive or rootfs directory given as a
-path starting `./`, `../`, `/` or `~/`, or `-` for stdin, with no whitespace. A local image is not pulled. When empty, boxer
-picks the image from the first lockfile found in the worktree.
+path starting `./`, `../`, `/` or `~/`, with no whitespace. A local image is not pulled. A
+repository's local-path image is a host path smolvm boots, so it is held back until
+[`boxer trust`](/docs/reference/cli#boxer-trust) approves it. `-` (stdin) is refused: boxer's
+commands use stdin themselves. When empty, boxer picks the image from the first lockfile found in
+the worktree.
 
 | Lockfile | Image |
 | --- | --- |
@@ -939,7 +942,8 @@ idle_action = "delete"
 `float`, default `5`.
 
 The free disk space boxer keeps, in GB. Below it, boxer skips writing a pack and pulls the image instead, and
-`boxer doctor` warns. `0` turns the check off.
+`boxer doctor` warns. `0` turns the check off. A repository's value lower than yours is held back
+until [`boxer trust`](/docs/reference/cli#boxer-trust) approves it.
 
 ```toml
 min_free_gb = 20
