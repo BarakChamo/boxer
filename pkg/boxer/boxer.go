@@ -27,7 +27,8 @@ type Scope = scope.Scope
 // Error is boxer's agent-readable refusal: Reason, Cause (a stable code), Fix, and Scope.
 type Error = box.Error
 
-// RunOpts controls Run: the three streams and whether to request a TTY.
+// RunOpts controls Run: the three streams, whether to request a TTY, a timeout (zero for none;
+// one that ends the run exits 124) and the [tasks] name to record.
 type RunOpts = box.RunOpts
 
 // Options selects the harness configuration layer and the identity used by session and
@@ -45,7 +46,9 @@ type Box struct {
 
 // Open resolves the sandbox for cwd (the process working directory when empty). The error is a
 // *Error when boxer refused (no repository, worktree required, scope unresolved, a configuration
-// that does not load: CONFIG_INVALID).
+// that does not load: CONFIG_INVALID, or UNTRUSTED_CONFIG when the repository sets a backend that
+// is held back until a person runs `boxer trust` and the one boxer would use meanwhile is not
+// installed).
 func Open(cwd string, o Options) (*Box, error) {
 	e, err := box.Resolve(cwd, o.Harness, scope.Identity{SessionID: o.SessionID, AgentID: o.AgentID})
 	var berr *Error

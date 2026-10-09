@@ -30,7 +30,9 @@ Either form prints one indented JSON document on stdout. These commands have a J
 | [`capsule inspect`](#boxer-capsule-inspect---json) | An object |
 | [`watch`](#watching) | One object per line |
 
-`up` and `run` accept `--json` for the [refusal](#errors) only. Fields are snake_case. Fields are added, never renamed or removed. Ignore fields you do not know.
+`up` and `run` accept `--json` for the [refusal](#errors) only. On success `up --json` still prints
+its human line (`boxer: <name> running ...`) on stdout, not JSON: read the exit code, then
+[`status --json`](#boxer-status---json) for the sandbox. Fields are snake_case. Fields are added, never renamed or removed. Ignore fields you do not know.
 
 ## `boxer status --json`
 
@@ -296,6 +298,7 @@ The manifest, with the same field names as `capsule.toml`. Empty optional fields
 | `3` | For `status`, `url` and `open`, the sandbox exists and is stopped |
 | `4` | For `status`, `url` and `open`, no sandbox exists for this scope |
 | *n* | For `run`, the command's own exit code |
+| `124` | For `run`, a task ran past its `timeout` and was stopped, as `timeout(1)` reports it |
 | `127` | For `run` under `on_sandbox_unavailable = "passthrough"`, the program could not be started on the host |
 | `130`, `143` | For `run`, `up` and `restart`, boxer was interrupted (`SIGINT`, `SIGTERM`) |
 
@@ -328,7 +331,8 @@ Check the exit code before parsing stdout.
 
 `cause` is a stable identifier. `reason` and `fix` are for people. A `boxer.toml` or
 `devcontainer.json` that does not load has `cause` `CONFIG_INVALID`, a `reason` that names the file
-(or `BOXER_*` variable) and the key, and a `fix`, but no `scope`, because none was resolved. Any
+(or `BOXER_*` variable) and the key, a `fix`, and a `scope` whose fields are empty, because none
+was resolved. Any
 other error that is not a boxer refusal has only `reason`. The same refusal is the text of a
 failed [MCP tool call](/docs/reference/mcp#tools) and a `*boxer.Error` in
 [Go](/docs/reference/go#error).

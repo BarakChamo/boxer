@@ -205,8 +205,9 @@ or is not a regular file (a FIFO would block every command that reads it), or is
 is refused without being read. The file boxer checks is the one it reads, so swapping the path for
 a link between the check and the read does not get an outside file read. Test reports
 (`[results] auto`, a task's `junit`) are read only from regular files inside the worktree: an
-absolute pattern or one with a `..` is refused before it is matched, and the warning names the
-pattern, not anything it would have matched.
+absolute pattern or one with a `..` is refused before it is matched, a match that is a link to a
+file outside is skipped, and the warning names the pattern, not anything it would have matched. A
+match that is not a regular file is skipped unread, with a warning naming it.
 
 Your own settings are never held back: boxer's defaults, your `~/.config/boxer/boxer.toml` and
 `BOXER_*` variables are outside every sandbox, and a held-back key falls back to them. When the

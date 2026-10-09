@@ -54,8 +54,8 @@ fork is someone else's configuration.
 ## Read the outcome
 
 - `boxer run` exits with the command's own status. boxer's own failure (a sandbox that could not
-  start) is 1, and a task that ran past its `timeout` is 137, which is also what an out-of-memory
-  kill exits with.
+  start) is 1, and a task that ran past its `timeout` is 124, as `timeout(1)` reports it. 137 is an
+  out-of-memory kill.
 - `boxer doctor` exits 1 only for an error. To fail a job on its warnings, read them:
   `boxer doctor --json | jq -e '.warnings | length == 0'`.
 - `--json` on `ls`, `status`, `doctor` and the rest gives shapes listed in the
