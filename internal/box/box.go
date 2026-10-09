@@ -620,7 +620,8 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	// refusal says which. A second signal ends boxer without cleaning up.
 	sigs := watchSignals(e.Stderr)
 	e.sigs = sigs
-	// began is set once a create has been asked for: from then on an interrupt deletes the machine.
+	// began is set once a create has been asked for: from then on an interrupt deletes the machine,
+	// unless the create adopted another boxer's (e.adopted).
 	began := false
 	phase := "the sandbox was being provisioned"
 	defer func() {
