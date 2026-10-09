@@ -486,10 +486,7 @@ var detectors = []struct{ file, image string }{
 // `docker save` archive, an extracted rootfs directory, or stdin. A repository that builds its own
 // image with its own tooling hands boxer the result this way, which is how E2B and Modal work too:
 // the build happens outside the sandbox runtime.
-func IsLocalImage(image string) bool {
-	return image == "-" || strings.HasPrefix(image, "./") || strings.HasPrefix(image, "../") ||
-		strings.HasPrefix(image, "/") || strings.HasPrefix(image, "~/")
-}
+func IsLocalImage(image string) bool { return config.LocalImage(image) }
 
 // registryHosts returns the hosts a pull of image needs, since pulls happen in the guest.
 func registryHosts(image string) []string {
