@@ -616,14 +616,19 @@ func TestATaskTimeoutStopsTheCommandAndSaysSo(t *testing.T) {
 	if err != nil || code != ExitTimedOut {
 		t.Fatalf("exit %d, %v; want %d", code, err, ExitTimedOut)
 	}
-	if !strings.Contains(errb.String(), "boxer: timed out after 1s") {
-		t.Fatalf("no boxer line names the timeout:\n%s", errb.String())
+	if !strings.Contains(errb.String(), "boxer: timed out after 1s (the timeout this run was given)") {
+		t.Fatalf("no boxer line names the timeout, or it names a task when there is none:\n%s", errb.String())
 	}
 	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "boxer-stop BOXER_RUN=") || !strings.Contains(string(b), " KILL") {
 		t.Fatalf("the command was not stopped in the guest:\n%s", b)
 	}
 	if took := time.Since(began); took > 10*time.Second {
 		t.Fatalf("took %s", took)
+	}
+	errb.Reset()
+	if code, _ := e.Run([]string{"sleep", "3"}, RunOpts{Timeout: time.Second, Task: "slow", Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: &errb}); code != ExitTimedOut ||
+		!strings.Contains(errb.String(), "(task slow's timeout)") {
+		t.Fatalf("a task's timeout must name the task: exit %d\n%s", code, errb.String())
 	}
 }
 

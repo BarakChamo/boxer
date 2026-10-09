@@ -379,6 +379,23 @@ func TestRunATaskByName(t *testing.T) {
 	}
 }
 
+// The held-back keys warning went to the server's stderr, which no MCP client shows the model, so
+// an agent was never told why its configuration did not take effect. It arrives in the first
+// result of the session, and only the first.
+func TestHeldBackKeysReachTheClientOnce(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "")
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"passthrough = [\"npm\"]\n")
+	s := &Server{Resolve: box.Resolve, Version: "t"}
+	out, _ := s.call("boxer_status", map[string]any{"cwd": dir})
+	if !strings.HasPrefix(out, "boxer: warning: ") || !strings.Contains(out, "passthrough") || !strings.Contains(out, "boxer trust") {
+		t.Fatalf("the first result must carry the warning:\n%s", out)
+	}
+	if out, _ := s.call("boxer_status", map[string]any{"cwd": dir}); strings.Contains(out, "warning") {
+		t.Fatalf("the warning repeats:\n%s", out)
+	}
+}
+
 // A task run through the tool reported only its output, without the JUnit summary `boxer run
 // --task` prints from the task's reports.
 func TestATaskRunReportsItsTests(t *testing.T) {

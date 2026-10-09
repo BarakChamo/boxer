@@ -409,7 +409,7 @@ host has no such variable), so a mount of `${localEnv:HOME}/.ssh` reads that way
 `/.ssh`. `--show` exits 0 when the configuration is approved or has nothing to approve, and
 1 while approval is pending. Trust is per worktree, whatever the isolation, and a changed set of
 those keys has to be approved again. `up` and `run` print a warning naming the keys while they are
-held back. `BOXER_TRUST=1` approves every configuration without a prompt, for CI and other places
+held back, and the MCP server puts it at the top of the first tool result of a session. `BOXER_TRUST=1` approves every configuration without a prompt, for CI and other places
 the repository is yours to begin with.
 
 | Flag | Default | |

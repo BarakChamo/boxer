@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BarakChamo/boxer/internal/box"
@@ -53,6 +54,10 @@ type Server struct {
 	Harness string
 	Resolve func(cwd, harness string, id scope.Identity) (*box.Env, error)
 	Version string
+	// heldShown is set once a tool result has carried the held-back keys warning. The CLI prints
+	// it on stderr, which an MCP client never shows the model, so it goes in a result, once a
+	// session rather than on every call.
+	heldShown atomic.Bool
 }
 
 // briefURI serves the same brief the hooks inject and `boxer brief` prints, so published content
@@ -381,6 +386,13 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 	e, note, err := s.resolve(cwd)
 	if err != nil {
 		return err.Error(), true
+	}
+	if e.HeldBack != "" {
+		defer func() {
+			if s.heldShown.CompareAndSwap(false, true) {
+				text = "boxer: warning: " + e.HeldBack + "\n" + text
+			}
+		}()
 	}
 	switch name {
 	case "boxer_status":

@@ -2867,7 +2867,13 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 		return 128 + int(sig), nil
 	}
 	if err == nil && code == ExitTimedOut && o.Timeout > 0 && time.Since(start) >= o.Timeout {
-		fmt.Fprintf(o.Stderr, "boxer: timed out after %s (the task's timeout); stopped the command and everything it started in the sandbox\n", o.Timeout)
+		// A library caller sets a timeout with no task, and "the task's timeout" sent its reader
+		// looking for a task that does not exist.
+		whose := "the timeout this run was given"
+		if o.Task != "" {
+			whose = "task " + o.Task + "'s timeout"
+		}
+		fmt.Fprintf(o.Stderr, "boxer: timed out after %s (%s); stopped the command and everything it started in the sandbox\n", o.Timeout, whose)
 	}
 	if err != nil {
 		err = e.execError(err)
