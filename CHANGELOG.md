@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [1.5.0] - 2026-10-08
 
-Fixes from four rounds of pre-launch testing of 1.4.2 against real smolvm, docker, podman and Apple
+Fixes from five rounds of pre-launch testing of 1.4.2 against real smolvm, docker, podman and Apple
 container, each finding reproduced and covered by a test that fails without the fix. This release
 adds to stable contracts (a flag, JSON fields, causes, exit codes), so it is a minor release under
 [docs/release.md](docs/release.md). Upgrading: approve each repository's configuration once more
@@ -23,7 +23,8 @@ with `boxer trust` (or set `BOXER_TRUST=1` in CI).
   boot processes and machine directories no listing shows.
 - Causes `INTERRUPTED` (boxer was signalled during provisioning; exit 130 or 143) and
   `UNTRUSTED_CONFIG` (a held-back backend whose fallback is not installed), and `CONFIG_INVALID`,
-  `BACKEND_UNAVAILABLE` and `NO_SUCH_SCOPE` on more commands.
+  `BACKEND_UNAVAILABLE` and `NO_SUCH_SCOPE` on more commands, and `LOCK_FAILED` when a scope's
+  lock cannot be taken.
 - `boxer trust` is listed in `boxer --help`, and `trust --show` says whether the configuration is
   approved.
 
@@ -110,6 +111,13 @@ with `boxer trust` (or set `BOXER_TRUST=1` in CI).
   name is built at run time, and `boxer trust` shows and approves the same read of the
   configuration. The held-back refusal and warning send an agent to the person, and the skill
   says approval is the person's.
+- **Round five, trust:** a repository could undo the operator's `intercept_also` (so `terraform`
+  ran on the host), boot a host `.tar`/`.tgz` archive as its image, and turn the disk check off
+  with `min_free_gb = nan`, all without approval; and `boxer trust` showed a devcontainer mount or
+  port with `${localEnv:...}` resolved empty while approving the host's value. Each is now held
+  back or refused, and `trust --show` writes `${localEnv:NAME}` where a host value goes.
+- `gc` reclaims only build tags this state directory recorded building; it deleted any `boxer-*`
+  tag it had no record of, other boxers' and other test runs' included.
 - `shim install` never replaces or writes through a file it did not write, such as an installer's
   symlink to the real program or your own `npm`, and prunes only its own shims.
 - A FIFO or other special file as `boxer.toml`, `devcontainer.json` or a test report hung boxer,
@@ -178,6 +186,19 @@ with `boxer trust` (or set `BOXER_TRUST=1` in CI).
   install or `integrations`, rollback removes a file it created through a dangling symlink,
   `install conductor` writes the shims it names, and only boxer's own dialect names count as its
   hooks.
+- **Round five, lifecycle:** an interrupted create on smolvm is removed reliably and a later `up`
+  takes over one left half-made; interrupting a create that adopted another boxer's sandbox no
+  longer deletes it; `up --recreate` and `down` then `up` on docker wait for the old sandbox's
+  ports instead of failing about half the time, and a foreign `[::]` holder keeps the sandbox.
+  `url`, `status` and MCP report a forward on the address it names (`[::1]`). smolvm refuses an
+  addressed forward as `UNSUPPORTED` (it cannot bind one) and its argument errors are shown. Fork
+  children report no ports. The warning about a sandbox left on a previous backend lasts until it
+  is removed. Locks fall back to a per-user directory and fail as `LOCK_FAILED`; task timeouts
+  return within the documented grace.
+- Install and shims: `shim install` is transactional, never writes through or waits on its marker
+  file, and prunes only unedited shims; uninstall keeps `null` and non-command hook entries;
+  `install` refuses to write through a symlink to a missing file; JSON indent and line endings and
+  TOML line endings are kept more faithfully.
 - `--json` refusals keep `error.scope`, empty when no scope resolved, as 1.4.2 printed it. MCP
   answers `null`, `{}` and non-object requests with -32600 and refuses an unknown task as
   `NO_SUCH_TASK`.
