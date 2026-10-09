@@ -2845,6 +2845,9 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 		}
 		return 128 + int(sig), nil
 	}
+	if err == nil && code == ExitTimedOut && o.Timeout > 0 && time.Since(start) >= o.Timeout {
+		fmt.Fprintf(o.Stderr, "boxer: timed out after %s (the task's timeout); stopped the command and everything it started in the sandbox\n", o.Timeout)
+	}
 	if err != nil {
 		err = e.execError(err)
 	}
@@ -2938,6 +2941,9 @@ func (h *held) drop() {
 // runMarker is set in the environment of every command `Run` starts, to that run's id.
 const runMarker = "BOXER_RUN"
 
+// ExitTimedOut is the status of a command its task's timeout ended, as timeout(1) reports it.
+const ExitTimedOut = 124
+
 // caught is the signal that interrupted a run, or 0. The CLI the same signal ended can be reaped
 // before the signal reaches the channel, so an exec a signal ended waits a moment for it.
 func caught(sigs chan os.Signal, failed bool) syscall.Signal {
@@ -2993,16 +2999,38 @@ func (e *Env) guestExec(o vm.ExecOpts, argv []string) (code int, sig syscall.Sig
 		err  error
 	}
 	done := make(chan result, 1)
+	began := time.Now()
 	go func() {
 		c, err := e.VM.Exec(o, argv...)
 		done <- result{c, err}
 	}()
+	// A timeout is kept here as well as by the backend, which only ends its own CLI on smolvm
+	// (exit 124) and left the command running in the guest. At the deadline, or when the backend
+	// returns at it, everything carrying the run's marker is killed, and the exit is 124 on every
+	// backend, as timeout(1) has it.
+	var deadline <-chan time.Time
+	if o.Timeout > 0 {
+		deadline = time.After(o.Timeout + 500*time.Millisecond)
+	}
+	timedOut := func() (int, syscall.Signal, error, error) {
+		_ = e.stopRun(id, syscall.SIGKILL)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+		return ExitTimedOut, 0, nil, nil
+	}
 	var r result
 	select {
 	case r = <-done:
 		if sig = caught(sigs, errors.Is(r.err, vm.ErrSignalled)); sig == 0 {
+			if o.Timeout > 0 && time.Since(began) >= o.Timeout && r.code != 0 {
+				return timedOut()
+			}
 			return r.code, 0, nil, r.err
 		}
+	case <-deadline:
+		return timedOut()
 	case s := <-sigs:
 		sig, _ = s.(syscall.Signal)
 	}
@@ -3158,9 +3186,9 @@ func (s *signals) after(failed bool) syscall.Signal {
 // than a process group: without a terminal there is no group to signal, and a marker in the
 // environment follows a child that detached itself.
 func (e *Env) stopRun(id string, sig syscall.Signal) error {
-	name := "TERM"
-	if sig == syscall.SIGINT {
-		name = "INT"
+	name := map[syscall.Signal]string{syscall.SIGINT: "INT", syscall.SIGKILL: "KILL"}[sig]
+	if name == "" {
+		name = "TERM"
 	}
 	script := `pids() { for d in /proc/[0-9]*; do tr '\0' '\n' < $d/environ 2>/dev/null | grep -qxF "$1" && echo ${d#/proc/}; done; }
 p=$(pids "$1"); [ -n "$p" ] && kill -$2 $p 2>/dev/null

@@ -599,3 +599,28 @@ func TestASecondSignalEndsBoxer(t *testing.T) {
 		t.Fatalf("a second SIGINT did not end boxer with 130: %v\n%s", err, out)
 	}
 }
+
+// A task's timeout exited 124 on smolvm with no boxer line, and left the command running in the
+// guest; the docs said 137. At the deadline boxer now stops everything the run started by its
+// marker, says so, and exits 124 on every backend.
+func TestATaskTimeoutStopsTheCommandAndSaysSo(t *testing.T) {
+	e, log := lifecycleEnv(t, "")
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	began := time.Now()
+	code, err := e.Run([]string{"sleep", "3"}, RunOpts{Timeout: time.Second, Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: &errb})
+	if err != nil || code != ExitTimedOut {
+		t.Fatalf("exit %d, %v; want %d", code, err, ExitTimedOut)
+	}
+	if !strings.Contains(errb.String(), "boxer: timed out after 1s") {
+		t.Fatalf("no boxer line names the timeout:\n%s", errb.String())
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "boxer-stop BOXER_RUN=") || !strings.Contains(string(b), " KILL") {
+		t.Fatalf("the command was not stopped in the guest:\n%s", b)
+	}
+	if took := time.Since(began); took > 10*time.Second {
+		t.Fatalf("took %s", took)
+	}
+}

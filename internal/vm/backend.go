@@ -221,7 +221,7 @@ func NotOwned(b Backend, name string) error {
 // guestTimeout runs argv under a deadline kept in the guest. A deadline kept only on the host kills
 // the docker or container CLI and leaves the command running in the container, where nothing will
 // ever stop it; `docker exec` does not end its process when the client dies. KILL, because a
-// timed-out task is past asking: the code is then 137.
+// timed-out task is past asking. boxer reports the timeout as 124 itself (box.ExitTimedOut).
 //
 // GNU timeout kills the command's whole process group. busybox's (Alpine) kills only the process
 // it started, so `npm test` timed out and left its workers running; and an image with no timeout
