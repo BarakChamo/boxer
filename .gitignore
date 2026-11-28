@@ -17,3 +17,6 @@ site/out/
 # Personal Claude Code settings; never shared.
 .claude/settings.local.json
 /boxer
+
+# graft session cache; local to one machine
+graft/.cache/
