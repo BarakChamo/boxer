@@ -81,9 +81,11 @@ homebrew_casks:
     hooks:
       post:
         # Downloaded binaries carry macOS quarantine, which refuses to run an unsigned CLI.
-        install: |
-          if system_command("/usr/bin/xattr", args: ["-h"]).exit_status == 0
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/boxer"]
+        # install_steps is Homebrew's declarative postflight_steps; goreleaser 2.19 deprecated the
+        # free-form install hook, and `goreleaser check` fails on a deprecated property.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/boxer"]
           end
 
 release:
