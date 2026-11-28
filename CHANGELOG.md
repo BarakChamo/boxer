@@ -62,8 +62,9 @@ with `boxer trust` (or set `BOXER_TRUST=1` in CI).
   when a backend does not answer.
 
 ### Security
-- Built with Go 1.26.9, which fixes nine standard-library vulnerabilities in `net/http`,
-  `net/textproto` and `crypto/tls` that `govulncheck` reports for 1.26.6.
+- Built with Go 1.26.11, which fixes the standard-library vulnerabilities `govulncheck` reports
+  for 1.26.6 in `net/http`, `net/textproto` and `crypto/tls`, and the two it reports for 1.26.9
+  in `net/http` (GO-2026-6859) and `crypto/x509` (GO-2026-6809).
 - **Trust is applied before anything reads the configuration.** A refusal carried keys the guest
   wrote: `mode = "off"` beside an unresolvable scope or `require_worktree = "require"` let
   intercepted commands run on the host without `boxer trust`. `telemetry.path`, the shims, `logs`,
