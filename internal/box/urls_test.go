@@ -150,7 +150,7 @@ func TestURLNamesAreDistinctPerWorktree(t *testing.T) {
 	}
 
 	// Deleting a sandbox removes its routes and only its routes.
-	ForgetScope(branch.Scope.Key)
+	ForgetScope(branch.Scope.Key, "smolvm")
 	if _, err := os.Stat(filepath.Join(state, "fix-ui.myapp")); !os.IsNotExist(err) {
 		t.Fatalf("the route outlived its sandbox")
 	}
@@ -174,6 +174,36 @@ func TestURLNamesForSeveralPorts(t *testing.T) {
 	got := e.publishURLs(machineWith(e.Scope.Key, map[string]string{"3000": "51001"}), &w)
 	if got["3000"] != "https://web-app.myapp.localhost:1355" || got["8080"] != "https://8080.myapp.localhost:1355" {
 		t.Fatalf("%v\n%s", got, w.String())
+	}
+}
+
+// A forward's URL is on the address the forward names: the machine's record of it, else the
+// configuration's, and loopback for no address or a wildcard. A fork child forwards nothing.
+func TestPortURLUsesTheForwardsAddress(t *testing.T) {
+	ipv6 := vm.Machine{Labels: map[string]string{addrLabel + "8090": "::1"}}
+	for _, c := range []struct {
+		m     vm.Machine
+		specs []string
+		want  string
+	}{
+		{vm.Machine{}, nil, "http://127.0.0.1:18090"},
+		{ipv6, nil, "http://[::1]:18090"},
+		{vm.Machine{}, []string{"[::1]:18090:8090/tcp"}, "http://[::1]:18090"},
+		{vm.Machine{}, []string{"0.0.0.0:18090:8090"}, "http://127.0.0.1:18090"},
+		{vm.Machine{}, []string{"[::]:18090:8090"}, "http://[::1]:18090"},
+		{vm.Machine{}, []string{"18090:8090"}, "http://127.0.0.1:18090"},
+	} {
+		if got := PortURL(c.m, c.specs, "8090", "18090"); got != c.want {
+			t.Errorf("%v %v: %s, want %s", c.m.Labels, c.specs, got, c.want)
+		}
+	}
+	child := vm.Machine{Name: "sb-aaaaaaaaaaaa-f1", Labels: map[string]string{vm.LabelPrefix + "port.3000": "51001"}}
+	if p := PortsOf(child); p != nil {
+		t.Fatalf("a fork child reports its parent's ports: %v", p)
+	}
+	e := urlEnv(t, "sb-aaaaaaaaaaaa", "/src/myapp", false, "8080:8080")
+	if p := e.hostPorts(child); len(p) != 0 {
+		t.Fatalf("a fork child reports the configuration's ports: %v", p)
 	}
 }
 
@@ -305,7 +335,7 @@ func TestForgetScopeKeepsWorktreeState(t *testing.T) {
 		_ = os.MkdirAll(filepath.Join(root, filepath.Dir(p)), 0o755)
 		_ = os.WriteFile(filepath.Join(root, p), nil, 0o644)
 	}
-	ForgetScope("sb-111111111111")
+	ForgetScope("sb-111111111111", "smolvm")
 	for _, p := range []string{"last-used/sb-111111111111", "runs/sb-111111111111.json", "locks/sb-111111111111", "branchable/sb-111111111111"} {
 		if _, err := os.Stat(filepath.Join(root, p)); !os.IsNotExist(err) {
 			t.Errorf("machine state survived its sandbox: %s", p)

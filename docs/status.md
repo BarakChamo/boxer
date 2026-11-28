@@ -1,4 +1,25 @@
-# Status: 1.1 in progress (2026-09-25)
+# Status: 1.5.0 (2026-10-08)
+
+Five rounds of pre-launch testing of 1.4.2 found and fixed what [CHANGELOG.md](../CHANGELOG.md)
+lists under 1.5.0. Each finding was reproduced on this machine and is covered by a test that fails
+without its fix. The last runs, on the release build, on an otherwise idle Mac
+(Apple Silicon):
+
+| Gate | Result |
+| --- | --- |
+| `make test` | green with the race detector, every package at its coverage floor; built with Go 1.26.11 |
+| lint, `govulncheck`, `go mod tidy -diff`, `gofmt` | clean |
+| package, `goreleaser check`, install routes | pass; a tampered checksum aborts both download routes |
+| smoke, smolvm | **106 passed, 0 failed**; cold start ~0.7 s, warm run ~35 ms, rewrite hook 5 ms |
+| smoke, docker, podman, Apple `container` | **95 passed, 0 failed, 11 skipped** by capability, each |
+| T1 | **68 pass, 0 fail, 1 skip** (multica: no server configured), on three runs with identical verdicts |
+
+Not run in these rounds: Linux, install on a clean machine, and the live-model tiers. T2,
+adherence and flow were attempted on 2026-10-08 and every live cell failed with HTTP 402 from the
+model gateway (no credit), which says nothing about boxer; the last live results are from September
+and are kept below. The record below is from 1.1 and is kept as written.
+
+## Earlier: 1.1 (2026-09-25)
 
 The stopping point for this slice: comprehensive evals run against real harnesses and real
 orchestrators on this machine, every skip explained. Reports: [eval-t1.md](eval-t1.md) (scripted

@@ -212,8 +212,84 @@ func TestUnknownHarnessAndBadJSON(t *testing.T) {
 	if Run("nope", strings.NewReader("{}"), &out, &errb, box.Resolve) != 1 {
 		t.Fatal("unknown harness is exit 1")
 	}
-	if Run("claude-code", strings.NewReader("not json"), &out, &errb, box.Resolve) != 0 {
-		t.Fatal("bad json must not break the session")
+	if n := names(); !slices.IsSorted(n) || !strings.Contains(errb.String(), strings.Join(n, ", ")) {
+		t.Fatalf("the known harnesses are listed in order: %q", errb.String())
+	}
+	// Exit 0 still: a non-zero exit is a hook error to some harnesses. The refusal is in the output.
+	if Run("claude-code", strings.NewReader("not json"), &out, &errb, box.Resolve) != 0 || !strings.Contains(out.String(), `"deny"`) {
+		t.Fatalf("bad json must be refused, not allowed: %q", out.String())
+	}
+}
+
+// Input the hook cannot read is refused wherever it could be a command, and read leniently where
+// a wrong type cannot change what runs. Every refused body here once returned nothing, which the
+// harness takes as allow, and ran npm on the host.
+func TestHookFailsClosedOnUnreadableInput(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	run := func(harness, body string) string {
+		var out bytes.Buffer
+		if code := Run(harness, strings.NewReader(body), &out, io.Discard, box.Resolve); code != 0 {
+			t.Fatalf("%s: exit %d", body, code)
+		}
+		return out.String()
+	}
+	cwd := fmt.Sprintf("%q", dir)
+	for _, body := range []string{
+		"",
+		"{",
+		"null",
+		`["npm i"]`,
+		`{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":` + cwd + `,"tool_input":{"command":"npm i"`,
+		`{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":7,"tool_input":{"command":"npm i"}}`,
+		`{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":` + cwd + `,"tool_input":"npm i"}`,
+		`{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":` + cwd + `,"tool_input":{"command":["npm","i"]}}`,
+		`{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":` + cwd + `,"tool_input":{}}`,
+		`{"hook_event_name":"PreToolUse","tool_name":["Bash"],"cwd":` + cwd + `,"tool_input":{"command":"npm i"}}`,
+		`{"hook_event_name":{},"tool_name":"Bash","cwd":` + cwd + `,"tool_input":{"command":"npm i"}}`,
+		`{"tool_name":"Bash","cwd":` + cwd + `,"tool_input":"npm i"}`,
+	} {
+		if out := run("claude-code", body); !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "fix: ") {
+			t.Errorf("%s: must be refused with a fix, got %q", body, out)
+		}
+	}
+	// Each output family refuses in its own form.
+	if out := run("gemini-cli", ""); !strings.Contains(out, `"decision":"deny"`) {
+		t.Errorf("gemini: %q", out)
+	}
+	if out := run("opencode", "{"); !strings.Contains(out, `"deny"`) {
+		t.Errorf("opencode: %q", out)
+	}
+	if out := run("copilot", `{"toolName":"bash","cwd":`+cwd+`,"toolArgs":7}`); !strings.Contains(out, `"permissionDecision":"deny"`) {
+		t.Errorf("copilot: %q", out)
+	}
+	// A wrong type the decision does not depend on is read, not refused: a numeric session id, and
+	// a payload that names no event and no tool but the shell.
+	for _, body := range []string{
+		`{"hook_event_name":"PreToolUse","tool_name":"Bash","session_id":123,"agent_id":false,"cwd":` + cwd + `,"tool_input":{"command":"npm i"}}`,
+		`{"tool_name":"Bash","cwd":` + cwd + `,"tool_input":{"command":"npm i"}}`,
+		`{"cwd":` + cwd + `,"tool_input":{"command":"npm i"}}`,
+	} {
+		if out := run("claude-code", body); !strings.Contains(out, "boxer run -c 'npm i'") {
+			t.Errorf("%s: must be sandboxed, got %q", body, out)
+		}
+	}
+	// Where nothing would run, a malformed field is not a refusal.
+	for _, body := range []string{
+		`{"hook_event_name":"PreToolUse","tool_name":"Read","cwd":` + cwd + `,"tool_input":"x"}`,
+		`{"hook_event_name":"PostToolUse","tool_name":"Bash","cwd":` + cwd + `,"tool_input":"npm i"}`,
+		`{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":` + cwd + `,"tool_input":{"command":"ls"}}`,
+	} {
+		if out := run("claude-code", body); out != "" {
+			t.Errorf("%s: must be silent, got %q", body, out)
+		}
+	}
+	if out := run("claude-code", `{"hook_event_name":"SessionStart","session_id":42,"cwd":`+cwd+`}`); !strings.Contains(out, "additionalContext") {
+		t.Errorf("a numeric session id must not stop session start: %q", out)
+	}
+	t.Setenv("BOXER_MODE", "off")
+	if out := run("claude-code", "{"); out != "" {
+		t.Errorf("BOXER_MODE=off: %q", out)
 	}
 }
 
@@ -333,6 +409,17 @@ func TestCopilotDialect(t *testing.T) {
 			}
 		}
 	}
+	// PowerShell is not a language the reader speaks, so a powershell command is sandboxed whole:
+	// read as POSIX shell, `iex 'npm i'` named no intercepted program.
+	for _, cmd := range []string{"iex 'npm i'", "Start-Process npm -ArgumentList i", "ls"} {
+		out, _, _ := call(t, "copilot", map[string]any{"toolName": "powershell", "toolArgs": map[string]any{"command": cmd}, "cwd": dir})
+		if m, _ := out["modifiedArgs"].(map[string]any); m == nil || !strings.HasPrefix(fmt.Sprint(m["command"]), "boxer run -c ") {
+			t.Errorf("powershell %q must be sandboxed: %v", cmd, out)
+		}
+	}
+	if out, _, _ := call(t, "copilot", map[string]any{"toolName": "bash", "toolArgs": map[string]any{"command": "ls"}, "cwd": dir}); out != nil {
+		t.Errorf("the bash tool is still read: %v", out)
+	}
 	// Tool mode denies, and the reason carries the fix; the exit code is 0 either way, because a
 	// non-zero exit fails closed in Copilot and would break the session.
 	t.Setenv("BOXER_MODE", "tool")
@@ -363,8 +450,10 @@ func TestBrokenConfigRefusesWhatWouldBeSandboxed(t *testing.T) {
 		return out, code
 	}
 	out, _ := ask("npm test")
-	if hso(out)["permissionDecision"] != "deny" || !strings.Contains(hso(out)["permissionDecisionReason"].(string), "could not be loaded") {
-		t.Fatalf("an intercepted command must be refused, naming the config error: %v", out)
+	if r := hso(out)["permissionDecisionReason"].(string); hso(out)["permissionDecision"] != "deny" || !strings.Contains(r, "could not be loaded") ||
+		strings.Contains(r, "BOXER_MODE") || !strings.Contains(r, "ask the person") {
+		// The hook refuses a line that sets BOXER_MODE, so the fix must not tell the agent to.
+		t.Fatalf("an intercepted command must be refused, naming the config error and the person: %v", out)
 	}
 	if out, _ := ask("git status"); out != nil {
 		t.Fatalf("a passthrough command is still allowed: %v", out)

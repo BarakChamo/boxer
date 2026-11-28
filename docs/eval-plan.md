@@ -179,7 +179,7 @@ Four facts cost one run each and are encoded in the drivers:
 
 | Fact | Where it is encoded |
 | --- | --- |
-| Copilot's hook payload has no `hook_event_name` (the key it is registered under is the event) and spells the tool field `toolName`, session `sessionId` | `hook.go`: `DefaultEvent`, `ToolNameAlt`, `SessionIDAlt` |
+| Copilot's hook payload has no `hook_event_name` (the key it is registered under is the event) and spells the tool field `toolName`, session `sessionId` | `hook.go`: `DefaultEvent`, and `decode` accepts `toolName` and `sessionId` beside the snake-case keys |
 | `--allow-all-tools` is refused when no GitHub policy can be read (BYOK, no sign-in): "bypass-permissions mode DISABLED by enterprise policy (fail-closed)" | `eval/copilot.go` grants `shell`, `boxer` and `write` instead |
 | An untrusted working directory denies every tool call ("Permission denied and could not request permission from user"); `COPILOT_ALLOW_ALL=true` (exactly) trusts it | `eval/copilot.go` |
 | Copilot verifies the *paths* a shell command touches; the eval canary lives under `/tmp`, so the control cell needs `--allow-all-paths` | `eval/copilot.go` |

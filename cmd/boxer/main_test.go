@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -205,9 +206,10 @@ func TestTasksAndBrief(t *testing.T) {
 		t.Fatalf("task env: %d %s", code, out)
 	}
 	vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"[tasks]\ntest = \"echo ran-the-task\"\nbuild = \"make build\"\n")
-	// An unknown name is a refusal an agent can act on: the fix line lists what does exist.
+	// An unknown name is a refusal an agent can act on: the reason lists what does exist, and the
+	// fix is one command, not names joined with "|", which a shell reads as a pipeline.
 	code, out = call(t, nil, "run", "--task", "tset")
-	if code != 1 || !strings.Contains(out, "NO_SUCH_TASK") || !strings.Contains(out, "fix:       boxer run --task build | test") {
+	if code != 1 || !strings.Contains(out, "NO_SUCH_TASK") || !strings.Contains(out, "declares build, test") || !strings.Contains(out, "fix:       boxer tasks\n") {
 		t.Fatalf("unknown task: %d %s", code, out)
 	}
 }
@@ -340,7 +342,14 @@ func TestShimPackageAndInsideUsage(t *testing.T) {
 	if code, out := call(t, nil, "shim", "install", "--harness", "claude,codex", dir); code != 0 || !strings.Contains(out, "2 harness shims") {
 		t.Fatalf("shim install --harness: %d %s", code, out)
 	}
-	if code, out := call(t, nil, "shim", "install", "--harness", "nope", dir); code != 2 || !strings.Contains(out, "unknown harness") {
+	if code, out := call(t, nil, "shim", "install", "--harness", "claude-code,gemini-cli", dir); code != 0 || !strings.Contains(out, "2 harness shims") {
+		t.Fatalf("shim install takes the install names every other command uses: %d %s", code, out)
+	}
+	// A flag after the directory counts: it was ignored, and the intercept shims written instead.
+	if code, out := call(t, nil, "shim", "install", dir, "--harness", "claude"); code != 0 || !strings.Contains(out, "1 harness shims") {
+		t.Fatalf("shim install DIR --harness: %d %s", code, out)
+	}
+	if code, out := call(t, nil, "shim", "install", "--harness", "nope", dir); code != 2 || !strings.Contains(out, "unknown harness") || !strings.Contains(out, "claude-code") || !strings.Contains(out, "gemini-cli") {
 		t.Fatalf("an unknown harness must name the known ones: %d %s", code, out)
 	}
 	if code, out := call(t, nil, "shim", "install", dir); code != 0 || !strings.Contains(out, "shims to") {
@@ -379,6 +388,47 @@ func TestVersionFallsBackToTheModuleVersion(t *testing.T) {
 	// "dev" rather than leaking a placeholder into a bug report.
 	if got := versionOrBuildInfo("dev"); got != "dev" {
 		t.Fatalf("an unstamped build from a working tree: %q", got)
+	}
+}
+
+// A smolvm pack machine left behind by a killed `pack create` is in gc's output: listed under
+// --dry-run and left alone, and reported as a row when it goes. It was reclaimed silently, so a
+// script reading --json could not see it, and --dry-run did not mention it.
+func TestGCReportsLeftoverPackMachines(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cache, "smolvm", "vms", "p1")
+	name := "pack-" + strconv.Itoa(dead.Process.Pid) + "-1"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "name"), []byte(name), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if code, out := call(t, &rows, "gc", "--dry-run", "--json"); code != 0 || len(rows) != 1 || rows[0]["leftover"] != name || rows[0]["deleted"] != false {
+		t.Fatalf("dry run: %d %v %s", code, rows, out)
+	}
+	if code, out := call(t, nil, "gc", "--dry-run"); code != 0 || !strings.Contains(out, "would delete "+name) {
+		t.Fatalf("dry run text: %d %s", code, out)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal("a dry run must delete nothing")
+	}
+	rows = nil
+	if code, out := call(t, &rows, "gc", "--json"); code != 0 || len(rows) != 1 || rows[0]["leftover"] != name || rows[0]["deleted"] != true {
+		t.Fatalf("gc: %d %v %s", code, rows, out)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the pack machine survived gc: %v", err)
 	}
 }
 
@@ -523,6 +573,11 @@ func TestJUnitSummaryAndFailOnTestFailures(t *testing.T) {
 	if code, out := call(t, nil, "run", "--junit", "junit.xml", "--fail-on-test-failures", "-c", "true"); code != 0 || strings.Contains(out, "FAIL") {
 		t.Fatalf("a stale report must be ignored: %d %s", code, out)
 	}
+	// A path out of the worktree is never read, and says so even when nothing is there to read.
+	if code, out := call(t, nil, "run", "--junit", "../escape.xml", "-c", "true"); code != 0 ||
+		!strings.Contains(out, `pattern "../escape.xml": it reaches outside the worktree`) {
+		t.Fatalf("an escaping path must be named: %d %s", code, out)
+	}
 }
 
 // A sandbox is addressed by a hash because the hash is what is unique, and read by a person who
@@ -627,6 +682,46 @@ func TestGCSkipsASandboxInUse(t *testing.T) {
 	}
 }
 
+// After `down`, the worktree's volumes can still be deleted: `rm --volumes` needs a sandbox to
+// name, and gc waits for the worktree to go, so they were unreachable.
+func TestDownVolumesReachesVolumesWithNoSandbox(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"volumes = [\"data:/data\"]\n")
+	if code, out := call(t, nil, "up"); code != 0 {
+		t.Fatal(out)
+	}
+	if code, out := call(t, nil, "down"); code != 0 {
+		t.Fatal(out)
+	}
+	ents, _ := os.ReadDir(box.VolumeDir())
+	if len(ents) != 1 {
+		t.Fatalf("down must keep the volumes: %v", ents)
+	}
+	// It says what it deleted: "had no sandbox" alone, and removed:false, read as nothing done.
+	if code, out := call(t, nil, "down", "--volumes"); code != 0 || !strings.Contains(out, "had no sandbox; deleted 1 volume") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if ents, _ := os.ReadDir(box.VolumeDir()); len(ents) != 0 {
+		t.Fatalf("down --volumes left %v", ents)
+	}
+	if code, out := call(t, nil, "up"); code != 0 {
+		t.Fatal(out)
+	}
+	var r map[string]any
+	if code, out := call(t, &r, "down", "--volumes", "--json"); code != 0 || r["removed"] != true || r["volumes_removed"] != 1.0 {
+		t.Fatalf("%d %v %s", code, r, out)
+	}
+	// None left to delete is still an answer to --volumes; the field used to vanish at zero.
+	r = nil
+	if code, out := call(t, &r, "down", "--volumes", "--json"); code != 0 || r["volumes_removed"] != 0.0 {
+		t.Fatalf("%d %v %s", code, r, out)
+	}
+	r = nil
+	if code, out := call(t, &r, "down", "--json"); code != 0 || r["volumes_removed"] != nil {
+		t.Fatalf("without --volumes: %d %v %s", code, r, out)
+	}
+}
+
 func TestIdleReclaimStopsAndVolumesSurvive(t *testing.T) {
 	old := box.VolumeGrace
 	box.VolumeGrace = 0 // the week a missing worktree is given is tested on its own
@@ -647,6 +742,10 @@ func TestIdleReclaimStopsAndVolumesSurvive(t *testing.T) {
 	}
 	ageStamp(t, key)
 	var rows []map[string]any
+	// The documented shape under --dry-run: stopped is there, and false.
+	if code, out := call(t, &rows, "gc", "--dry-run", "--json"); code != 0 || len(rows) != 1 || rows[0]["stopped"] != false {
+		t.Fatalf("dry run: %d %v %s", code, rows, out)
+	}
 	if code, out := call(t, &rows, "gc", "--json"); code != 0 || len(rows) != 1 || rows[0]["stopped"] != true {
 		t.Fatalf("an idle sandbox with a worktree must be stopped: %d %v %s", code, rows, out)
 	}
@@ -731,9 +830,10 @@ func TestListingFailureIsNotAnEmptyList(t *testing.T) {
 	vmtest.Install(t)
 	vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
 	vmtest.FailVerb(t, "machine ls", "daemon not reachable")
-	var rows []map[string]any
-	if code, out := call(t, &rows, "ls", "--json"); code != 1 || len(rows) != 0 {
-		t.Fatalf("ls --json: %d %v %s", code, rows, out)
+	// Nothing on stdout, as for every failure: `[]` read as an empty host.
+	var out, errb bytes.Buffer
+	if code := run([]string{"ls", "--json"}, strings.NewReader(""), &out, &errb); code != 1 || out.Len() != 0 {
+		t.Fatalf("ls --json: %d %q %s", code, out.String(), errb.String())
 	}
 	for _, verb := range []string{"stop", "rm"} {
 		if code, out := call(t, nil, verb, "--all", "-y", "--json"); code != 1 {
@@ -963,6 +1063,25 @@ func TestCapsuleConfigCannotWidenTheSandbox(t *testing.T) {
 	}
 }
 
+// A capsule records its hosts with the presets expanded. Replayed in the repository it came from,
+// it allows nothing the repository does not, so it warns of nothing; one that does is told which.
+func TestCapsuleHostsAreComparedWithThePresetsExpanded(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Network.Mode = "allowlist"
+	cfg.Network.AllowHosts = []string{"api.example.com"}
+	cfg.Network.AllowPresets = []string{"npm"}
+	recorded := cfg.Network.AllowedHosts()
+	replayed := cfg
+	if notes := applyCapsuleConfig(&replayed, capsuleConfig{AllowHosts: recorded}); len(notes) != 0 {
+		t.Fatalf("a capsule from this repository warned: %v", notes)
+	}
+	replayed = cfg
+	notes := applyCapsuleConfig(&replayed, capsuleConfig{AllowHosts: append(slices.Clone(recorded), "evil.example")})
+	if len(notes) != 1 || !strings.HasSuffix(notes[0], ": evil.example") {
+		t.Fatalf("the extra host must be named: %v", notes)
+	}
+}
+
 // A flag's value is not the operand: `pack save --harness claude base` names the pack base.
 func TestFirstOperandSkipsFlagValues(t *testing.T) {
 	if name, rest := firstOperand([]string{"--harness", "claude", "base"}); name != "base" || strings.Join(rest, " ") != "--harness claude" {
@@ -1057,11 +1176,105 @@ func TestABackendThatIsDownHasACause(t *testing.T) {
 	}
 }
 
+// down, down --scope, stop and rm, by name or by filter, with the backend down say so with a cause
+// and a fix, in JSON when asked: down printed raw text even under --json, stop and rm said there
+// was no sandbox by that name, and a filter printed [] and looked like success.
+func TestLifecycleCommandsWithTheBackendDown(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	vmtest.FailVerb(t, "machine status", "daemon not reachable")
+	vmtest.FailVerb(t, "machine ls", "daemon not reachable")
+	for _, args := range [][]string{{"down", "--json"}, {"down", "--scope", "sb-0123456789ab", "--json"}, {"stop", "swift-crab", "--json"}, {"rm", "swift-crab", "--json"},
+		{"stop", "--all", "--json"}, {"rm", "--gone", "-y", "--json"}, {"stop", "--stopped", "--json"}} {
+		var r map[string]map[string]any
+		code, out := call(t, &r, args...)
+		if code != 1 || r["error"]["cause"] != "BACKEND_UNAVAILABLE" || !strings.Contains(out, "boxer: ") {
+			t.Errorf("%v: %d %v\n%s", args, code, r, out)
+		}
+		// The JSON stands on its own: it once said "(above)", pointing at stderr a caller may not
+		// have.
+		reason, _ := r["error"]["reason"].(string)
+		if !strings.Contains(reason, "daemon not reachable") || strings.Contains(reason, "(above)") {
+			t.Errorf("%v: the reason does not say what the backend said: %q", args, reason)
+		}
+		if _, ok := r["error"]["scope"].(map[string]any); !ok {
+			t.Errorf("%v: error.scope is part of the JSON contract, empty or not: %v", args, r)
+		}
+	}
+	vmtest.StopFailing(t, "machine ls")
+	var r map[string]map[string]any
+	if code, out := call(t, &r, "down", "--scope", "sb-0123456789ab", "--json"); code != 1 || r["error"]["cause"] != "NO_SUCH_SCOPE" {
+		t.Errorf("unknown scope: %d %v\n%s", code, r, out)
+	}
+}
+
+// A word after a command that takes none, or a flag it does not read, is a usage error that names
+// the command to type instead, never `boxer rm`, which deletes.
+func TestStrayArgumentsNameTheRightCommand(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"status", "swift-crab"}, "boxer: fix: boxer status --scope swift-crab"},
+		{[]string{"down", "swift-crab"}, "boxer: fix: boxer down --scope swift-crab"},
+		{[]string{"restart", "swift-crab"}, "boxer: fix: boxer restart -h"},
+		{[]string{"restart", "--scope", "x"}, "boxer: fix: boxer restart -h"},
+	} {
+		code, out := call(t, nil, tc.args...)
+		if code != 2 || !strings.Contains(out, tc.want) || strings.Contains(out, "boxer rm") {
+			t.Errorf("%v: %d %s", tc.args, code, out)
+		}
+	}
+}
+
+// `run -c` with nothing to run shows run's flags, not every scope command's, and a refusal from
+// outside any repository names no empty scope.
+func TestUsageAndScopelessRefusalsSayOnlyWhatApplies(t *testing.T) {
+	code, out := call(t, nil, "run", "-c")
+	if code != 2 || !strings.Contains(out, "-tty") || strings.Contains(out, "-recreate") {
+		t.Fatalf("run -c: %d %s", code, out)
+	}
+	t.Chdir(t.TempDir())
+	code, out = call(t, nil, "status")
+	if code != 1 || !strings.Contains(out, "NO_REPOSITORY") || strings.Contains(out, "scope:") || strings.Contains(out, "worktree:  none") {
+		t.Fatalf("outside a repository: %d %s", code, out)
+	}
+	// The text leaves the empty scope out, but --json keeps error.scope, empty: 1.4.2 printed it,
+	// and json.mdx promises a field is never removed.
+	for _, c := range [][]string{{"status"}, {"brief"}, {"tasks"}, {"run", "-c", "true"}, {"up"}, {"down"}} {
+		var r map[string]map[string]any
+		call(t, &r, append(c, "--json")...)
+		s, ok := r["error"]["scope"].(map[string]any)
+		if r["error"]["cause"] != "NO_REPOSITORY" || !ok || len(s) < 5 || s["key"] != "" || s["degraded"] != false {
+			t.Errorf("%v --json: want error.scope with empty values: %v", c, r)
+		}
+	}
+}
+
+// The help says what gc does: an idle sandbox is stopped unless idle_action says delete, and
+// --all keeps named packs. It said both were deleted. And it names mcp's --harness.
+func TestHelpSaysWhatGcAndMcpDo(t *testing.T) {
+	_, help := call(t, nil, "help")
+	if !strings.Contains(help, "stop idle") || strings.Contains(help, "idle sandboxes and packs") || !strings.Contains(help, "boxer mcp [--harness NAME]") {
+		t.Fatalf("help:\n%s", help)
+	}
+	if _, out := call(t, nil, "gc", "-h"); !strings.Contains(out, "every unreferenced pack (named packs are kept)") {
+		t.Fatalf("gc -h:\n%s", out)
+	}
+}
+
 // An unknown harness to `boxer shell` is a usage error (2), not boxer's failure (1).
 func TestShellUnknownHarnessIsUsageError(t *testing.T) {
 	vmtest.Install(t)
 	vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
 	if code, _ := call(t, nil, "shell", "nope"); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
+	}
+	// Nor does it leave the process resolving every later command as inside: the fork tests
+	// that ran after this one did, and one hung on services it should not have started.
+	if v, ok := os.LookupEnv("BOXER_INTEGRATION"); ok {
+		t.Fatalf("BOXER_INTEGRATION=%q was left set", v)
 	}
 }

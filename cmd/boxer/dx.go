@@ -61,8 +61,9 @@ type hostMachine struct {
 // listMachines returns boxer's sandboxes on the configured backend, or on every installed one.
 // A backend that is installed but not answering is reported, not fatal: the others still list,
 // and ok is false so the command does not exit 0 as if there were nothing.
-func listMachines(all bool, stderr io.Writer) (_ []hostMachine, ok bool) {
-	ok = true
+// It also returns what each backend that did not answer said, for a refusal that has to stand on
+// its own, as --json output does, rather than point at stderr.
+func listMachines(all bool, stderr io.Writer) (_ []hostMachine, unanswered []string) {
 	names := []string{hostBackend()}
 	if all {
 		names = backendNames
@@ -75,8 +76,10 @@ func listMachines(all bool, stderr io.Writer) (_ []hostMachine, ok bool) {
 		}
 		ms, err := vm.Owned(c)
 		if err != nil {
-			fmt.Fprintf(stderr, "boxer: %s: %v\n", c.Name(), err)
-			ok = false
+			// The whole refusal, once: stop and rm printed this line and then their own.
+			be := box.Unavailable(c, err)
+			fmt.Fprintln(stderr, be)
+			unanswered = append(unanswered, be.Reason)
 			continue
 		}
 		for _, m := range ms {
@@ -84,7 +87,7 @@ func listMachines(all bool, stderr io.Writer) (_ []hostMachine, ok bool) {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].m.Name < out[j].m.Name })
-	return out, ok
+	return out, unanswered
 }
 
 // gitJSON is the state of the worktree a sandbox is attached to.
@@ -190,7 +193,8 @@ func lsCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	out := cli.New(stdout, *asJSON)
 	rows := []lsRow{}
-	hs, listed := listMachines(*all, stderr)
+	hs, unanswered := listMachines(*all, stderr)
+	listed := len(unanswered) == 0
 	code := map[bool]int{true: 0, false: 1}[listed]
 	for _, h := range hs {
 		row := lsRow{machineJSON: machineRow(h.m), Backend: h.backend, Ports: box.PortsOf(h.m)}
@@ -203,7 +207,11 @@ func lsCmd(args []string, stdout, stderr io.Writer) int {
 		rows = append(rows, row)
 	}
 	if out.Mode == cli.JSON {
-		emit(stdout, rows, true)
+		// Nothing listed because nothing answered is a failure, and a failure leaves stdout empty:
+		// `[]` with exit 1 read as an empty host to anything that parsed before checking.
+		if listed || len(rows) > 0 {
+			emit(stdout, rows, true)
+		}
 		return code
 	}
 	if len(rows) == 0 {
@@ -409,13 +417,32 @@ func stopRmCmd(verb string, args []string, stdin io.Reader, stdout, stderr io.Wr
 	// is -A, said explicitly. It used to imply -A, and a unit test's `rm --all` reached the real
 	// docker daemon and deleted another test's container — which is exactly what it would have done
 	// to a person's sandboxes on a runtime they were not thinking about.
-	ms, listed := listMachines(*everywhere, stderr)
+	ms, unanswered := listMachines(*everywhere, stderr)
+	listed := len(unanswered) == 0
 	failed := map[bool]int{true: 0, false: 1}[listed]
+	// A backend that did not answer leaves "nothing matched" meaningless, for a name and a filter
+	// alike: what was asked for may well be on it. --json once printed [] for a filter, which a
+	// caller reads as success.
+	unavailable := func(what string) int {
+		fix := "boxer doctor"
+		if !*everywhere {
+			fix = box.StartBackend(hostBackend(), runtime.GOOS)
+		}
+		err := &box.Error{Reason: "could not look for " + what + ": a backend is not answering: " + strings.Join(unanswered, "; "), Cause: "BACKEND_UNAVAILABLE", Fix: fix}
+		// stderr has the backend's refusal already (listMachines); only --json needs this one.
+		emit(stdout, errorRow(err), *asJSON)
+		return 1
+	}
 	var targets []hostMachine
 	switch {
 	case *all:
 		targets = ms
 	case *interactive || (len(names) == 0 && !*gone && !*stopped):
+		// The backend's refusal is the answer: the usage after it sent the reader to name a
+		// sandbox that could not be listed.
+		if !listed {
+			return unavailable("the sandboxes to " + verb)
+		}
 		if out.Mode != cli.Human {
 			fmt.Fprintf(stderr, "boxer: %s needs to know which sandboxes: name them, or pass --all, --gone or --stopped\n", verb)
 			fmt.Fprintf(stderr, "boxer: fix: boxer ls --json, then boxer %s <name>\n", verb)
@@ -432,9 +459,16 @@ func stopRmCmd(verb string, args []string, stdin io.Reader, stdout, stderr io.Wr
 	default:
 		var err error
 		if targets, err = selectMachines(ms, names, *gone, *stopped); err != nil {
+			if !listed {
+				// "no sandbox named" would send the reader looking for a typo.
+				return unavailable(strings.Join(names, ", "))
+			}
 			fmt.Fprintf(stderr, "boxer: %v\n", err)
 			return 1
 		}
+	}
+	if len(targets) == 0 && !listed && (*all || *gone || *stopped) {
+		return unavailable("the sandboxes to " + verb)
 	}
 	if len(targets) == 0 {
 		if out.Mode == cli.JSON {
@@ -469,7 +503,7 @@ func stopRmCmd(verb string, args []string, stdin io.Reader, stdout, stderr io.Wr
 			}
 		} else if err = h.client.Delete(h.m.Name); err == nil {
 			vm.ForgetOwned(h.client, h.m.Name)
-			box.ForgetScope(h.m.Name)
+			box.ForgetScope(h.m.Name, h.client.Name())
 			row.Removed = true
 			if *volumes {
 				// The sandbox is gone either way; a row that hid it would say it was not.
@@ -772,6 +806,12 @@ var harnessCLIs = map[string]string{
 	"dsh": "dsh", "opencode": "opencode", "pi": "pi", "copilot": "copilot",
 }
 
+// staleFiles is the installed path, or its prefix, that each harness's install refreshes.
+var staleFiles = map[string]string{
+	"claude-code": ".claude/", "codex": ".agents/", "grok": ".agents/", "kimi": ".agents/", "dsh": ".agents/",
+	"gemini-cli": "GEMINI.md", "opencode": "AGENTS.md", "pi": "AGENTS.md",
+}
+
 // userHarnesses are the harnesses `boxer install <h> --user` supports.
 var userHarnesses = map[string]bool{"claude-code": true, "codex": true, "copilot": true}
 
@@ -789,14 +829,10 @@ func integrationsCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 		return 2
 	}
 	out := cli.New(stdout, *asJSON)
+	// The worktree, because that is where `boxer install` writes; in a linked worktree the main
+	// repository's files say nothing about this one.
 	wt, repo := cwdRoot()
-	root := firstNonBlank(repo, wt)
-	cfg := config.Defaults()
-	if root != "" {
-		if c, err := config.Load(wt, repo); err == nil {
-			cfg = c
-		}
-	}
+	root := firstNonBlank(wt, repo)
 	var rows []integrationJSON
 	names := make([]string, 0, len(harnessCLIs))
 	for h := range harnessCLIs {
@@ -808,16 +844,16 @@ func integrationsCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 		if p, err := exec.LookPath(harnessCLIs[h]); err == nil {
 			r.CLI = p
 		}
+		// Read-only checks of boxer's own entries. This used to dry-run the installer with HOME
+		// pointed at a temporary directory, and with CLAUDE_CONFIG_DIR, CODEX_HOME or COPILOT_HOME
+		// set the dry run wrote boxer's hooks into the user's real configuration.
 		if root != "" {
-			r.Project = installState(func(tmp string) (install.Result, error) { return install.Install(h, cfg, version(), tmp) }, root)
+			r.Project = install.Status(h, root)
 		}
 		if userHarnesses[h] {
-			home, _ := os.UserHomeDir()
-			r.User = installState(func(tmp string) (install.Result, error) {
-				return withHome(tmp, func() (install.Result, error) { return install.User(h, cfg, version()) })
-			}, home)
+			r.User = install.UserStatus(h)
 		}
-		r.Skill = skillState(root)
+		r.Skill = install.SkillState(h, root)
 		if r.CLI != "" && r.Project != "installed" && r.User != "installed" {
 			r.Fix = "boxer integrations add " + h
 		}
@@ -826,8 +862,15 @@ func integrationsCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 	if root != "" {
 		stale := install.Drift(root, version())
 		for i := range rows {
-			if rows[i].Project == "installed" || rows[i].Project == "partial" {
-				rows[i].Stale = stale
+			if rows[i].Project != "installed" && rows[i].Project != "partial" {
+				continue
+			}
+			// Only the files this harness's install refreshes: one list on every row sent the reader
+			// to `boxer install claude-code` for an AGENTS.md only opencode and pi write.
+			for _, f := range stale {
+				if p := staleFiles[rows[i].Name]; p != "" && strings.HasPrefix(f, p) {
+					rows[i].Stale = append(rows[i].Stale, f)
+				}
 			}
 		}
 		rows = append(rows, orchestratorStates(root)...)
@@ -849,7 +892,7 @@ func integrationsCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 		if len(r.Stale) > 0 {
 			project = out.Yellow("stale")
 		}
-		table = append(table, []string{r.Name, r.Kind, cliCell, project, out.State(map[string]string{"installed": "yes", "partial": "partial", "no": "-", "n/a": "-"}[r.User]), out.State(map[string]string{"yes": "yes", "no": "-"}[r.Skill])})
+		table = append(table, []string{r.Name, r.Kind, cliCell, project, out.State(map[string]string{"installed": "yes", "partial": "partial", "no": "-", "n/a": "-"}[r.User]), out.State(map[string]string{"yes": "yes", "no": "-", "n/a": "-"}[r.Skill])})
 	}
 	out.Table([]string{"INTEGRATION", "KIND", "ON PATH", "THIS REPO", "USER", "SKILL"}, table)
 	if root == "" && out.Mode != cli.JSON {
@@ -873,87 +916,20 @@ func integrationsCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 	return 0
 }
 
-// installState dry-runs an install into a temporary root to learn which files it writes, then
-// asks whether each of those is present, with boxer in it, under the real root. Asking the
-// installer rather than keeping a second list is what stops this check and the installer from
-// disagreeing about what "installed" means.
-func installState(render func(tmp string) (install.Result, error), root string) string {
-	tmp, err := os.MkdirTemp("", "boxer-integrations-")
-	if err != nil {
-		return "no"
-	}
-	defer os.RemoveAll(tmp) //nolint:errcheck // a temporary
-	res, err := render(tmp)
-	if err != nil || len(res.Written) == 0 {
-		return "n/a"
-	}
-	have := 0
-	for _, w := range res.Written {
-		rel, err := filepath.Rel(tmp, w)
-		if err != nil || strings.HasPrefix(rel, "..") {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(root, rel))
-		if err == nil && (strings.Contains(string(b), "boxer") || strings.Contains(rel, "boxer")) {
-			have++
-		}
-	}
-	switch {
-	case have == 0:
-		return "no"
-	case have < len(res.Written):
-		return "partial"
-	}
-	return "installed"
-}
-
-// withHome runs f with HOME pointed at dir, for the user-level installer's dry run.
-func withHome(dir string, f func() (install.Result, error)) (install.Result, error) {
-	old, had := os.LookupEnv("HOME")
-	_ = os.Setenv("HOME", dir)
-	defer func() {
-		if had {
-			_ = os.Setenv("HOME", old)
-		} else {
-			_ = os.Unsetenv("HOME")
-		}
-	}()
-	return f()
-}
-
-// skillState reports whether the boxer skill is where an agent would find it: in this repository,
-// or installed for the user by `npx skills` or a harness's own skills directory.
-func skillState(root string) string {
-	home, _ := os.UserHomeDir()
-	for _, p := range []string{
-		filepath.Join(root, ".agents", "skills", "boxer", "SKILL.md"),
-		filepath.Join(root, ".claude", "skills", "boxer", "SKILL.md"),
-		filepath.Join(home, ".agents", "skills", "boxer", "SKILL.md"),
-		filepath.Join(home, ".claude", "skills", "boxer", "SKILL.md"),
-	} {
-		if root == "" && !strings.HasPrefix(p, home) {
-			continue
-		}
-		if _, err := os.Stat(p); err == nil {
-			return "yes"
-		}
-	}
-	return "no"
-}
-
 // orchestratorStates reports the integrations that are a file in the repository rather than a
 // harness: Conductor's settings, and the git hook that warms a sandbox for every new worktree.
 func orchestratorStates(root string) []integrationJSON {
-	has := func(p string) string {
-		if b, err := os.ReadFile(p); err == nil && strings.Contains(string(b), "boxer") {
+	// boxer's own markers, where the installer puts them: the hook git actually runs (core.hooksPath,
+	// husky) rather than .git/hooks, and not any file that mentions "boxer".
+	state := func(ok bool) string {
+		if ok {
 			return "installed"
 		}
 		return "no"
 	}
-	gitHook := filepath.Join(root, ".git", "hooks", "post-checkout")
 	rows := []integrationJSON{
-		{Name: "conductor", Kind: "orchestrator", Project: has(filepath.Join(root, ".conductor", "settings.toml")), User: "n/a", Skill: "no"},
-		{Name: "git-hook", Kind: "orchestrator", Project: has(gitHook), User: "n/a", Skill: "no"},
+		{Name: "conductor", Kind: "orchestrator", Project: install.ConductorStatus(root), User: "n/a", Skill: "no"},
+		{Name: "git-hook", Kind: "orchestrator", Project: state(install.GitInstalled(root)), User: "n/a", Skill: "no"},
 	}
 	for i := range rows {
 		if rows[i].Project == "no" {
@@ -1066,7 +1042,7 @@ func sortedKeys[V any](m map[string]V) []string {
 func urlCmd(open bool, e *box.Env, args []string, stdout, stderr io.Writer) int {
 	m, ok, err := e.Exists()
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		fmt.Fprintln(stderr, e.BackendError(err))
 		return 1
 	}
 	if !ok {
@@ -1087,10 +1063,16 @@ func urlCmd(open bool, e *box.Env, args []string, stdout, stderr io.Writer) int 
 			if urls == nil {
 				urls = map[string]string{}
 			}
-			urls[guest] = "http://127.0.0.1:" + host
+			urls[guest] = box.PortURL(m, e.Cfg.Network.Ports, guest, host)
 		}
 	}
 	if len(urls) == 0 {
+		// boxer.toml may already ask for ports the sandbox was made before: telling the reader to
+		// add them sent them to edit a file that was right.
+		if len(e.Cfg.Network.Ports) > 0 {
+			fmt.Fprintln(stderr, "boxer: this sandbox was created before network.ports, and forwards none of them\nboxer: fix: boxer up --recreate")
+			return 1
+		}
 		fmt.Fprintln(stderr, "boxer: this sandbox forwards no ports\nboxer: fix: add network.ports = [\"auto:3000\"] to boxer.toml, then boxer up --recreate")
 		return 1
 	}
@@ -1113,10 +1095,18 @@ func urlCmd(open bool, e *box.Env, args []string, stdout, stderr io.Writer) int 
 // urlAllCmd prints, and with open opens, every running sandbox's servers on this backend: one line
 // per server, the sandbox's name and then its address. Several agents in several worktrees each
 // run a dev server, and finding them one worktree at a time was the chore this removes.
-func urlAllCmd(open bool, stdout, stderr io.Writer) int {
-	ms, err := vm.Owned(vm.Host(hostBackend()))
+func urlAllCmd(open bool, args []string, stdout, stderr io.Writer) int {
+	// As `url --json` is refused: there is no JSON form, and --json was taken silently and the
+	// text printed.
+	if len(args) > 0 {
+		fmt.Fprintf(stderr, "boxer url --all takes no other argument, not %q\n", args[0])
+		return 2
+	}
+	b := vm.Host(hostBackend())
+	ms, err := vm.Owned(b)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		// The refusal a backend that is down or missing gets everywhere else, not its raw words.
+		fmt.Fprintln(stderr, box.Unavailable(b, err))
 		return 1
 	}
 	sort.Slice(ms, func(i, j int) bool { return ms[i].Name < ms[j].Name })
@@ -1153,7 +1143,7 @@ func openURL(u string) {
 // completionCmd prints a shell completion script. The command list is static: it is the set of
 // subcommands, which changes with a release, not with a repository.
 func completionCmd(args []string, stdout, stderr io.Writer) int {
-	cmds := "up run down stop rm status restart ls gc doctor brief tasks backends integrations url open fork pack capsule logs watch shim hook mcp package install uninstall shell acp completion version"
+	cmds := "up run down stop rm status restart ls gc doctor trust brief tasks backends integrations url open fork pack capsule logs watch shim hook mcp package install uninstall shell acp completion version"
 	if len(args) != 1 {
 		fmt.Fprintln(stderr, "usage: boxer completion bash|zsh|fish")
 		return 2

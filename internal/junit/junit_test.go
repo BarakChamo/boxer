@@ -84,3 +84,11 @@ func TestCollectIgnoresAReportOlderThanTheRun(t *testing.T) {
 		t.Fatalf("fresh report must count, and a pattern matching nothing is not an error: %+v %v", s, err)
 	}
 }
+
+// The line `boxer run` prints counts passes as what is left after failures, errors and skips.
+func TestSummaryLine(t *testing.T) {
+	s := Summary{Tests: 5, Failures: 1, Errors: 1, Skipped: 1, Files: []string{"a.xml"}}
+	if got, want := s.Line(), "tests 2 passed, 1 failed, 1 error, 1 skipped (1 file(s))"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

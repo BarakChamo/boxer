@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"github.com/BarakChamo/boxer/internal/sh"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,8 +29,12 @@ import (
 type Dialect struct {
 	Name      string
 	ShellTool string // tool_name for the shell tool
-	// ShellTool2 is a second shell tool name when the harness has one (Copilot: bash and powershell).
+	// ShellTool2 is a second shell tool name when the harness has one (Claude Code: Bash and Monitor).
 	ShellTool2 string
+	// ForeignTool is a shell tool whose language boxer's reader does not speak (Copilot's
+	// powershell). Its commands are sandboxed whole: read as POSIX shell, `iex 'npm i'` named no
+	// intercepted program and ran on the host.
+	ForeignTool string
 	// ArgsField is the JSON field carrying the tool's arguments; "" means tool_input.
 	ArgsField string
 	// DefaultEvent is the purpose to assume when the payload carries no event name: Copilot
@@ -117,7 +123,7 @@ var Dialects = map[string]Dialect{
 	// cannot happen from an installed hooks file); and its rewrite is `modifiedArgs`, which
 	// replaces the tool arguments wholesale, not Claude's hookSpecificOutput.updatedInput.
 	// Only preToolUse is wired: the brief reaches the model through the skill and the MCP server.
-	"copilot": {Name: "copilot", MCP: true, ShellTool: "bash", ShellTool2: "powershell", ArgsField: "toolArgs",
+	"copilot": {Name: "copilot", MCP: true, ShellTool: "bash", ForeignTool: "powershell", ArgsField: "toolArgs",
 		Rewrite: true, Family: "copilot", DefaultEvent: "preToolUse", Events: map[string]string{"preToolUse": "intercept"}},
 	"pi": {Name: "pi", ShellTool: "bash", Rewrite: true, Family: "opencode", Events: map[string]string{
 		"tool_call":     "intercept",
@@ -128,43 +134,97 @@ var Dialects = map[string]Dialect{
 
 // Input is the union of fields boxer reads from any harness.
 type Input struct {
-	HookEventName string `json:"hook_event_name"`
-	ToolName      string `json:"tool_name"`
-	// ToolNameAlt is the same field in Copilot's spelling.
-	ToolNameAlt string         `json:"toolName"`
-	ToolInput   map[string]any `json:"tool_input"`
-	SessionID   string         `json:"session_id"`
-	// SessionIDAlt is the same field in Copilot's spelling.
-	SessionIDAlt string `json:"sessionId"`
-	AgentID      string `json:"agent_id"`
+	HookEventName string
+	ToolName      string
+	ToolInput     map[string]any
+	SessionID     string
+	AgentID       string
 	// ToolArgs is Copilot's argument field: an object, or a JSON string holding one.
-	ToolArgs json.RawMessage `json:"toolArgs"`
-	CWD      string          `json:"cwd"`
-	Source   string          `json:"source"`
-	Reason   string          `json:"reason"`
+	ToolArgs json.RawMessage
+	CWD      string
 }
 
-// toolArgs returns the tool's arguments in the dialect's field. Copilot puts them at toolArgs,
-// which the documented contract allows to be either an object or a JSON string holding one.
-func toolArgs(d Dialect, in Input) map[string]any {
+// decode reads the fields boxer uses from a harness payload, in either spelling (Copilot writes
+// toolName and sessionId). It is lenient field by field, because the payload decides whether a
+// command runs on the host: decoding it whole into typed fields once turned a session id sent as
+// a number into a failed parse, and a failed parse into a command allowed unread. A number where
+// a string was expected is read as its text; any other wrong type is returned in bad, and Run
+// decides whether the field mattered. err is set only when the payload is not a JSON object.
+func decode(raw []byte) (in Input, bad map[string]bool, err error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return in, nil, err
+	}
+	if m == nil {
+		return in, nil, errors.New("not a JSON object")
+	}
+	bad = map[string]bool{}
+	text := func(keys ...string) string {
+		for _, k := range keys {
+			v, ok := m[k]
+			if !ok || string(v) == "null" {
+				continue
+			}
+			var s string
+			var n json.Number
+			switch {
+			case json.Unmarshal(v, &s) == nil:
+			case json.Unmarshal(v, &n) == nil:
+				s = n.String()
+			default:
+				bad[keys[0]] = true
+				continue
+			}
+			if s != "" {
+				return s
+			}
+		}
+		return ""
+	}
+	in = Input{HookEventName: text("hook_event_name"), ToolName: text("tool_name", "toolName"),
+		SessionID: text("session_id", "sessionId"), AgentID: text("agent_id"), CWD: text("cwd"), ToolArgs: m["toolArgs"]}
+	if v, ok := m["tool_input"]; ok && string(v) != "null" && json.Unmarshal(v, &in.ToolInput) != nil {
+		bad["tool_input"] = true
+	}
+	return in, bad, nil
+}
+
+// toolArgs returns the tool's arguments in the dialect's field, and false when they are there but
+// boxer cannot read them. Copilot puts them at toolArgs, which the documented contract allows to
+// be either an object or a JSON string holding one.
+func toolArgs(d Dialect, in Input) (map[string]any, bool) {
 	if d.ArgsField != "toolArgs" {
-		return in.ToolInput
+		return in.ToolInput, true
 	}
 	m := map[string]any{}
-	if len(in.ToolArgs) == 0 {
-		return m
+	if len(in.ToolArgs) == 0 || string(in.ToolArgs) == "null" {
+		return m, true
 	}
 	if json.Unmarshal(in.ToolArgs, &m) == nil {
-		return m
+		return m, true
 	}
 	var s string
 	if json.Unmarshal(in.ToolArgs, &s) == nil && json.Unmarshal([]byte(s), &m) == nil {
-		return m
+		return m, true
 	}
-	// Arguments boxer cannot read are not an empty command, which would be allowed: a line made
-	// of an unclosed quote is one the reader refuses to call safe.
-	return map[string]any{"command": "'"}
+	return nil, false
 }
+
+// command is the shell line a tool call would run, and false when it cannot be read: arguments
+// that do not decode, or a command that is missing or not a string (`["npm","i"]`).
+func command(d Dialect, in Input) (string, map[string]any, bool) {
+	args, ok := toolArgs(d, in)
+	cmd, isString := args["command"].(string)
+	return cmd, args, ok && isString
+}
+
+// shellTool reports whether tool runs a shell line in this harness. No tool name at all counts:
+// a tool call that names no tool cannot be shown to be anything else.
+func (d Dialect) shellTool(tool string) bool {
+	return tool == "" || tool == d.ShellTool || d.ShellTool2 != "" && tool == d.ShellTool2 || d.foreign(tool)
+}
+
+func (d Dialect) foreign(tool string) bool { return d.ForeignTool != "" && tool == d.ForeignTool }
 
 // Resolver lets tests substitute box.Resolve.
 type Resolver func(cwd, harness string, id scope.Identity) (*box.Env, error)
@@ -189,21 +249,31 @@ func Run(harness string, stdin io.Reader, stdout, stderr io.Writer, resolve Reso
 		obs.Trace(harness, "<-", strings.TrimSpace(string(raw)))
 		stdout = io.MultiWriter(stdout, traceWriter{harness})
 	}
-	var in Input
-	if err := json.Unmarshal(raw, &in); err != nil {
-		fmt.Fprintf(stderr, "boxer: hook input is not JSON: %v\n", err)
-		return 0 // never break a session over our own parse failure
-	}
+	in, bad, err := decode(raw)
 	if in.HookEventName == "" {
 		in.HookEventName = d.DefaultEvent
 	}
-	if in.SessionID == "" {
-		in.SessionID = in.SessionIDAlt
-	}
-	if in.ToolName == "" {
-		in.ToolName = in.ToolNameAlt
-	}
 	purpose := d.Events[in.HookEventName]
+	// Claude Code names the event in every payload; one that names none, and no tool other than
+	// the shell, may be a tool call, and reading it as no event at all let it run unread.
+	if purpose == "" && in.HookEventName == "" && d.shellTool(in.ToolName) {
+		purpose = "intercept"
+	}
+	// Input that cannot be read is refused wherever it could be a command. Returning nothing here
+	// once let an empty stdin, a truncated payload or one wrongly typed field run the command on
+	// the host. Without the event name boxer cannot tell a tool call from a session event, so it
+	// refuses; a harness ignores a refusal on an event that runs nothing.
+	_, _, readable := command(d, in)
+	if os.Getenv("BOXER_MODE") != "off" && (err != nil || bad["hook_event_name"] ||
+		purpose == "intercept" && (bad["tool_name"] || bad["cwd"] || d.shellTool(in.ToolName) && (bad["tool_input"] || !readable))) {
+		why := "a field it needs has the wrong type"
+		if err != nil {
+			why = "the input is not a JSON object: " + err.Error()
+		}
+		fmt.Fprintf(stderr, "boxer: hook input could not be read: %s\n", why)
+		return deny(d, stdout, "boxer: this tool call could not be read ("+why+"), so it was not run",
+			"retry the command; if this repeats, run `boxer doctor` and report the harness version")
+	}
 	if purpose == "" {
 		return 0
 	}
@@ -226,8 +296,8 @@ func Run(harness string, stdin io.Reader, stdout, stderr io.Writer, resolve Reso
 		var berr *box.Error
 		if purpose == "intercept" && e != nil && e.Cfg.Mode != "off" && errors.As(err, &berr) &&
 			(berr.Cause == "WORKTREE_REQUIRED" || berr.Cause == "SCOPE_UNRESOLVED") {
-			cmd, _ := toolArgs(d, in)["command"].(string)
-			if decide.Decide(decide.Input{Command: cmd, Mode: e.Cfg.Mode, Intercept: e.Cfg.Intercepted(), Passthrough: e.Cfg.Passthrough}).Action != decide.Allow {
+			cmd, _, _ := command(d, in)
+			if decide.Decide(decide.Input{Command: cmd, Mode: e.Cfg.Mode, Intercept: e.Cfg.Intercepted(), Passthrough: e.Cfg.Passthrough, Opaque: d.foreign(in.ToolName)}).Action != decide.Allow {
 				return deny(d, stdout, err.Error(), berr.Fix)
 			}
 		}
@@ -238,22 +308,27 @@ func Run(harness string, stdin io.Reader, stdout, stderr io.Writer, resolve Reso
 		// itself (`intercept = ["terraform"]`, intercept_also), which is the case it meant to cover.
 		var cerr *box.ConfigError
 		if purpose == "intercept" && errors.As(err, &cerr) && os.Getenv("BOXER_MODE") != "off" {
-			cmd, _ := toolArgs(d, in)["command"].(string)
+			cmd, _, _ := command(d, in)
 			def := config.Defaults()
-			if decide.Decide(decide.Input{Command: cmd, Mode: def.Mode, Intercept: []string{"*"}, Passthrough: def.Passthrough}).Action != decide.Allow {
+			if decide.Decide(decide.Input{Command: cmd, Mode: def.Mode, Intercept: []string{"*"}, Passthrough: def.Passthrough, Opaque: d.foreign(in.ToolName)}).Action != decide.Allow {
+				// A configuration held back until `boxer trust` loaded fine; saying it did not
+				// sent the reader to fix a file that has nothing wrong with it.
+				if errors.As(err, &berr) && berr.Cause == "UNTRUSTED_CONFIG" {
+					return deny(d, stdout, err.Error(), "") // its fix already sends the agent to the person
+				}
 				return deny(d, stdout, "boxer.toml could not be loaded, so this command was not run: "+err.Error(),
-					"fix boxer.toml (boxer doctor shows the error), or set BOXER_MODE=off to run it on the host")
+					"ask the person running boxer to fix boxer.toml (boxer doctor shows the error); an agent cannot switch boxer off")
 			}
 		}
 		// A directory that is not a repository is not boxer's. One that could not be read at all
 		// (git missing, a worktree deleted from under the session) may well be, and allowing
 		// everything there ran intercepted commands on the host whatever the policy said.
 		if purpose == "intercept" && e == nil && !errors.As(err, &berr) && os.Getenv("BOXER_MODE") != "off" {
-			cmd, _ := toolArgs(d, in)["command"].(string)
+			cmd, _, _ := command(d, in)
 			def := config.Defaults()
-			if decide.Decide(decide.Input{Command: cmd, Mode: def.Mode, Intercept: def.Intercepted(), Passthrough: def.Passthrough}).Action != decide.Allow {
+			if decide.Decide(decide.Input{Command: cmd, Mode: def.Mode, Intercept: def.Intercepted(), Passthrough: def.Passthrough, Opaque: d.foreign(in.ToolName)}).Action != decide.Allow {
 				return deny(d, stdout, "boxer could not tell which repository this is, so this command was not run: "+err.Error(),
-					"check that git works here, or set BOXER_MODE=off to run it on the host")
+					"check that git works here (git status); if it cannot be fixed, ask the person running boxer")
 			}
 		}
 		return 0
@@ -275,12 +350,11 @@ func Run(harness string, stdin io.Reader, stdout, stderr io.Writer, resolve Reso
 }
 
 func intercept(d Dialect, e *box.Env, in Input, stdout, stderr io.Writer) int {
-	if in.ToolName != d.ShellTool && (d.ShellTool2 == "" || in.ToolName != d.ShellTool2) {
+	if !d.shellTool(in.ToolName) {
 		return 0
 	}
-	args := toolArgs(d, in)
-	cmd, _ := args["command"].(string)
-	dec := decide.Decide(decide.Input{Command: cmd, Mode: e.Cfg.Mode, Intercept: e.Cfg.Intercepted(), Passthrough: e.Cfg.Passthrough})
+	cmd, args, _ := command(d, in)
+	dec := decide.Decide(decide.Input{Command: cmd, Mode: e.Cfg.Mode, Intercept: e.Cfg.Intercepted(), Passthrough: e.Cfg.Passthrough, Opaque: d.foreign(in.ToolName)})
 	if e.Cfg.Enforcement == "audit" && dec.Action != decide.Allow {
 		fmt.Fprintf(stderr, "boxer: audit: would %s: %s\n", []string{"allow", "rewrite", "block"}[dec.Action], cmd)
 		return 0
@@ -294,7 +368,7 @@ func intercept(d Dialect, e *box.Env, in Input, stdout, stderr io.Writer) int {
 			// through. Only then: with no shims installed, or a program named by path, which no
 			// PATH lookup ever reaches, letting it through ran it on the host.
 			if (e.Cfg.Enforcement == "shim" || e.Cfg.Enforcement == "both") && shimsOnPath(LaunchedPATH) &&
-				!decide.NamedByPath(cmd, e.Cfg.Intercepted()) {
+				!d.foreign(in.ToolName) && !decide.NamedByPath(cmd, e.Cfg.Intercepted()) {
 				return 0
 			}
 			return deny(d, stdout, "this repository runs commands in a sandbox", withIdentity(dec.Command, e))
@@ -436,10 +510,4 @@ func (t traceWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func names() []string {
-	var out []string
-	for k := range Dialects {
-		out = append(out, k)
-	}
-	return out
-}
+func names() []string { return slices.Sorted(maps.Keys(Dialects)) }

@@ -25,7 +25,6 @@ import (
 	"github.com/BarakChamo/boxer/internal/hook"
 	"github.com/BarakChamo/boxer/internal/inside"
 	"github.com/BarakChamo/boxer/internal/install"
-	"github.com/BarakChamo/boxer/internal/junit"
 	"github.com/BarakChamo/boxer/internal/mcp"
 	"github.com/BarakChamo/boxer/internal/obs"
 	"github.com/BarakChamo/boxer/internal/scope"
@@ -68,14 +67,17 @@ Manage sandboxes
   boxer rm --volumes ...           also delete the named volumes rm otherwise keeps
 
 Run and configure
-  boxer up [--recreate|--detach]   create and start the sandbox for this scope (--detach: in the background)
+  boxer up [--recreate|--rebuild|--detach]   create and start the sandbox for this scope (--detach: in the background)
   boxer run -c '<shell>'           run a shell line in the sandbox
   boxer run -- <prog> [args]       run a program in the sandbox
-  boxer down [--all|--scope NAME]  delete this scope's sandbox, every one, or one by name
+  boxer down [--volumes | --all | --scope NAME]  delete this scope's sandbox (--volumes: and its volumes), every one, or one by name
   boxer status                     this scope's sandbox; exit 0 running, 3 stopped, 4 absent
   boxer restart                    stop and relaunch the start services, then wait for ready
-  boxer gc [--all] [--dry-run]     delete sandboxes whose worktree is gone, idle sandboxes and packs
+  boxer gc [--all] [--dry-run]     delete sandboxes whose worktree is gone and stale packs; stop idle
+                                   sandboxes (idle_action = "delete" deletes them)
   boxer doctor                     explain the resolved configuration and state
+  boxer trust [--show]             approve this worktree's boxer.toml and devcontainer.json keys that
+                                   reach the host; --show lists them without approving
   boxer brief [--json]             the agent brief for this checkout: mount, mode, intercept, tasks
   boxer tasks [--json]             the command lines this repository declares in [tasks]
   boxer run --task <name>          run one of them in the sandbox
@@ -89,10 +91,12 @@ Run and configure
   boxer logs [--scope NAME] [-n N] [--json]  read the event log ([telemetry] sink = "file")
   boxer watch [-A] [--json]        stream sandbox state changes as they happen (-A: every backend)
   boxer shim install [dir]         write PATH shims for the intercept list
-  boxer hook <harness>             harness hook entry point (reads JSON on stdin)
-  boxer mcp                        MCP server exposing boxer_run and boxer_status
+  boxer hook <harness>             harness hook entry point (reads JSON on stdin); harnesses are the
+                                   install names: claude-code, codex, copilot, dsh, gemini-cli, grok, kimi, opencode, pi
+  boxer mcp [--harness NAME]       MCP server exposing boxer_run and boxer_status ([harness.NAME] overrides)
   boxer package plugin|skills|<harness>|all  render the Agent Plugins package (dist/boxer), the
-                                   published skill and its .well-known index, one client's view, or all
+                                   published skill and its .well-known index (under the current
+                                   directory, not --out), one client's view, or all
   boxer install <harness>|all      write project-level hooks/tool/instruction into this repo
   boxer uninstall <harness>|all|git|conductor [--user]   remove what install wrote, and only that
                                    (the layer orchestrators like T3 Code and Paperclip also load)
@@ -109,7 +113,7 @@ Run and configure
   boxer shim install --shell [dir]           boxer-bash: a shell that runs in the sandbox (OpenHands shell_path)
   boxer version
 
-Identity flags accepted by up/run/down/status/doctor: --harness NAME --session ID --agent ID
+Identity flags accepted by up/run/down/status/restart/doctor/brief/tasks/fork/pack: --harness NAME --session ID --agent ID
   boxer completion bash|zsh|fish      shell completion
 
 --json prints one JSON document on ls, status, down, gc, doctor, brief, tasks, logs, backends,
@@ -141,6 +145,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// BOXER_TRACE turns the file sink on before any configuration is resolved; box.Resolve
 	// reconfigures from the repository's [telemetry] table as soon as it has one.
 	obs.Configure(obs.Config{})
+	// Most commands read BOXER_OUTPUT only through emit, which knows "json" and nothing else, so a
+	// misspelt value is named here, once, for every command.
+	cli.Detect(stdout, os.Getenv)
 	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "version", "--version", "-v":
@@ -185,7 +192,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return completionCmd(args[1:], stdout, stderr)
 	case "url", "open":
 		if len(args) > 1 && args[1] == "--all" {
-			return urlAllCmd(args[0] == "open", stdout, stderr)
+			return urlAllCmd(args[0] == "open", args[2:], stdout, stderr)
 		}
 		e, err := box.Resolve("", "", scope.Identity{})
 		if err != nil {
@@ -247,7 +254,7 @@ func identity(name string, args []string) (*flag.FlagSet, *string, *scope.Identi
 var scopedFlags = map[string][]string{
 	"up":      {"recreate", "rebuild", "detach", "json"},
 	"run":     {"scope", "c", "tty", "task", "junit", "fail-on-test-failures", "json"},
-	"down":    {"all", "scope", "json"},
+	"down":    {"all", "scope", "volumes", "json"},
 	"status":  {"scope", "json"},
 	"doctor":  {"json"},
 	"brief":   {"json"},
@@ -261,7 +268,8 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 	rebuild := fs.Bool("rebuild", false, "recreate the sandbox and rebuild its environment, ignoring the cached pack (up)")
 	detach := fs.Bool("detach", false, "start the sandbox in a background boxer and return at once (up)")
 	all := fs.Bool("all", false, "every boxer sandbox (down)")
-	scopeName := fs.String("scope", "", "sandbox name from `boxer ls` (down): act on it without resolving a worktree")
+	volumes := fs.Bool("volumes", false, "also delete this scope's named volumes, even when its sandbox is already gone (down)")
+	scopeName := fs.String("scope", "", "sandbox name, from boxer ls (run, down, status): act on it without resolving a worktree")
 	shellLine := fs.String("c", "", "shell command line to run with sh -c (run)")
 	// A harness that replaces its terminal's shell with boxer-bash drives it over pipes, not a
 	// terminal, so the automatic detection below says "no TTY" and bash starts non-interactive: it
@@ -271,8 +279,18 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 	taskName := fs.String("task", "", "name of a [tasks] entry in boxer.toml to run (run)")
 	junitPaths := fs.String("junit", "", "comma-separated JUnit XML paths, relative to the worktree, to summarise after the command (run)")
 	failOnTests := fs.Bool("fail-on-test-failures", false, "exit 1 when the command passed but a test in the JUnit report did not (run)")
-	asJSON := fs.Bool("json", false, "print JSON (down, status, doctor)")
+	asJSON := fs.Bool("json", false, "print JSON (up, run, down, status, doctor, brief, tasks)")
 	fs.SetOutput(stderr)
+	// Every scope-bound command shares this flag set, so the default usage listed every flag of
+	// every one of them after a `run -c` with nothing to run. Only this command's are shown.
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "usage of boxer %s:\n", cmd)
+		for _, name := range append(slices.Clone(scopedFlags[cmd]), "harness", "session", "agent") {
+			if f := fs.Lookup(name); f != nil {
+				fmt.Fprintf(stderr, "  -%s\t%s\n", f.Name, f.Usage)
+			}
+		}
+	}
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -290,43 +308,52 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 		}
 	})
 	if len(stray) > 0 {
-		fmt.Fprintf(stderr, "boxer %s does not take %s\n", cmd, strings.Join(stray, ", "))
+		fmt.Fprintf(stderr, "boxer: boxer %s does not take %s\nboxer: fix: boxer %s -h\n", cmd, strings.Join(stray, ", "), cmd)
 		return 2
 	}
 	// Only run takes words after its flags. `boxer down swift-crab` deleted this worktree's
 	// sandbox, not swift-crab, and exited 0.
 	if cmd != "run" && fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "boxer %s takes no arguments (got %q); another sandbox is named with --scope, or with `boxer rm NAME`\n", cmd, fs.Arg(0))
+		fix := "boxer " + cmd + " -h"
+		if slices.Contains(scopedFlags[cmd], "scope") {
+			fix = "boxer " + cmd + " --scope " + fs.Arg(0)
+		}
+		fmt.Fprintf(stderr, "boxer: boxer %s takes no arguments (got %q); it acts on this worktree's sandbox\nboxer: fix: %s\n", cmd, fs.Arg(0), fix)
+		return 2
+	}
+	if cmd == "down" && *volumes && (*all || *scopeName != "") {
+		fmt.Fprintln(stderr, "boxer: down --volumes is for this worktree's sandbox; other sandboxes' volumes go with `boxer rm --volumes NAME`")
+		fmt.Fprintln(stderr, "boxer: fix: boxer down --volumes")
 		return 2
 	}
 	// A sandbox can be taken down by name, from anywhere: a dashboard built on `ls --json` has
 	// machine names, not worktrees, and the worktree may be gone.
 	if cmd == "down" && *scopeName != "" {
 		hostVM := vm.Host(hostBackend())
+		refuse := func(err error) int {
+			err = backendRefusal(hostVM, err)
+			emit(stdout, errorRow(err), *asJSON)
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 		resolved, err := box.ResolveName(hostVM, *scopeName)
 		if err != nil {
-			emit(stdout, errorRow(err), *asJSON)
-			fmt.Fprintln(stderr, err)
-			return 1
+			return refuse(err)
 		}
 		*scopeName = resolved
-		if owned, err := vm.OwnsName(hostVM, *scopeName); err != nil || !owned {
-			if err == nil {
-				err = vm.NotOwned(hostVM, *scopeName)
-			}
-			emit(stdout, errorRow(err), *asJSON)
-			fmt.Fprintln(stderr, err)
-			return 1
+		if owned, err := vm.OwnsName(hostVM, *scopeName); err != nil {
+			return refuse(err)
+		} else if !owned {
+			return refuse(&box.Error{Reason: vm.NotOwned(hostVM, *scopeName).Error(),
+				Cause: "NO_SUCH_SCOPE", Fix: "boxer ls"})
 		}
 		if err := hostVM.Delete(*scopeName); err != nil {
-			emit(stdout, errorRow(err), *asJSON)
-			fmt.Fprintln(stderr, err)
-			return 1
+			return refuse(err)
 		}
 		// The same as every other way a sandbox is deleted: its run record, stamps, lock,
 		// branchable mark and routes go with it.
 		vm.ForgetOwned(hostVM, *scopeName)
-		box.ForgetScope(*scopeName)
+		box.ForgetScope(*scopeName, hostVM.Name())
 		if !emit(stdout, []downJSON{{Scope: *scopeName, Removed: true}}, *asJSON) {
 			fmt.Fprintf(stdout, "boxer: %s removed\n", *scopeName)
 		}
@@ -378,7 +405,7 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 	case "restart":
 		if err := e.RestartServices(); err != nil {
 			fmt.Fprintln(stderr, err)
-			return 1
+			return failCode(err) // 130 or 143 when interrupted, as up
 		}
 		fmt.Fprintf(stdout, "boxer: %s restarted %s\n", e.Scope.Names(), plural(len(e.Cfg.Start), "service", "services"))
 		return 0
@@ -409,7 +436,7 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 		created, err := e.Ensure(true, *recreate || *rebuild)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
-			return 1
+			return failCode(err)
 		}
 		img, why := e.Image()
 		state := "running"
@@ -422,21 +449,58 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 		if *all {
 			return downAll(e.VM, *asJSON, stdout, stderr)
 		}
-		_, existed, _ := e.Exists()
-		if err := e.Down(); err != nil {
+		_, existed, err := e.Exists()
+		// After a change of `backend`, "had no sandbox" on the new one said nothing of the old
+		// one, still running; status and up warn of it, and so does down.
+		if prev := e.LeftOn(); err == nil && !existed && prev != "" {
+			fmt.Fprintf(stderr, "boxer: warning: this worktree's sandbox on %s is still there; remove it with: BOXER_BACKEND=%s boxer down\n", prev, prev)
+		}
+		if err == nil {
+			err = e.Down()
+		}
+		if err != nil {
+			err = e.BackendError(err)
+			emit(stdout, errorRow(err), *asJSON)
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		if emit(stdout, downJSON{Scope: e.Scope.Key, Removed: existed}, *asJSON) {
+		// Volumes outlive the sandbox on purpose, so they are also reachable once it is gone:
+		// `rm --volumes` needs a sandbox to name, and gc waits for the worktree to go.
+		vols := 0
+		if *volumes {
+			// Counted first, so a down with no sandbox left still says it deleted something.
+			ents, _ := os.ReadDir(filepath.Join(box.VolumeDir(), e.Scope.Key))
+			for _, ent := range ents {
+				if ent.IsDir() {
+					vols++
+				}
+			}
+			if err := box.RemoveVolumes(e.Scope.Key); err != nil {
+				emit(stdout, errorRow(err), *asJSON)
+				fmt.Fprintf(stderr, "boxer: down: volumes: %v\n", err)
+				return 1
+			}
+		}
+		row := downJSON{Scope: e.Scope.Key, Removed: existed}
+		if *volumes {
+			row.VolumesRemoved = &vols
+		}
+		if emit(stdout, row, *asJSON) {
 			return 0
 		}
+		said := "removed"
 		if !existed {
-			fmt.Fprintf(stdout, "boxer: %s had no sandbox\n", e.Scope.Names())
-			return 0
+			said = "had no sandbox"
 		}
-		fmt.Fprintf(stdout, "boxer: %s removed\n", e.Scope.Names())
+		if vols > 0 {
+			said += "; deleted " + plural(vols, "volume", "volumes")
+		}
+		fmt.Fprintf(stdout, "boxer: %s %s\n", e.Scope.Names(), said)
 		return 0
 	case "run":
+		if e.HeldBack != "" {
+			fmt.Fprintln(stderr, "boxer: warning:", e.HeldBack)
+		}
 		argv := fs.Args()
 		var chosen config.Task
 		if *taskName != "" {
@@ -510,11 +574,31 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 			// The error is the backend's, not the command's, so its status is not the command's
 			// either: podman's 125 for a refused exec would read as a command that exited 125.
 			// Refused or failed is 1, as the exit-code table says.
-			return 1
+			return failCode(err)
 		}
-		return withTestResults(e, chosen, *junitPaths, *failOnTests, started, code, stderr)
+		return e.WithTestResults(chosen, *junitPaths, *failOnTests, started, code, stderr)
 	}
 	return 2
+}
+
+// backendRefusal presents an error from a backend acting outside any one worktree as a refusal: a
+// boxer refusal stays as it is, and anything else is the backend not answering.
+func backendRefusal(b vm.Backend, err error) error {
+	var be *box.Error
+	if errors.As(err, &be) {
+		return err
+	}
+	return box.Unavailable(b, err)
+}
+
+// failCode is the exit status of a command that failed with err: 1, or 128 plus the signal when
+// boxer was interrupted, as a shell reports it.
+func failCode(err error) int {
+	var intr *vm.Interrupted
+	if errors.As(err, &intr) {
+		return 128 + int(intr.Signal)
+	}
+	return 1
 }
 
 func hostRun(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -650,7 +734,11 @@ func lastUsedJSON(name string) *string {
 type downJSON struct {
 	Scope   string `json:"scope"`
 	Removed bool   `json:"removed"`
-	Error   string `json:"error,omitempty"`
+	// VolumesRemoved is how many named volumes `down --volumes` deleted, which it does whether or
+	// not there was a sandbox. Present whenever --volumes was given, 0 included, so a caller can
+	// tell "deleted none" from "was not asked to".
+	VolumesRemoved *int   `json:"volumes_removed,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 type statusJSON struct {
@@ -681,6 +769,9 @@ type statusJSON struct {
 	// LastRun is what the last command in this scope did, when one has been recorded. It is what
 	// `boxer capsule new` would capture.
 	LastRun *box.RunRecord `json:"last_run,omitempty"`
+	// Drift names the create-time settings boxer.toml has changed since the sandbox was made;
+	// they take effect only with `boxer up --recreate`.
+	Drift []string `json:"drift,omitempty"`
 }
 
 // Exit codes of `boxer status`.
@@ -717,8 +808,12 @@ func statusCmd(e *box.Env, asJSON bool, stdout, stderr io.Writer) int {
 		s.LastRun = &rec
 	}
 	code := exitAbsent
+	if prev := e.LeftOn(); !ok && prev != "" {
+		// up and run say so; status said only "absent", with the old sandbox still running.
+		fmt.Fprintf(stderr, "boxer: warning: this worktree's sandbox on %s is still there; remove it with: BOXER_BACKEND=%s boxer down\n", prev, prev)
+	}
 	if ok {
-		s.State, s.Image, s.ImageReason, s.Labels = m.State, m.Image, "machine", m.Labels
+		s.State, s.Image, s.ImageReason, s.Labels = m.State, box.BuiltTag(m.Image), "machine", m.Labels
 		// One sandbox, so measuring is cheap enough to do unasked: this is the command someone
 		// runs when they want to know about *this* worktree, and its cost is part of that.
 		dir, derr := dataDir(vm.Host(hostBackend()), m.Name)
@@ -732,6 +827,9 @@ func statusCmd(e *box.Env, asJSON bool, stdout, stderr io.Writer) int {
 		s.Resources = &r
 		s.Ports = box.PortsOf(m)
 		s.URLs = e.URLs(m)
+		if s.Drift = e.Drift(m); len(s.Drift) > 0 {
+			fmt.Fprintln(stderr, box.DriftWarning(s.Drift))
+		}
 		if s.Labels == nil {
 			s.Labels = map[string]string{}
 		}
@@ -749,7 +847,7 @@ func statusCmd(e *box.Env, asJSON bool, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "boxer: %s (%s) %s, image %s, mounted %s -> %s\n", s.Name, s.Scope, s.State, s.Image, s.Worktree, s.MountAt)
 		// Where the forwarded ports actually landed: with `auto` this is the only way to know.
 		for _, guest := range sortedMapKeys(s.Ports) {
-			fmt.Fprintf(stdout, "  port:      guest %s -> http://127.0.0.1:%s\n", guest, s.Ports[guest])
+			fmt.Fprintf(stdout, "  port:      guest %s -> %s\n", guest, box.PortURL(m, e.Cfg.Network.Ports, guest, s.Ports[guest]))
 		}
 		for _, guest := range sortedMapKeys(s.URLs) {
 			fmt.Fprintf(stdout, "  url:       guest %s -> %s\n", guest, s.URLs[guest])
@@ -768,18 +866,23 @@ type gcJSON struct {
 	machineJSON
 	Pack    string `json:"pack,omitempty"`    // set for pack rows; machine fields are then empty
 	Volumes string `json:"volumes,omitempty"` // set for volume rows: the scope whose volumes these are
-	Stopped bool   `json:"stopped,omitempty"` // idle_action = "stop" stopped it rather than deleting it
+	Stopped bool   `json:"stopped"`           // idle_action = "stop" stopped it rather than deleting it; false under --dry-run, as the reference says
 	stop    bool   // a stop row, dry or not; not counted as reclaimed
 	Bytes   int64  `json:"bytes,omitempty"`
 	Reason  string `json:"reason"`
 	Deleted bool   `json:"deleted"`
 	Error   string `json:"error,omitempty"`
+
+	// Leftover is set for a smolvm pack machine or boot process that outlived its machine.
+	Leftover string `json:"leftover,omitempty"`
+	// Tag is set for a build tag no sandbox and no worktree is left to use.
+	Tag string `json:"tag,omitempty"`
 }
 
 func gcCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("gc", flag.ContinueOnError)
 	dry := fs.Bool("dry-run", false, "print what would be deleted")
-	all := fs.Bool("all", false, "ignore idle_timeout: reclaim every sandbox whose worktree is gone, every stopped sandbox, and every pack")
+	all := fs.Bool("all", false, "ignore idle_timeout: reclaim every sandbox whose worktree is gone, every stopped sandbox, and every unreferenced pack (named packs are kept)")
 	asJSON := fs.Bool("json", false, "print a JSON array of decisions")
 	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil {
@@ -791,13 +894,15 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 	vm.PruneOwned(client)
 	ms, err := vm.Owned(client)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		fmt.Fprintln(stderr, backendRefusal(client, err))
 		return 1
 	}
 	// The configuration visible here sets the pack rules and is the fallback for a sandbox whose
-	// own repository cannot be read. "never" disables the idle rule.
+	// own repository cannot be read. "never" disables the idle rule. Both are the approved
+	// configuration: packs are shared by every repository on the host, and a guest that wrote
+	// packs_keep_last = 1 into its boxer.toml deleted theirs.
 	wt, repo := cwdRoot()
-	cfg, err := config.Load(wt, repo)
+	cfg, err := trustedForGC(wt, repo)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -822,7 +927,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		if !seen {
 			c = cfg
 			if w, r := rootsOf(root); root != "" && w != "" {
-				own, err := config.Load(w, r)
+				own, err := trustedForGC(w, r)
 				if err != nil {
 					// Its own rules cannot be read, and this directory's are not its rules:
 					// no idle rule at all, rather than another repository's.
@@ -931,7 +1036,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		} else {
 			// Everything boxer kept about the sandbox goes with it: its run record, its
 			// last-used stamp, its lock, and any URL that pointed at it.
-			box.ForgetScope(m.Name)
+			box.ForgetScope(m.Name, client.Name())
 			row.Deleted = true
 		}
 		rows = append(rows, row)
@@ -939,6 +1044,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "%s %s (%s)\n", map[bool]string{false: "deleted", true: "stopped"}[stop], m.Name, reason)
 		}
 	}
+	leftovers := 0
 	// State for sandboxes that went away without boxer deleting them — `docker rm`, a wiped
 	// store — which no row above could see.
 	if !*dry {
@@ -949,6 +1055,37 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		box.PruneURLs(live, box.PruneURLsAfter)
 		box.SweepState(live, time.Now())
+	}
+	// A build tag whose scope has no sandbox and whose worktree is gone: an interrupted build or a
+	// failed create left it, and nothing else ever removes it.
+	builder, tags := box.StaleBuildTags(client.Name(), live)
+	for _, tag := range tags {
+		row := gcJSON{Tag: tag, Reason: "build tag of a scope with no sandbox and no worktree", Deleted: !*dry}
+		if !*dry {
+			unlock, ok := box.TryLockScope("sb-" + tag[len(tag)-12:])
+			if !ok {
+				continue // a create is building it right now
+			}
+			box.RemoveBuildTag(builder, tag)
+			unlock()
+		}
+		rows = append(rows, row)
+		if !*asJSON {
+			fmt.Fprintf(stdout, "%s image %s (%s)\n", map[bool]string{false: "deleted", true: "would delete"}[*dry], tag, row.Reason)
+		}
+	}
+	// The throwaway machine of a `pack create` that was killed, and a boot process smolvm left
+	// running for a deleted machine: neither shows in any listing, so this is the only place a
+	// person or a script can see them go.
+	if c, ok := client.(vm.Client); ok {
+		for _, name := range c.ReclaimPackMachines(*dry) {
+			row := gcJSON{Leftover: name, Reason: "left by smolvm, and in no listing", Deleted: !*dry}
+			rows = append(rows, row)
+			leftovers++
+			if !*asJSON {
+				fmt.Fprintf(stdout, "%s %s (%s)\n", map[bool]string{false: "deleted", true: "would delete"}[*dry], name, row.Reason)
+			}
+		}
 	}
 	// Volumes go with their worktree, and only then, whatever happened to the sandbox.
 	for _, key := range box.OrphanVolumes() {
@@ -1016,7 +1153,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		if r.Pack != "" {
 			packs++
 			freed += r.Bytes
-		} else if r.Volumes == "" && !r.stop {
+		} else if r.Volumes == "" && r.Leftover == "" && r.Tag == "" && !r.stop {
 			machines++
 		}
 	}
@@ -1027,6 +1164,9 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "%s %d sandbox(es) and %d pack(s), %s of cache\n", verb, machines, packs, box.HumanBytes(freed))
 	}
+	if !*asJSON && len(rows) == 0 && leftovers == 0 {
+		fmt.Fprintln(stdout, "nothing to reclaim") // silence read as a gc that did not run
+	}
 	obs.Emit(obs.Event{Name: obs.GC, Outcome: obs.OK, Payload: map[string]any{"machines": machines, "packs": packs, "dry_run": *dry}})
 	emit(stdout, rows, *asJSON)
 	return code
@@ -1036,14 +1176,15 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 // command that pretty-prints it is the difference between telemetry and a file nobody opens.
 func logsCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
-	scopeName := fs.String("scope", "", "only events for this sandbox (`boxer status` prints the key)")
+	scopeName := fs.String("scope", "", "only events for this sandbox (boxer status prints the key)")
 	n := fs.Int("n", 0, "print only the last n events")
 	asJSON := fs.Bool("json", false, "print a JSON array of events")
 	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	cfg, err := config.Load(cwdRoot())
+	// The trusted configuration: an unapproved telemetry.path must not decide which host file is read.
+	cfg, _, err := box.LoadTrusted(cwdRoot())
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -1073,6 +1214,8 @@ func logsCmd(args []string, stdout, stderr io.Writer) int {
 func downAll(client vm.Backend, asJSON bool, stdout, stderr io.Writer) int {
 	ms, err := vm.Owned(client)
 	if err != nil {
+		err = backendRefusal(client, err)
+		emit(stdout, errorRow(err), asJSON)
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
@@ -1087,7 +1230,7 @@ func downAll(client vm.Backend, asJSON bool, stdout, stderr io.Writer) int {
 			continue
 		}
 		vm.ForgetOwned(client, m.Name)
-		box.ForgetScope(m.Name)
+		box.ForgetScope(m.Name, client.Name())
 		rows = append(rows, downJSON{Scope: m.Name, Removed: true})
 		if !asJSON {
 			fmt.Fprintf(stdout, "boxer: %s removed\n", m.Name)
@@ -1120,7 +1263,19 @@ func insideCmd(kind string, args []string, stdin io.Reader, stdout, stderr io.Wr
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
-	_ = os.Setenv("BOXER_INTEGRATION", "inside") // this command is the inside placement by definition
+	// This command is the inside placement by definition, and the setting has to be in place before
+	// Resolve, which tags the scope by it. It is put back on the way out: left set, every later
+	// command in the same process (the tests are one process) resolved as inside, and a fork test
+	// that followed a shell test hung on services it should never have started.
+	prev, had := os.LookupEnv("BOXER_INTEGRATION")
+	_ = os.Setenv("BOXER_INTEGRATION", "inside")
+	defer func() {
+		if had {
+			_ = os.Setenv("BOXER_INTEGRATION", prev)
+		} else {
+			_ = os.Unsetenv("BOXER_INTEGRATION")
+		}
+	}()
 	e, err := box.Resolve("", name, scope.Identity{})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -1146,15 +1301,21 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	fs := flag.NewFlagSet("shim", flag.ContinueOnError)
-	harnesses := fs.String("harness", "", "comma-separated harness names: write shims named after their binaries that exec `boxer shell`")
+	harnesses := fs.String("harness", "", "comma-separated harness names: write shims named after their binaries that exec boxer shell")
 	shell := fs.Bool("shell", false, "write boxer-bash: a bash whose every command runs in the sandbox, for harnesses with a configurable shell path")
 	fs.SetOutput(stderr)
-	if err := fs.Parse(args[1:]); err != nil {
+	pos, err := parseAnywhere(fs, args[1:])
+	if err != nil {
 		return 2
 	}
 	dir := shim.DefaultDir()
-	if fs.NArg() > 0 {
-		dir = fs.Arg(0)
+	if len(pos) > 0 {
+		dir = pos[0]
+	}
+	// Each writes its own file, and --shell used to win without a word about the harness shims.
+	if *shell && *harnesses != "" {
+		fmt.Fprintln(stderr, "boxer shim install: --shell and --harness write different files; run them as two commands\nfix: boxer shim install --shell, then boxer shim install --harness "+*harnesses)
+		return 2
 	}
 	if *shell {
 		path, err := shim.InstallShell(dir)
@@ -1168,9 +1329,19 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 	if *harnesses != "" {
 		var bins []string
 		for _, h := range strings.Split(*harnesses, ",") {
-			def, ok := inside.Harnesses[strings.TrimSpace(h)]
+			h = strings.TrimSpace(h)
+			def, ok := inside.Harnesses[h]
+			if !ok { // the install name, as every other command spells it: claude-code, gemini-cli
+				def, ok = inside.Harnesses[harnessCLIs[h]]
+			}
 			if !ok {
-				fmt.Fprintf(stderr, "unknown harness %q; known: %s\n", h, strings.Join(inside.Names(), ", "))
+				known := inside.Names()
+				for _, name := range sortedKeys(harnessCLIs) {
+					if _, ok := inside.Harnesses[harnessCLIs[name]]; ok && !slices.Contains(known, name) {
+						known = append(known, name)
+					}
+				}
+				fmt.Fprintf(stderr, "unknown harness %q; known: %s\n", h, strings.Join(known, ", "))
 				return 2
 			}
 			bins = append(bins, def.Bin)
@@ -1183,10 +1354,15 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "boxer: wrote %d harness shims to %s\nPrepend it to PATH where the orchestrator starts:\n  export PATH=\"%s:$PATH\"\n", len(paths), dir, dir)
 		return 0
 	}
-	cfg, err := config.Load(cwdRoot())
+	// The approved configuration, as the hook reads it: a passthrough the guest added must not
+	// remove a shim before a person has approved it.
+	cfg, warn, err := box.LoadTrusted(cwdRoot())
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
+	}
+	if warn != "" {
+		fmt.Fprintln(stderr, "boxer: warning:", warn)
 	}
 	// A program the hook keeps on the host is not shimmed into the sandbox either.
 	var programs []string
@@ -1194,6 +1370,9 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 		if !slices.Contains(cfg.Passthrough, p) {
 			programs = append(programs, p)
 		}
+	}
+	if slices.Contains(programs, "*") {
+		fmt.Fprintln(stderr, `boxer: warning: intercept "*" is a policy for the hook, not a program, so it cannot be shimmed by name and no program shims are written; to shim programs, list them by name in intercept instead of "*"`)
 	}
 	paths, err := shim.Install(dir, programs)
 	if err != nil {
@@ -1206,7 +1385,7 @@ func shimCmd(args []string, stdout, stderr io.Writer) int {
 
 func packageCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("package", flag.ContinueOnError)
-	out := fs.String("out", "dist", "output directory")
+	out := fs.String("out", "dist", "output directory; skills/ and site/public/.well-known/ always go under the current directory")
 	// Accept flags before or after the positional: `boxer package all --out dist`.
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
@@ -1221,7 +1400,7 @@ func packageCmd(args []string, stdout, stderr io.Writer) int {
 		pos = append(pos, args[i])
 	}
 	if err := fs.Parse(flags); err != nil || len(pos) != 1 {
-		fmt.Fprintln(stderr, "usage: boxer package plugin|skills|<harness>|all [--out dir]")
+		fmt.Fprintln(stderr, "usage: boxer package plugin|skills|<harness>|all [--out dir]   (skills and all also write skills/ and site/public/.well-known/ under the current directory, whatever --out says)")
 		return 2
 	}
 	target := pos[0]
@@ -1260,7 +1439,7 @@ func packageCmd(args []string, stdout, stderr io.Writer) int {
 
 func installCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
-	user := fs.Bool("user", false, "write the user-level layer (~/.claude/settings.json, ~/.codex/config.toml) instead of the project layer")
+	user := fs.Bool("user", false, "write the user-level layer (~/.claude/settings.json, ~/.codex/config.toml, ~/.copilot hooks, skill and MCP entry) instead of the project layer")
 	fs.SetOutput(stderr)
 	var flags, pos []string
 	for _, a := range args {
@@ -1296,7 +1475,10 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "boxer install conductor:", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "conductor:\n  wrote %s\n", r.Written[0])
+		fmt.Fprintln(stdout, "conductor:")
+		for _, w := range r.Written {
+			fmt.Fprintf(stdout, "  wrote %s\n", w)
+		}
 		for _, n := range r.Notes {
 			fmt.Fprintf(stdout, "  note: %s\n", n)
 		}
@@ -1321,7 +1503,10 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 			names = []string{"claude-code", "codex", "copilot"}
 		}
 	}
-	code := 0
+	// Every harness or none: a refusal for one puts back the files the ones before it wrote, so
+	// `install all` with one malformed settings file does not leave seven harnesses installed and
+	// an error that reads as if nothing was.
+	var done []install.Result
 	for _, h := range names {
 		var r install.Result
 		if *user {
@@ -1330,10 +1515,22 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 			r, err = install.Install(h, cfg.ForHarness(h), Version, wt)
 		}
 		if err != nil {
-			fmt.Fprintln(stderr, "boxer install:", err)
-			code = 1
-			continue
+			for i := len(done) - 1; i >= 0; i-- {
+				done[i].Rollback()
+			}
+			if len(names) > 1 {
+				err = wholeCommand(err, "install", h, pos, *user)
+			}
+			fmt.Fprintf(stderr, "boxer install %s: %v\n", h, err)
+			if len(names) > 1 {
+				fmt.Fprintf(stderr, "boxer: nothing was installed for %s either; every file is as it was\n", strings.Join(names, ", "))
+			}
+			return 1
 		}
+		done = append(done, r)
+	}
+	for i, h := range names {
+		r := done[i]
 		fmt.Fprintf(stdout, "%s:\n", h)
 		for _, w := range r.Written {
 			shown := w
@@ -1346,7 +1543,7 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "  note: %s\n", strings.ReplaceAll(n, "\n", "\n        "))
 		}
 	}
-	return code
+	return 0
 }
 
 // uninstallCmd removes what `boxer install` wrote, and only that: the targets and flags mirror
@@ -1414,7 +1611,8 @@ func uninstallCmd(args []string, stdout, stderr io.Writer) int {
 			names = []string{"claude-code", "codex", "copilot"}
 		}
 	}
-	code := 0
+	// Every harness or none, as install does.
+	var done []install.Result
 	for _, h := range names {
 		var r install.Result
 		var err error
@@ -1423,9 +1621,46 @@ func uninstallCmd(args []string, stdout, stderr io.Writer) int {
 		} else {
 			r, err = install.Uninstall(h, wt)
 		}
-		code |= report(h, r, err)
+		if err != nil {
+			for i := len(done) - 1; i >= 0; i-- {
+				done[i].Rollback()
+			}
+			if len(names) > 1 {
+				err = wholeCommand(err, "uninstall", h, pos, *user)
+			}
+			report(h, r, err)
+			if len(names) > 1 {
+				fmt.Fprintf(stderr, "boxer: nothing was removed for %s either; every file is as it was\n", strings.Join(names, ", "))
+			}
+			return 1
+		}
+		done = append(done, r)
 	}
-	return code
+	for i, h := range names {
+		report(h, done[i], nil)
+	}
+	return 0
+}
+
+// wholeCommand puts the command that was run in place of the refused harness's own in err's fix
+// line. Every harness was put back, so running only the refused one again, as the line said,
+// installed that one alone. Only the fix line changes: text after it can be a block to paste that
+// carries boxer's own marker, and rewriting the command in that marker made a pasted block one
+// that integrations and uninstall did not recognise.
+func wholeCommand(err error, verb, h string, pos []string, user bool) error {
+	flag := ""
+	if user {
+		flag = " --user"
+	}
+	one := "`boxer " + verb + " " + h + flag + "`"
+	all := "`boxer " + verb + " " + strings.Join(pos, " ") + flag + "`"
+	lines := strings.Split(err.Error(), "\n")
+	for i, l := range lines {
+		if strings.HasPrefix(l, "fix:") {
+			lines[i] = strings.ReplaceAll(l, one, all)
+		}
+	}
+	return errors.New(strings.Join(lines, "\n"))
 }
 
 // cwdRoot returns (worktreeRoot, repoRoot) for config loading outside a resolved Env.
@@ -1472,8 +1707,8 @@ type briefJSON struct {
 func briefCmd(e *box.Env, asJSON bool, stdout io.Writer) int {
 	if emit(stdout, briefJSON{
 		Brief: e.Instructions(), Scope: scopeRow(e.Scope), Isolation: e.Cfg.Isolation, MountAt: e.MountAt(),
-		Mode: e.Cfg.Mode, Enforcement: e.Cfg.Enforcement, Intercept: e.Cfg.Intercepted(),
-		Passthrough: e.Cfg.Passthrough, Tasks: tasksOrEmpty(e.Cfg.Tasks), TaskDetails: taskDetails(e.Cfg),
+		Mode: e.Cfg.Mode, Enforcement: e.Cfg.Enforcement, Intercept: append([]string{}, e.Cfg.Intercepted()...),
+		Passthrough: append([]string{}, e.Cfg.Passthrough...), Tasks: tasksOrEmpty(e.Cfg.Tasks), TaskDetails: taskDetails(e.Cfg),
 		Ports: append([]string{}, e.Cfg.Network.Ports...), URLs: e.Cfg.URLs.Enabled,
 	}, asJSON) {
 		return 0
@@ -1539,12 +1774,15 @@ func task(e *box.Env, name string) (config.Task, error) {
 	if t, ok := e.Cfg.Tasks[name]; ok {
 		return t, nil
 	}
+	// One command to type: the names joined with "|" read as a shell pipeline.
 	known := "none declared; add a [tasks] table to boxer.toml"
+	reason := fmt.Sprintf("no task named %q in boxer.toml", name)
 	if names := e.Cfg.TaskNames(); len(names) > 0 {
-		known = "boxer run --task " + strings.Join(names, " | ")
+		known = "boxer tasks"
+		reason += "; it declares " + strings.Join(names, ", ")
 	}
 	return config.Task{}, &box.Error{
-		Reason: fmt.Sprintf("no task named %q in boxer.toml", name),
+		Reason: reason,
 		Cause:  "NO_SUCH_TASK", Scope: e.Scope, Fix: known,
 	}
 }
@@ -1581,7 +1819,7 @@ func watchCmd(args []string, stdout, stderr io.Writer) int {
 	enc := json.NewEncoder(stdout)
 	// The event log, when telemetry writes one: a state change says a VM started, an event says
 	// what it was asked to do. An interface wants both in one stream.
-	cfg, _ := config.Load(cwdRoot())
+	cfg, _, _ := box.LoadTrusted(cwdRoot())
 	obs.ConfigureFrom(cfg.Telemetry)
 	events := obs.Current().Path
 	if events == "" {
@@ -1603,7 +1841,7 @@ func watchCmd(args []string, stdout, stderr io.Writer) int {
 		} else {
 			var err error
 			if ms, err = vm.Owned(client); err != nil {
-				fmt.Fprintln(stderr, err)
+				fmt.Fprintln(stderr, backendRefusal(client, err))
 				return 1
 			}
 		}
@@ -1678,52 +1916,16 @@ func emitWatch(enc *json.Encoder, w io.Writer, asJSON bool, change string, row m
 	return err
 }
 
-// junitPatterns is where a run should look for reports: the flag, then the task's own list, then
-// the repository's [results] table. The first that names anything wins, because a caller that
-// passed --junit means that one.
-func junitPatterns(cfg config.Config, t config.Task, flagValue string) []string {
-	if flagValue != "" {
-		return strings.Split(flagValue, ",")
+// trustedForGC is the approved configuration for gc's rules. A held-back backend that is not
+// installed refuses a command, but gc runs no command and only needs the rest, which LoadTrusted
+// returns with that refusal.
+func trustedForGC(wt, repo string) (config.Config, error) {
+	cfg, _, err := box.LoadTrusted(wt, repo)
+	var berr *box.Error
+	if errors.As(err, &berr) && berr.Cause == "UNTRUSTED_CONFIG" {
+		err = nil
 	}
-	if len(t.JUnit) > 0 {
-		return t.JUnit
-	}
-	return cfg.Results.Auto
-}
-
-// withTestResults summarises the run's JUnit reports, attaches them to the run record, and decides
-// the exit code. Parsing happens on the host: the worktree is mounted, so a report the guest wrote
-// under it is already a file here.
-func withTestResults(e *box.Env, t config.Task, flagValue string, failFlag bool, started time.Time, code int, stderr io.Writer) int {
-	pats := junitPatterns(e.Cfg, t, flagValue)
-	if len(pats) == 0 {
-		return code
-	}
-	s, err := junit.Collect(e.Scope.Root, pats, started)
-	if err != nil {
-		fmt.Fprintf(stderr, "boxer: %v\n", err)
-		return code
-	}
-	if len(s.Files) == 0 {
-		return code
-	}
-	fmt.Fprintf(stderr, "boxer: %s\n", s.Line())
-	for i, name := range s.Failed {
-		if i == 10 {
-			fmt.Fprintf(stderr, "boxer:   … %d more\n", len(s.Failed)-10)
-			break
-		}
-		fmt.Fprintf(stderr, "boxer:   FAIL %s\n", name)
-	}
-	box.AmendRunTests(e.Scope.Key, &box.TestSummary{
-		Tests: s.Tests, Failures: s.Failures, Errors: s.Errors, Skipped: s.Skipped, Failed: s.Failed,
-	})
-	// Never replace a non-zero code with a different one: the command's own exit status is the
-	// more specific answer, and a caller keying off it would be misled.
-	if code == 0 && s.Bad() && (failFlag || e.Cfg.Results.FailOnTestFailures) {
-		return 1
-	}
-	return code
+	return cfg, err
 }
 
 // idleSince reports whether the scope has gone unused for longer than idle; 0 disables the rule.
@@ -1743,35 +1945,47 @@ func trustCmd(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	e, err := box.Resolve("", "", scope.Identity{})
-	if e == nil {
+	// Trust is per worktree and needs no sandbox, so it works where Resolve would refuse (the main
+	// checkout under require_worktree, a scope that cannot resolve): that is often where a person
+	// first meets a held-back key.
+	wt, repo := cwdRoot()
+	if wt == "" {
+		fmt.Fprintln(stderr, &box.Error{Reason: "not inside a git repository", Cause: "NO_REPOSITORY",
+			Fix: "cd into the worktree whose configuration you want to approve, then run `boxer trust`"})
+		return 1
+	}
+	st, err := box.CheckTrust(wt, repo)
+	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	// Resolve reads boxer.toml itself; a later unreadable error (no worktree) still lets trust act.
-	cfg, berr := config.Load(e.Scope.Root, repoRootOf(e.Scope.Root))
-	if berr != nil {
-		fmt.Fprintln(stderr, berr)
+	if len(st.Held) == 0 {
+		fmt.Fprintln(stdout, "boxer: this configuration sets nothing that reaches the host beyond your own settings; nothing to trust")
+		return 0
+	}
+	fmt.Fprintf(stdout, "boxer: host-affecting keys here: %s\n", strings.Join(st.Held, ", "))
+	// What is being approved, not only its name. Host variables are named, never their values.
+	for _, k := range st.Held {
+		switch {
+		case k == "localEnv":
+			fmt.Fprintf(stdout, "  localEnv: devcontainer.json copies these host variables into the guest: %s\n", strings.Join(st.Config.LocalEnv, ", "))
+		case st.Proposed[k] != "":
+			fmt.Fprintf(stdout, "  %s = %s\n", k, st.Proposed[k])
+		}
+	}
+	if *show {
+		if st.Approved {
+			fmt.Fprintln(stdout, "boxer: this configuration is approved; these keys take effect")
+			return 0
+		}
+		// Exit 1 while approval is pending, so a script can tell without reading the text.
+		fmt.Fprintln(stdout, "boxer: not approved; these keys are held back until you run `boxer trust`")
 		return 1
 	}
-	affecting := cfg.HostAffecting()
-	if len(affecting) == 0 {
-		fmt.Fprintln(stdout, "boxer: this configuration sets nothing that reaches the host; nothing to trust")
-		return 0
-	}
-	fmt.Fprintf(stdout, "boxer: host-affecting keys here: %s\n", strings.Join(affecting, ", "))
-	if *show {
-		return 0
-	}
-	if err := box.Trust(e.Scope.Key, cfg.HostDigest()); err != nil {
+	if err := box.Trust(wt, st.Config.HostDigest()); err != nil {
 		fmt.Fprintln(stderr, "boxer trust:", err)
 		return 1
 	}
 	fmt.Fprintln(stdout, "boxer: trusted; these keys now take effect for this worktree")
 	return 0
-}
-
-func repoRootOf(worktree string) string {
-	_, repo := rootsOf(worktree)
-	return repo
 }

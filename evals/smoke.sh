@@ -11,6 +11,19 @@
 # the fork cell skips, one of the two is lying.
 set -euo pipefail
 
+# Every cell makes its own repositories with git. Run under `git bisect run` or a git hook, the
+# parent's repository variables are inherited, and the cells' `git init` and commits went into the
+# boxer checkout instead; cmd/boxer-eval clears the same list.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+
+# The record is appended at the end, after the cells have moved the shell into their own
+# repositories: a relative path (the documented docs/smoke-results.jsonl) no longer named the file.
+if [ -n "${BOXER_SMOKE_RECORD:-}" ]; then
+  case $BOXER_SMOKE_RECORD in /*) ;; *) BOXER_SMOKE_RECORD="$PWD/$BOXER_SMOKE_RECORD" ;; esac
+  export BOXER_SMOKE_RECORD
+fi
+
 BOXER=${1:-"$(cd "$(dirname "$0")/.." && pwd)/bin/boxer"}
 export PATH="$(dirname "$BOXER"):$HOME/.local/bin:$PATH"
 export XDG_CONFIG_HOME
@@ -41,7 +54,15 @@ XDG_CONFIG_HOME=$(mktemp -d)
 if [ -d "$REAL_XDG_CONFIG/containers" ]; then
   ln -s "$REAL_XDG_CONFIG/containers" "$XDG_CONFIG_HOME/containers"
 fi
-WORK=$(mktemp -d)
+# boxer's state (packs, volumes, last-used stamps, the reclaim stamp) is isolated too, after the
+# re-exec so the host lock above stays where every other run looks for it. The suite's `gc --all`
+# used to reclaim the operator's own packs. The backend's machine list is still the host's, so the
+# cells that act on every sandbox run only when no other boxer sandbox is there (see alone below).
+export XDG_STATE_HOME
+XDG_STATE_HOME=$(mktemp -d)
+# Resolved, because boxer records a worktree by its real path: on macOS $TMPDIR is under /var, a
+# link to /private/var, and a `! grep "$WORK/..."` against boxer's output passed without matching.
+WORK=$(cd "$(mktemp -d)" && pwd -P)
 pass=0; fail=0; skipped=0
 ok()   { pass=$((pass+1)); echo "  ok   $1"; }
 bad()  { fail=$((fail+1)); echo "  FAIL $1"; }
@@ -75,12 +96,28 @@ if ! command -v "$probe" >/dev/null 2>&1; then
   exit 0
 fi
 echo "# backend: $BACKEND"
+# sandboxes mine|others: the keys of the sandboxes on this backend whose worktree is (or was) under
+# $WORK, or of every other one. The worktree is compared resolved, as boxer records it.
+sandboxes() {
+  boxer ls --json --no-git 2>/dev/null | python3 -c "
+import json,os,sys
+work=os.path.realpath(sys.argv[2])
+for r in json.load(sys.stdin) or []:
+    w=os.path.realpath(r.get('worktree') or '/')
+    if (w==work or w.startswith(work+'/')) == (sys.argv[1]=='mine'): print(r['scope'])
+" "$1" "$WORK" 2>/dev/null || true
+}
+# alone: no boxer sandbox but this run's exists, so a host-wide command cannot take someone else's.
+alone() { [ -z "$(sandboxes others)" ]; }
+# hostwide <cell name>: skip a cell that acts on every sandbox on the host unless this run is alone.
+hostwide() { if alone; then return 0; fi; skip "$1" "a host with no other boxer sandboxes"; return 1; }
 cleanup() {
-  boxer down --all >/dev/null 2>&1 || true
+  # Only what this run made. `down --all` here deleted every boxer sandbox on the host.
+  for k in $(sandboxes mine); do boxer down --scope "$k" >/dev/null 2>&1 || true; done
   # Every scratch tree this run made, including the ones created mid-suite for shims and the
   # packaged plugin. They live under $TMPDIR, which macOS only prunes after three days, so a
   # suite that runs often leaves a pile nothing reclaims.
-  rm -rf "$WORK" "$XDG_CONFIG_HOME" ${SH:+"$SH"} ${D:+"$D"} 2>/dev/null || true
+  rm -rf "$WORK" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" ${SH:+"$SH"} ${D:+"$D"} 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -265,10 +302,13 @@ check "capsule replays the failure" '
   # On failure, the evidence: this cell has been red without a diagnosis before, because every
   # attempt to observe the run from outside made it pass.
   grep -q reproduced "$WORK/replay.out" || { sed "s/^/       /" "$WORK/capsule-run.out" "$WORK/replay.out" capsule.toml; false; }'
-needs packs "named pack survives gc --all" && check "named pack survives gc --all" '
+needs packs "named pack survives gc --all" && hostwide "named pack survives gc --all" && check "named pack survives gc --all" '
   boxer pack save smoke-base >/dev/null && boxer gc --all >/dev/null 2>&1
   boxer pack ls | grep -q smoke-base'
+# Saved here too: the cell above skips on a host with other sandboxes, and this one then failed
+# for want of a pack rather than for anything about using one.
 needs packs "a sandbox from a named pack runs" && check "a sandbox from a named pack runs" '
+  { boxer pack ls | grep -q smoke-base || boxer pack save smoke-base >/dev/null; } &&
   boxer pack use smoke-base >/dev/null && [ "$(boxer run -- uname -s)" = Linux ]'
 # Not `boxer fork | grep -q`: grep exits at the first match, boxer dies of SIGPIPE, and pipefail
 # then fails a check that actually passed. Same trap as gc below.
@@ -293,7 +333,7 @@ echo "# gc"
 mkrepo "$WORK/g" "$BASE"; (cd "$WORK/g" && boxer up >/dev/null); rm -rf "$WORK/g"
 # Not `boxer gc | grep -q deleted`: grep -q exits at the first match, gc dies of SIGPIPE writing
 # its summary line, and pipefail then fails a check that actually passed.
-check "gc reaps orphan" 'boxer gc > "$WORK/gc.out" 2>&1; grep -q deleted "$WORK/gc.out"'
+hostwide "gc reaps orphan" && check "gc reaps orphan" 'boxer gc > "$WORK/gc.out" 2>&1; grep -q deleted "$WORK/gc.out"'
 # --all takes a stopped sandbox and leaves a running one: it once treated every sandbox as idle and
 # deleted the one an agent was using.
 mkrepo "$WORK/gs" "$BASE"; (cd "$WORK/gs" && boxer up >/dev/null && boxer stop "$(scopekey)" >/dev/null)
@@ -310,6 +350,8 @@ check "doctor reports the footprint" 'cd "$WORK/p2" 2>/dev/null || mkrepo "$WORK
 echo "# automatic reclaim"
 mkrepo "$WORK/r" "$BASE"; (cd "$WORK/r" && boxer up >/dev/null); rm -rf "$WORK/r"
 mkrepo "$WORK/r2" "$BASE"
+# The sweep is gc without --all, so it takes the same care.
+if hostwide "provisioning sweeps in the background"; then
 check "provisioning sweeps in the background" '
   stamp="${XDG_STATE_HOME:-$HOME/.local/state}/boxer/last-reclaim"; rm -f "$stamp"
   (cd "$WORK/r2" && BOXER_NO_RECLAIM= boxer up >/dev/null)
@@ -318,6 +360,9 @@ check "provisioning sweeps in the background" '
 check "the sweep reaped the orphan" '
   for i in $(seq 1 50); do boxer ls --json | grep -q "$WORK/r\"" || break; sleep 0.2; done
   ! boxer ls --json | grep -q "$WORK/r\""'
+else
+  skip "the sweep reaped the orphan" "a host with no other boxer sandboxes"
+fi
 
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/boxer"
 
@@ -418,13 +463,17 @@ name = "boxersmoke"'
   else
     check "a forwarded port is loopback only" '[ -n "$HP" ] && [ "$(curl -s --max-time 3 "http://127.0.0.1:$HP/")" = u ] && ! curl -s --max-time 3 -o /dev/null "http://$LAN:$HP/"'
   fi
-  boxer down --all >/dev/null 2>&1 || true
+  if alone; then
+    boxer down --all >/dev/null 2>&1 || true
+  else
+    for k in $(sandboxes mine); do boxer down --scope "$k" >/dev/null 2>&1 || true; done
+  fi
   if [ "$PROXY_BEFORE" = 0 ]; then
     check "urls: the proxy boxer started stops with the last route" '! lsof -nP -iTCP:1355 -sTCP:LISTEN >/dev/null 2>&1'
   else
     skip "urls: the proxy boxer started stops with the last route" "no proxy already running before the suite"
   fi
-  check "urls: down --all leaves no route behind" '! portless list 2>/dev/null | grep -q boxersmoke && [ -z "$(ls "$STATE/urls" 2>/dev/null)" ]'
+  hostwide "urls: down --all leaves no route behind" && check "urls: down --all leaves no route behind" '! portless list 2>/dev/null | grep -q boxersmoke && [ -z "$(ls "$STATE/urls" 2>/dev/null)" ]'
 fi
 
 # The management commands against the real backend: a probe that proves it runs a sandbox, a
@@ -502,10 +551,12 @@ build = \"Dockerfile\""
   printf 'FROM mirror.gcr.io/library/alpine:3.21\nCOPY built.txt /built.txt\n' > "$WORK/bld/Dockerfile"; echo from-dockerfile > "$WORK/bld/built.txt"
   cd "$WORK/bld"
   # `up` names what it booted: the tag, or on smolvm the archive, which is <tag>-<id>.tar.
-  IMG1=$(boxer up 2>/dev/null | sed -n 's/.* image \([^ ]*\) \[built from.*/\1/p')
+  # `|| true`: under set -e a failed up here ended the whole suite with no summary line, and the
+  # check below is what should report it.
+  IMG1=$(boxer up 2>/dev/null | sed -n 's/.* image \([^ ]*\) \[built from.*/\1/p') || true
   check "build boots the built image" '[ -n "$IMG1" ] && [ "$(boxer run -c "cat /built.txt" 2>/dev/null)" = from-dockerfile ]'
   echo changed > built.txt
-  IMG2=$(boxer up --recreate 2>/dev/null | sed -n 's/.* image \([^ ]*\) \[built from.*/\1/p')
+  IMG2=$(boxer up --recreate 2>/dev/null | sed -n 's/.* image \([^ ]*\) \[built from.*/\1/p') || true
   check "a changed build input is rebuilt" '[ "$(boxer run -c "cat /built.txt" 2>/dev/null)" = changed ]'
   boxer down >/dev/null 2>&1 || true
   # What the build left on the host: the tag in the builder's store, and on smolvm the archives.
@@ -536,7 +587,7 @@ if needs allowlist "an address range allows exactly its addresses"; then
 [network]
 allow_hosts = [\"1.1.1.0/30\", \"8.8.8.8-8.8.8.9\", \"9.9.9.9\"]"
   cd "$WORK/rng"
-  RNG=$(boxer run -c 'for h in 1.1.1.1 1.1.1.3 1.1.1.4 8.8.8.8 8.8.8.9 8.8.4.4 9.9.9.9 149.112.112.112; do nc -z -w3 $h 443 && printf "%s:open " $h || printf "%s:shut " $h; done' 2>/dev/null)
+  RNG=$(boxer run -c 'for h in 1.1.1.1 1.1.1.3 1.1.1.4 8.8.8.8 8.8.8.9 8.8.4.4 9.9.9.9 149.112.112.112; do nc -z -w3 $h 443 && printf "%s:open " $h || printf "%s:shut " $h; done' 2>/dev/null) || true
   echo "  ..   $RNG"
   check "an address range allows exactly its addresses" '[ "$RNG" = "1.1.1.1:open 1.1.1.3:open 1.1.1.4:shut 8.8.8.8:open 8.8.8.9:open 8.8.4.4:shut 9.9.9.9:open 149.112.112.112:shut " ]'
   boxer down >/dev/null 2>&1 || true
@@ -562,8 +613,8 @@ start = [\"inotifyd - /workspace/w.txt:c > /tmp/ev 2>&1\", \"last=; while :; do 
 cd "$WORK/fw"; echo 0 > w.txt
 boxer up >/dev/null 2>&1; sleep 2
 echo 1 >> w.txt; sleep 2; echo 22 >> w.txt; sleep 3
-EV=$(boxer run -c 'wc -l < /tmp/ev' 2>/dev/null | tr -d ' ')
-MT=$(boxer run -c 'wc -l < /tmp/mt' 2>/dev/null | tr -d ' ')
+EV=$(boxer run -c 'wc -l < /tmp/ev' 2>/dev/null | tr -d ' ') || true
+MT=$(boxer run -c 'wc -l < /tmp/mt' 2>/dev/null | tr -d ' ') || true
 echo "  ..   inotify events ${EV:-?} · polled changes ${MT:-?} (two host edits)"
 check "a polling watcher sees both host edits" '[ "${MT:-0}" -ge 3 ]'
 if [ "$(uname -s)" = Darwin ] && { [ "$BACKEND" = container ] || [ "$BACKEND" = podman ]; }; then

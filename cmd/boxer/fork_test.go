@@ -38,8 +38,9 @@ func TestForkPreparesExplicitlyThenBranches(t *testing.T) {
 	if code, out := call(t, nil, "fork", "rm", "--all"); code != 0 || !strings.Contains(out, names[1]) {
 		t.Fatalf("fork rm: %d %s", code, out)
 	}
-	if code, out := call(t, nil, "fork", "ls"); code != 0 || strings.Contains(out, names[0]) {
-		t.Fatalf("forks must be gone: %d %s", code, out)
+	// Still a branch source, so the next step is a fork, not preparing it again.
+	if code, out := call(t, nil, "fork", "ls"); code != 0 || strings.Contains(out, names[0]) || strings.Contains(out, "--prepare") || !strings.Contains(out, "(boxer fork)") {
+		t.Fatalf("forks must be gone, and the hint must not prepare again: %d %s", code, out)
 	}
 }
 
@@ -202,5 +203,27 @@ func TestForkChildIsNotProvisionedAgain(t *testing.T) {
 	after, _ := os.ReadFile(log)
 	if strings.Contains(string(after[len(before):]), "HUP;") {
 		t.Fatalf("the child's first command launched the services again:\n%s", after[len(before):])
+	}
+}
+
+// A fork child publishes no port. smolvm copies the parent's labels onto it, ports included, and
+// `status --scope <child>` and `url --all` reported the parent's ports as the child's.
+func TestForkChildReportsNoPorts(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"[network]\nports = [\"auto:3000\"]\n")
+	if code, out := call(t, nil, "up"); code != 0 {
+		t.Fatal(out)
+	}
+	var names []string
+	if code, out := call(t, &names, "fork", "--prepare", "--count", "1", "--json"); code != 0 || len(names) != 1 {
+		t.Fatalf("fork: %d %s", code, out)
+	}
+	var st map[string]any
+	if code, out := call(t, &st, "status", "--scope", names[0], "--json"); code != 0 || st["ports"] != nil || st["urls"] != nil {
+		t.Fatalf("the child reports ports: %d %v %s", code, st, out)
+	}
+	code, out := call(t, nil, "url", "--all")
+	if code != 0 || strings.Count(out, "http://") != 1 {
+		t.Fatalf("url --all lists the parent's server once, and the child none: %d %s", code, out)
 	}
 }

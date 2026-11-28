@@ -2,15 +2,20 @@ package box
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -226,6 +231,20 @@ func TestOutsideRepo(t *testing.T) {
 	}
 }
 
+// A bare repository resolves to no toplevel, like a plain directory, but `git init` there is wrong.
+func TestBareRepoSaysSo(t *testing.T) {
+	vmtest.Install(t)
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", "--bare", dir).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	_, err := Resolve(dir, "", scope.Identity{})
+	be, ok := err.(*Error)
+	if !ok || be.Cause != "NO_REPOSITORY" || !strings.Contains(be.Reason, "bare") || !strings.Contains(be.Fix, "git worktree add") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestCreatePacksImageOncePerHost(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	_, log := vmtest.Install(t)
@@ -309,7 +328,8 @@ func TestUpDetachedSpawnsWithoutWaiting(t *testing.T) {
 	dir := vmtest.Repo(t, "require_worktree = \"off\"\n")
 	marker := filepath.Join(t.TempDir(), "ran")
 	script := filepath.Join(t.TempDir(), "boxer")
-	os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.3\necho \"$@\" > "+marker+"\n"), 0o755)
+	// Written aside and moved, so the poll below never reads a half-written file.
+	os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.3\necho \"$@\" > "+marker+".tmp && mv "+marker+".tmp "+marker+"\n"), 0o755)
 	Executable = func() (string, error) { return script, nil }
 	t.Cleanup(func() { Executable = os.Executable })
 	e, err := Resolve(dir, "claude-code", scope.Identity{})
@@ -323,7 +343,9 @@ func TestUpDetachedSpawnsWithoutWaiting(t *testing.T) {
 	if time.Since(start) > 200*time.Millisecond {
 		t.Fatal("UpDetached waited for the child")
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	// Generous: under `go test -race -count=3 ./...` the child once took longer than three seconds
+	// to start, and the test failed on a host that was only busy.
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if b, err := os.ReadFile(marker); err == nil {
 			if !strings.Contains(string(b), "up --harness claude-code") {
@@ -542,7 +564,7 @@ func TestUnusablePackIsDeletedAndTheImagePulled(t *testing.T) {
 	if err := os.WriteFile(side, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.packed(image); got != side {
+	if got, _ := e.packed(image); got != side {
 		t.Fatalf("an empty pack must be rewritten, not used: %q", got)
 	}
 
@@ -1073,14 +1095,14 @@ func TestTheSameWorktreePreparesItselfOnce(t *testing.T) {
 // sandboxes, so the error says that.
 func TestSetupOutOfMemoryExplainsItself(t *testing.T) {
 	e := &Env{Cfg: config.Config{Memory: "4G"}}
-	oom := e.setupError("setup", "`setup`", 137, "npm install", time.Now())
+	oom := e.setupError("setup", "`setup`", 137, "npm install", refusal{})
 	if !strings.Contains(oom.Reason, "out of memory") {
 		t.Fatalf("reason: %q", oom.Reason)
 	}
 	if !strings.Contains(oom.Fix, "memory") || !strings.Contains(oom.Fix, "4G") {
 		t.Fatalf("the fix must name the current allocation: %q", oom.Fix)
 	}
-	other := e.setupError("setup", "`setup`", 1, "npm install", time.Now())
+	other := e.setupError("setup", "`setup`", 1, "npm install", refusal{})
 	if strings.Contains(other.Reason, "out of memory") {
 		t.Fatalf("an ordinary failure is not an OOM: %q", other.Reason)
 	}
@@ -1100,6 +1122,21 @@ func TestAutomaticPortsSkipStoppedSandboxes(t *testing.T) {
 	_, chosen, err := allocatePorts([]string{"auto:3000"}, map[string]bool{"4000": true})
 	if err != nil || chosen["3000"] != "4001" {
 		t.Fatalf("a port another sandbox holds must be passed over: %v %v", chosen, err)
+	}
+}
+
+// Only "auto:" forwards were recorded, so status, url and MCP showed none for `ports =
+// ["18089:80"]` while it was published, and an "auto:" could be handed a fixed forward's port.
+func TestFixedPortsAreRecordedAndNotReoffered(t *testing.T) {
+	old := freePort
+	t.Cleanup(func() { freePort = old })
+	offers := []string{"18089", "4001"}
+	freePort = func() (string, error) { p := offers[0]; offers = offers[1:]; return p, nil }
+	spec := []string{"18089:80", "127.0.0.1:9000-9001:3000-3001", "[::1]:7000:70", "5000:50/udp", "6000", "auto:8080"}
+	_, chosen, err := allocatePorts(spec, map[string]bool{})
+	want := map[string]string{"80": "18089", "3000": "9000", "3001": "9001", "70": "7000", "8080": "4001"}
+	if err != nil || !maps.Equal(chosen, want) {
+		t.Fatalf("got %v %v, want %v", chosen, err, want)
 	}
 }
 
@@ -1165,7 +1202,9 @@ func TestForwardedSecretsNeverReachTheArgv(t *testing.T) {
 
 // A command that fails under an allowlist usually failed because of the allowlist, and the guest
 // cannot say so: it saw a connect error with no policy in it. The machine remembers denials from
-// every earlier command too, so the message has to mean "during this command".
+// every earlier command too, and smolvm stamps each one when it is first read out rather than when
+// it happened, so an old refusal read for the first time carries this command's time. The message
+// has to mean "during this command" all the same.
 func TestFailedRunNamesTheDeniedHost(t *testing.T) {
 	vmtest.Install(t)
 	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
@@ -1175,46 +1214,99 @@ func TestFailedRunNamesTheDeniedHost(t *testing.T) {
 	}
 	var errOut bytes.Buffer
 	e.Stderr = &errOut
-	// Provision first: the window boxer asks about starts when the *command* starts, so an event
-	// stamped before a slow first create would be correctly excluded and prove nothing.
 	if _, err := e.Ensure(true, false); err != nil {
 		t.Fatal(err)
 	}
-	stamp := func(at time.Time, dest string) string {
-		return `[{"timestamp":"` + at.UTC().Format(time.RFC3339) + `","operation":"resolve","dest":"` + dest + `"}]`
+	// Every event carries the same stamp, now, as smolvm gives events it has not been asked for.
+	events := func(dests ...string) string {
+		var evs []string
+		for _, d := range dests {
+			evs = append(evs, `{"timestamp":"`+time.Now().UTC().Format(time.RFC3339)+`","operation":"resolve","dest":"`+d+`"}`)
+		}
+		return "[" + strings.Join(evs, ",") + "]"
 	}
-	// Stamped a second ahead: the denial happens during the command. Stamped with time.Now(), it
-	// could land in the second before the command started whenever a second boundary fell between
-	// here and Run, and be correctly excluded, which failed this test on a slow CI runner.
-	vmtest.SetEgress(t, stamp(time.Now().Add(time.Second), "registry.npmjs.org"))
+	// The command is refused on its way out: the fake runs it on the host, so it can add to the
+	// machine's record exactly as a real refusal would, after the command started. The pause is
+	// the guest's own start-up, which the mark is read during.
+	refusedBy := func(dests ...string) []string {
+		return []string{"sh", "-c", "sleep 0.5; printf '%s' '" + events(dests...) + "' > \"$FAKE_STATE.egress\"; exit 1"}
+	}
+	vmtest.SetEgress(t, events("ancient.example.com"))
 	var out bytes.Buffer
-	if code, _ := e.Run([]string{"false"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 1 {
+	if code, _ := e.Run(refusedBy("ancient.example.com", "registry.npmjs.org"), RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 1 {
 		t.Fatalf("exit: %d", code)
 	}
 	if !strings.Contains(errOut.String(), "registry.npmjs.org") || !strings.Contains(errOut.String(), "network.allow_hosts") {
 		t.Fatalf("the denied host and its fix must be named:\n%s", errOut.String())
 	}
-	// A denial from an hour ago belongs to some earlier command, not this one.
+	if strings.Contains(errOut.String(), "ancient.example.com") {
+		t.Fatalf("an earlier command's denial, stamped now, must not be blamed on this command:\n%s", errOut.String())
+	}
+	// A failure with nothing new refused names nothing, however recent the record's stamps.
 	errOut.Reset()
-	vmtest.SetEgress(t, stamp(time.Now().Add(-time.Hour), "ancient.example.com"))
 	if code, _ := e.Run([]string{"false"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 1 {
 		t.Fatal("expected failure")
 	}
-	if strings.Contains(errOut.String(), "ancient.example.com") {
-		t.Fatalf("an older denial must not be blamed on this command:\n%s", errOut.String())
+	if strings.Contains(errOut.String(), "allowlist refused") {
+		t.Fatalf("no denial happened during this command:\n%s", errOut.String())
 	}
 	// doctor asks what is wrong here, not what went wrong in one command, so it takes the lot.
-	if hosts := DeniedHosts(e.VM, e.Scope.Key, e.Cfg, time.Time{}); len(hosts) != 1 || hosts[0] != "ancient.example.com" {
-		t.Fatalf("the whole history: %v", hosts)
+	if hosts := DeniedHosts(e.VM, e.Scope.Key, e.Cfg); len(hosts) != 2 || hosts[0] != "registry.npmjs.org" || hosts[1] != "ancient.example.com" {
+		t.Fatalf("the whole history, newest first: %v", hosts)
 	}
 	// A run that succeeded says nothing: a denied side-channel on a passing command is noise.
 	errOut.Reset()
-	vmtest.SetEgress(t, stamp(time.Now(), "registry.npmjs.org"))
-	if code, _ := e.Run([]string{"true"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 0 {
+	if code, _ := e.Run([]string{"sh", "-c", "printf '%s' '" + events("a.example.com", "b.example.com", "c.example.com") + "' > \"$FAKE_STATE.egress\""},
+		RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut}); code != 0 {
 		t.Fatal("expected success")
 	}
-	if strings.Contains(errOut.String(), "registry.npmjs.org") {
+	if strings.Contains(errOut.String(), "example.com") {
 		t.Fatalf("a passing command must stay quiet:\n%s", errOut.String())
+	}
+}
+
+// smolvm returns the most recent denials, so a long record can have lost its oldest entries
+// between the mark and the end of the command. What is new is what follows the overlap.
+func TestNewEgressFindsTheOverlap(t *testing.T) {
+	ev := func(dests ...string) []vm.EgressEvent {
+		var out []vm.EgressEvent
+		for _, d := range dests {
+			out = append(out, vm.EgressEvent{Operation: "connect", Dest: d})
+		}
+		return out
+	}
+	full := func(d string) []vm.EgressEvent { return slices.Repeat(ev(d), egressLimit) }
+	for _, c := range []struct {
+		before, after, want []vm.EgressEvent
+		maybe               bool
+	}{
+		// Fifty refusals of one host, and fifty more: the two capped lists are equal, and the
+		// command's refusals were reported as none. The newest is named, as only possibly this
+		// command's: it may have caused none.
+		{full("api.example.com:443"), full("api.example.com:443"), ev("api.example.com:443"), true},
+		{nil, ev("a"), ev("a"), false},
+		{ev("a", "b"), ev("a", "b"), nil, false},
+		{ev("a", "b"), ev("a", "b", "b"), ev("b"), false},
+		{ev("a", "b", "c"), ev("b", "c", "d"), ev("d"), false}, // the oldest dropped off the front
+		{ev("a"), ev("x", "y"), ev("x", "y"), false},           // nothing in common: all of it is new
+	} {
+		got, maybe := newEgress(c.before, c.after)
+		if (len(got) != 0 || len(c.want) != 0) && !slices.Equal(got, c.want) || maybe != c.maybe {
+			t.Errorf("newEgress(%v, %v) = %v %v, want %v %v", c.before, c.after, got, maybe, c.want, c.maybe)
+		}
+	}
+}
+
+// A refusal boxer can only guess at is worded as one, in run's line and in setup's refusal.
+func TestAGuessedRefusalSaysMay(t *testing.T) {
+	e := &Env{}
+	r := refusal{hosts: []string{"api.example.com"}, maybe: true}
+	if got := e.setupError("setup", "`setup`", 1, "npm ci", r).Reason; !strings.Contains(got, "may have refused api.example.com") || strings.Contains(got, "because") {
+		t.Fatalf("setup: %q", got)
+	}
+	r.maybe = false
+	if got := e.setupError("setup", "`setup`", 1, "npm ci", r).Reason; !strings.Contains(got, "because the egress allowlist refused api.example.com") {
+		t.Fatalf("setup, certain: %q", got)
 	}
 }
 
@@ -1280,9 +1372,14 @@ func TestAStoreLockNeitherFailsTheCreateNorCondemnsThePack(t *testing.T) {
 // rewrite a setup list that was fine; it now names the refused host and the line that fixes it.
 func TestSetupFailureNamesTheRefusedHost(t *testing.T) {
 	vmtest.Install(t)
-	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"setup = [\"false\"]\n")
-	stamp := `[{"timestamp":"` + time.Now().Add(time.Second).UTC().Format(time.RFC3339) + `","operation":"resolve","dest":"registry.npmjs.org"}]`
-	vmtest.SetEgress(t, stamp)
+	// The step is refused as it runs, after an earlier refusal that is not its own; both carry the
+	// same stamp, as smolvm gives every event it has not read out before.
+	ev := func(dest string) string {
+		return `{"timestamp":"` + time.Now().UTC().Format(time.RFC3339) + `","operation":"resolve","dest":"` + dest + `"}`
+	}
+	step := "sleep 0.5; printf '%s' '[" + ev("ancient.example.com") + "," + ev("registry.npmjs.org") + "]' > \"$FAKE_STATE.egress\"; false"
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"setup = ["+strconv.Quote(step)+"]\n")
+	vmtest.SetEgress(t, "["+ev("ancient.example.com")+"]")
 	e, err := Resolve(dir, "", scope.Identity{})
 	if err != nil {
 		t.Fatal(err)
@@ -1293,7 +1390,7 @@ func TestSetupFailureNamesTheRefusedHost(t *testing.T) {
 	if !errors.As(err, &be) || be.Cause != "SETUP_FAILED" {
 		t.Fatalf("want SETUP_FAILED, got %v", err)
 	}
-	if !strings.Contains(be.Reason, "allowlist refused registry.npmjs.org") || !strings.Contains(be.Fix, `add "registry.npmjs.org" to network.allow_hosts`) {
+	if !strings.Contains(be.Reason, "allowlist refused registry.npmjs.org:") || !strings.Contains(be.Fix, `add "registry.npmjs.org" to network.allow_hosts`) {
 		t.Fatalf("reason %q fix %q", be.Reason, be.Fix)
 	}
 }
@@ -1485,8 +1582,24 @@ func TestASandboxLeftOnAnotherBackendIsNamed(t *testing.T) {
 	if !strings.Contains(errb.String(), "BOXER_BACKEND=podman boxer down") {
 		t.Fatalf("no warning:\n%s", errb.String())
 	}
-	if createdOn(e.Scope.Key) != e.VM.Name() {
-		t.Fatal("the record names the new backend")
+	if got := strings.Join(createdOn(e.Scope.Key), " "); got != "podman "+e.VM.Name() {
+		t.Fatalf("the record names %q, want both backends", got)
+	}
+	// Once the new sandbox is down the old one is still running, and still named: the record held
+	// one backend, which the new one's create overwrote.
+	if err := e.Down(); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.LeftOn(); got != "podman" {
+		t.Fatalf("after the new sandbox went, LeftOn is %q", got)
+	}
+	// Removing the old one ends the warning, and the record with it.
+	ForgetScope(e.Scope.Key, "podman")
+	if got := e.LeftOn(); got != "" {
+		t.Fatalf("LeftOn %q after the old sandbox was removed", got)
+	}
+	if _, err := os.Stat(filepath.Join(stateRoot(), "backend", e.Scope.Key)); err == nil {
+		t.Fatal("an empty record was left behind")
 	}
 }
 
@@ -1529,5 +1642,347 @@ func TestBoxersGitRunsNothingTheRepositoryNames(t *testing.T) {
 	gitState(dir)
 	if _, err := os.Stat(ran); err == nil {
 		t.Fatal("boxer's git status ran a command the repository's config named")
+	}
+}
+
+// A setting the backend takes only at create, changed under a running sandbox, is named with the
+// fix rather than silently ignored, and the worktree is still reported where it really is.
+func TestAChangedCreateTimeSettingIsNamed(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	e.Stderr = &errb
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(errb.String(), "changed") {
+		t.Fatalf("a fresh sandbox has drifted: %s", errb.String())
+	}
+	was := e.MountAt()
+	e2, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2.Stderr = &errb
+	e2.Cfg.Network.Mode = "off"
+	e2.Cfg.MountAt = "/src"
+	if _, err := e2.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errb.String(), "differs from the one this sandbox was created with (mount_at, network)") || !strings.Contains(errb.String(), "fix: boxer up --recreate") {
+		t.Fatalf("no drift warning:\n%s", errb.String())
+	}
+	if e2.MountAt() != was {
+		t.Fatalf("the worktree is reported at %s, but it is mounted at %s", e2.MountAt(), was)
+	}
+	errb.Reset()
+	if _, err := e2.Ensure(true, true); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(errb.String(), "changed") || e2.MountAt() != "/src" {
+		t.Fatalf("after --recreate: %s at %s", errb.String(), e2.MountAt())
+	}
+}
+
+// A run ended by SIGTERM stops the command in the guest, which the runtime's own exec never did,
+// and exits as a shell would: 128 plus the signal, with a boxer line saying what happened.
+func TestAnInterruptedRunStopsTheGuestCommand(t *testing.T) {
+	_, log := vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	var out, errb bytes.Buffer
+	// The fake runs the command in place of smolvm, so its parent is this process: the TERM it
+	// sends is the one a person would.
+	code, err := e.Run([]string{"sh", "-c", "kill -TERM $PPID; exec sleep 5"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb})
+	if err != nil || code != 128+15 {
+		t.Fatalf("want 143 and no error, got %d %v\n%s", code, err, errb.String())
+	}
+	if !strings.Contains(errb.String(), "boxer: interrupted; stopped the command in the sandbox") {
+		t.Fatalf("stderr: %s", errb.String())
+	}
+	b, _ := os.ReadFile(log)
+	if !strings.Contains(string(b), "-e BOXER_RUN=") || !strings.Contains(string(b), "boxer-stop BOXER_RUN=") {
+		t.Fatalf("the command was not marked, or not stopped by its mark:\n%s", b)
+	}
+}
+
+// A sandbox stopped between the check and the command (a `boxer down` in another terminal) is a
+// refusal with a cause, not smolvm's raw "Use 'smolvm machine start'".
+func TestARunWhoseSandboxStoppedIsARefusal(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	vmtest.FailVerb(t, "machine exec", "machine '"+e.Scope.Key+"' is not running. Use 'smolvm machine start'")
+	_, err = e.Run([]string{"true"}, RunOpts{Stdin: strings.NewReader("")})
+	var be *Error
+	if !errors.As(err, &be) || be.Cause != "NO_SANDBOX" || !strings.HasPrefix(err.Error(), "boxer: ") {
+		t.Fatalf("want NO_SANDBOX, got %v", err)
+	}
+}
+
+// `boxer up` interrupted while it caches the image stops there, rather than pulling instead, and
+// leaves no state for the sandbox it never made: no pack lock, no last-used stamp, no scope lock.
+func TestAnInterruptedFirstUpLeavesNothing(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	t.Setenv("FAKE_PACK_SLEEP", "2")
+	// The signal is sent once smolvm's pack machine exists, as the vm package's own test does.
+	// The pack lock appears before the sweep of old pack machines, and a signal sent then, on a
+	// slow host, once arrived before Pack caught it and ended the test binary.
+	vms := t.TempDir()
+	t.Setenv("FAKE_PACK_VMS", vms)
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Ensure(true, false)
+		done <- err
+	}()
+	image, _ := e.Image()
+	lock := packLock(PackPath(image))
+	// Generous: under `go test -race ./...` on a loaded host, reaching the pack took over three
+	// seconds.
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		if m, _ := filepath.Glob(filepath.Join(vms, "*", "name")); len(m) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the pack never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
+	// A refusal a library caller can read, not a bare *vm.Interrupted.
+	var intr *vm.Interrupted
+	var be *Error
+	if !errors.As(err, &intr) || !errors.As(err, &be) || be.Cause != "INTERRUPTED" {
+		t.Fatalf("want an INTERRUPTED refusal, got %v", err)
+	}
+	for _, p := range []string{lock, filepath.Join(stateRoot(), "last-used", e.Scope.Key), filepath.Join(stateRoot(), "locks", e.Scope.Key)} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s was left behind", p)
+		}
+	}
+}
+
+// A setup list changed under a running sandbox runs on the next command, as documented. The
+// running sandbox used to be taken as ready without setup being looked at.
+func TestAChangedSetupListRunsOnARunningSandbox(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, "setup = [\"echo one\"]\n"+vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	e.Stderr = &errb
+	if _, err := e.Ensure(true, false); err != nil || !strings.Contains(errb.String(), "setup: echo one") {
+		t.Fatalf("first setup: %v\n%s", err, errb.String())
+	}
+	errb.Reset()
+	if _, err := e.Ensure(true, false); err != nil || strings.Contains(errb.String(), "setup:") {
+		t.Fatalf("an unchanged list ran again: %v\n%s", err, errb.String())
+	}
+	e.Cfg.Setup = []string{"echo two"}
+	if _, err := e.Ensure(true, false); err != nil || !strings.Contains(errb.String(), "setup: echo two") {
+		t.Fatalf("the changed list did not run: %v\n%s", err, errb.String())
+	}
+}
+
+// A program the sandbox does not have exits 127 on every backend, with a boxer line naming it in
+// place of the runtime's. vm.StartFailure has each runtime's text.
+func TestAMissingProgramExits127(t *testing.T) {
+	// End to end through Run: the fake runs the command on the host, so a program that prints
+	// smolvm's text and exits 255 is what smolvm does.
+	vmtest.Install(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ghostprog"), []byte("#!/bin/sh\necho 'executable file `ghostprog` not found in $PATH: No such file or directory' >&2\nexit 255\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	var out, errb bytes.Buffer
+	code, err := e.Run([]string{"ghostprog"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb})
+	if err != nil || code != 127 || !strings.Contains(errb.String(), "boxer: ghostprog: command not found in the sandbox") ||
+		strings.Contains(errb.String(), "executable file") {
+		t.Fatalf("%d %v\n%s", code, err, errb.String())
+	}
+}
+
+// noAllowlist is the fake smolvm declaring what docker declares: no per-host egress allowlist.
+type noAllowlist struct{ vm.Client }
+
+func (noAllowlist) Declare() vm.Caps {
+	return vm.Caps{Boundary: "namespace", HostMounts: true, SecretEnv: true, ProvesOwnership: true}
+}
+
+// A recreate into a configuration the backend refuses keeps the working sandbox. It used to
+// delete it first and then refuse, which left the worktree with nothing.
+func TestARefusedRecreateKeepsTheSandbox(t *testing.T) {
+	client, _ := vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	e, err := Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	e.VM = noAllowlist{client}
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	e.Cfg.Network.Mode = "allowlist"
+	_, err = e.Ensure(true, true)
+	var be *Error
+	if !errors.As(err, &be) || be.Cause != "UNSUPPORTED" {
+		t.Fatalf("want UNSUPPORTED, got %v", err)
+	}
+	if _, ok, err := client.Status(e.Scope.Key); err != nil || !ok {
+		t.Fatalf("the sandbox was deleted before the refusal: %v %v", ok, err)
+	}
+}
+
+// createdWith is the machine a sandbox created from e would be, as far as Drift reads it.
+func createdWith(e *Env) vm.Machine {
+	labels := map[string]string{}
+	for k, v := range e.createdSettings() {
+		labels[settingLabel+k] = v
+	}
+	return vm.Machine{Labels: labels}
+}
+
+// Drift is about what boxer.toml says, not how: "1G" and "1024M" are one memory size, a list in
+// another order is the same list, "alpine" and "docker.io/library/alpine:latest" are one image,
+// and a preset whose hosts a newer boxer changed is still the preset the person chose. Each of
+// these warned on every sandbox once, on a real smolvm or docker.
+func TestDriftIgnoresSpellingAndBuiltIns(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Image = "alpine"
+	cfg.Memory = "1G"
+	cfg.Network.AllowHosts = []string{"a.example", "b.example"}
+	cfg.Network.AllowPresets = []string{"npm", "pypi"}
+	cfg.Network.Ports = []string{"3000", "8080"}
+	cfg.Mounts = []string{"/a:/a", "/b:/b"}
+	smolvm := vm.Client{}
+	m := createdWith(&Env{Cfg: cfg, VM: smolvm})
+
+	now := &Env{Cfg: cfg, VM: smolvm}
+	now.Cfg.Network.AllowHosts = []string{"b.example", "a.example"}
+	now.Cfg.Network.AllowPresets = []string{"pypi", "npm"}
+	now.Cfg.Network.Ports = []string{"8080", "3000"}
+	now.Cfg.Mounts = []string{"/b:/b", "/a:/a"}
+	defer func(was []string) { config.Presets["npm"] = was }(config.Presets["npm"])
+	config.Presets["npm"] = append(slices.Clone(config.Presets["npm"]), "mirror.example")
+	for _, mem := range []string{"1G", "1g", "1GiB", "1024M", "1024"} {
+		for _, image := range []string{"alpine", "alpine:latest", "docker.io/library/alpine", "library/alpine:latest"} {
+			now.Cfg.Memory, now.Cfg.Image = mem, image
+			if d := now.Drift(m); len(d) != 0 {
+				t.Fatalf("memory %q, image %q: reported drift for the same settings: %v", mem, image, d)
+			}
+		}
+	}
+
+	now.Cfg.Memory = "8G"
+	now.Cfg.Image = "alpine:3.20"
+	now.Cfg.Network.AllowPresets = []string{"npm"}
+	if d := now.Drift(m); strings.Join(d, ",") != "image,memory,network" {
+		t.Fatalf("drift %v, want image, memory and network", d)
+	}
+
+	// The host list is not enforced on a backend without an allowlist, nor under mode "on", so
+	// editing it there changes nothing in the sandbox and is not drift.
+	docker := vm.NewDocker("docker")
+	m = createdWith(&Env{Cfg: cfg, VM: docker})
+	now = &Env{Cfg: cfg, VM: docker}
+	now.Cfg.Network.AllowHosts, now.Cfg.Network.AllowPresets = []string{"c.example"}, nil
+	if d := now.Drift(m); len(d) != 0 {
+		t.Fatalf("docker: reported drift for an allowlist it does not enforce: %v", d)
+	}
+	on := cfg
+	on.Network.Mode = "on"
+	m = createdWith(&Env{Cfg: on, VM: smolvm})
+	now = &Env{Cfg: on, VM: smolvm}
+	now.Cfg.Network.AllowHosts = []string{"c.example"}
+	if d := now.Drift(m); len(d) != 0 {
+		t.Fatalf("mode on: reported drift for an allowlist that is not in force: %v", d)
+	}
+
+	// A sandbox created before boxer recorded settings (1.4.2 and earlier) has no labels, and
+	// nothing to compare against.
+	if d := now.Drift(vm.Machine{Labels: map[string]string{vm.LabelPrefix + "scope": "x"}}); len(d) != 0 {
+		t.Fatalf("an unlabelled sandbox reported drift: %v", d)
+	}
+}
+
+// A preset and the same hosts written out are one allowlist: switching between them, and a
+// replayed capsule, which records the hosts expanded, reported a network change. A sandbox
+// labelled before the hosts were expanded still matches the configuration it was made from.
+func TestDriftComparesTheReachableHosts(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Network.Mode = "allowlist"
+	cfg.Network.AllowPresets = []string{"npm"}
+	smolvm := vm.Client{}
+	made := &Env{Cfg: cfg, VM: smolvm}
+	m := createdWith(made)
+
+	written := cfg
+	written.Network.AllowPresets = nil
+	written.Network.AllowHosts = slices.Clone(config.Presets["npm"])
+	if d := (&Env{Cfg: written, VM: smolvm}).Drift(m); len(d) != 0 {
+		t.Fatalf("the preset's hosts written out reported drift: %v", d)
+	}
+	replayed := cfg
+	replayed.Network.AllowHosts = cfg.Network.AllowedHosts() // as capsule replay sets it
+	if d := (&Env{Cfg: replayed, VM: smolvm}).Drift(m); len(d) != 0 {
+		t.Fatalf("a replayed capsule reported drift: %v", d)
+	}
+	old := vm.Machine{Labels: map[string]string{settingLabel + "network": hashOf(made.writtenNetwork())}}
+	if d := made.Drift(old); len(d) != 0 {
+		t.Fatalf("a sandbox labelled the old way reported drift: %v", d)
+	}
+	other := cfg
+	other.Network.AllowPresets = []string{"pypi"}
+	if d := (&Env{Cfg: other, VM: smolvm}).Drift(m); !slices.Equal(d, []string{"network"}) {
+		t.Fatalf("another preset is drift: %v", d)
+	}
+}
+
+func hashOf(v any) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q", v))
+	return hex.EncodeToString(sum[:4])
+}
+
+// The `start:` and `setup:` lines printed a multi-line script whole, across the output.
+func TestProgressShowsTheFirstLine(t *testing.T) {
+	if got := firstLineOf("  set -e\n  npm run dev\n"); got != "set -e …" {
+		t.Errorf("%q", got)
+	}
+	if got := firstLineOf("npm run dev"); got != "npm run dev" {
+		t.Errorf("%q", got)
 	}
 }

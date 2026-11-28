@@ -11,19 +11,27 @@ import (
 	"github.com/BarakChamo/boxer/internal/sh"
 )
 
-// containment are the BOXER_ variables that change where a command runs or what it may reach.
-// Setting one from a command line is refused; the others (BOXER_OUTPUT, BOXER_BACKEND, ...) only
-// change how boxer reports or which runtime it uses, and the docs show them set that way.
+// containment are the BOXER_ variables that change where a command runs, what it may reach, or
+// which of the repository's settings take effect: the ones behind a key `boxer trust` holds back
+// (backend, isolation, smolfile, urls), BOXER_TRUST, which approves every configuration, and the
+// paths of programs boxer runs on the host (BOXER_SMOLVM, BOXER_PORTLESS). Setting one from a
+// command line is refused; the others (BOXER_OUTPUT, BOXER_CPUS, ...) only change how boxer
+// reports or how large the sandbox is, and the docs show them set that way.
 var containment = map[string]bool{
 	"BOXER_INSIDE": true, "BOXER_MODE": true, "BOXER_ENFORCEMENT": true, "BOXER_ON_SANDBOX_UNAVAILABLE": true,
 	"BOXER_INTEGRATION": true, "BOXER_NETWORK_MODE": true, "BOXER_SHIM": true, "BOXER_SMOLVM": true,
+	"BOXER_TRUST": true, "BOXER_BACKEND": true, "BOXER_ISOLATION": true, "BOXER_SMOLFILE": true, "BOXER_URLS": true,
+	"BOXER_PORTLESS": true,
 }
 
-// setsBoxerEnv reports a line that assigns a containment variable: as a prefix (`BOXER_X=1 cmd`),
-// as an argument to export, env, declare, typeset, readonly or local, through `printf -v` or
-// `read`, or as a bare name those export, at any depth the reader reaches. Only setting counts:
-// `grep -rn BOXER_MODE= .` and `echo "BOXER_INSIDE=1"` name one without setting it.
-func setsBoxerEnv(cmd string, depth int) bool {
+// overridesBoxer reports a line that changes boxer's own configuration, which is the person's to
+// change and not a command's. One kind assigns a containment variable: as a prefix
+// (`BOXER_X=1 cmd`), as an argument to export, env, declare, typeset, readonly or local, through
+// `printf -v` or `read`, or as a bare name those export, at any depth the reader reaches. Only
+// setting counts: `grep -rn BOXER_MODE= .` and `echo "BOXER_INSIDE=1"` name one without setting
+// it. The other runs `boxer trust`, which approves the repository's held-back settings: an agent
+// that could run it would approve the configuration that it, or code it ran, had just written.
+func overridesBoxer(cmd string, depth int) bool {
 	if depth > maxDepth {
 		return false
 	}
@@ -32,16 +40,40 @@ func setsBoxerEnv(cmd string, depth int) bool {
 		return false
 	}
 	for _, sub := range subs {
-		if setsBoxerEnv(sub, depth+1) {
+		if overridesBoxer(sub, depth+1) {
 			return true
 		}
 	}
 	for _, words := range cmds {
-		if setsInWords(words, depth) {
+		if overridesIn(words, depth) {
 			return true
 		}
 	}
 	return false
+}
+
+// approves reports boxer arguments that approve a configuration: `boxer trust` with anything but
+// --show, which only prints. A subcommand decided when the line runs (`boxer $x`) may be trust,
+// so it counts too.
+func approves(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	if strings.ContainsAny(args[0], "$*?[{") {
+		return true
+	}
+	if args[0] != "trust" {
+		return false
+	}
+	// Go's flag package reads -show and --show alike, lets a later --show=false undo an earlier
+	// one, and stops at the first other word, so `boxer trust x --show` approves. Only show flags
+	// and nothing else make a line that reads without approving.
+	for _, a := range args[1:] {
+		if f := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-"); f != "show" && f != "show=true" || a == f {
+			return true
+		}
+	}
+	return len(args) == 1
 }
 
 func allAssignments(words []string) bool {
@@ -64,8 +96,8 @@ func varName(w string) string {
 	return name
 }
 
-func setsInWords(words []string, depth int) bool {
-	k := 0
+func overridesIn(words []string, depth int) bool {
+	k, fromStdin := 0, false
 	for k < len(words) {
 		w := words[k]
 		switch {
@@ -79,8 +111,8 @@ func setsInWords(words []string, depth int) bool {
 			k++
 			continue
 		}
-		if _, ok := wrappers[path.Base(w)]; ok && path.Base(w) != "env" {
-			j, ok := skipWrapper(path.Base(w), words[k+1:])
+		if _, ok := wrappers[baseName(w)]; ok && baseName(w) != "env" {
+			j, ok := skipWrapper(baseName(w), words[k+1:])
 			if !ok {
 				j = 0
 			}
@@ -89,6 +121,7 @@ func setsInWords(words []string, depth int) bool {
 					return true
 				}
 			}
+			fromStdin = fromStdin || strings.HasSuffix(baseName(w), "xargs")
 			k += 1 + j
 			continue
 		}
@@ -98,7 +131,21 @@ func setsInWords(words []string, depth int) bool {
 		return false
 	}
 	args := words[k+1:]
-	switch path.Base(words[k]) {
+	name := baseName(words[k])
+	if shells[name] {
+		name = "sh"
+	}
+	switch name {
+	case "boxer":
+		// xargs completes boxer's arguments from what it reads, and that can be `trust`.
+		return fromStdin || approves(args)
+	case "parallel", "sem":
+		// parallel, like xargs, appends what it reads to the command it is given.
+		for _, a := range args {
+			if f := strings.Fields(a); len(f) > 0 && baseName(f[0]) == "boxer" || overridesBoxer(a, depth+1) {
+				return true
+			}
+		}
 	case "export", "declare", "typeset", "readonly", "local":
 		nameref, printing := slices.Contains(args, "-n"), slices.Contains(args, "-p")
 		for _, a := range args {
@@ -111,6 +158,9 @@ func setsInWords(words []string, depth int) bool {
 			name, val, assigns := strings.Cut(a, "=")
 			switch {
 			case printing:
+			case !isAssignment(varName(name) + "=x"):
+				// A name built when the line runs (`export $B=1`) may be any of boxer's.
+				return true
 			case containment[varName(name)] && (assigns || words[k] == "export"):
 				return true
 			case nameref && containment[val]:
@@ -123,13 +173,11 @@ func setsInWords(words []string, depth int) bool {
 				return true
 			}
 		}
-		for j, a := range args {
-			if (a == "-S" || a == "--split-string") && j+1 < len(args) && setsBoxerEnv(args[j+1], depth+1) {
-				return true
-			}
+		if line, ok := envSplit(args); ok && overridesBoxer(line, depth+1) {
+			return true
 		}
 		if j, ok := skipWrapper("env", args); ok && j < len(args) {
-			return setsInWords(args[j:], depth)
+			return overridesIn(args[j:], depth)
 		}
 	case "printf":
 		for j, a := range args {
@@ -143,9 +191,9 @@ func setsInWords(words []string, depth int) bool {
 				return true
 			}
 		}
-	case "sh", "bash", "zsh", "dash", "ksh", "ash", "eval", "trap", "watch", "su", "script":
+	case "sh", "eval", "trap", "watch", "su", "script":
 		for _, a := range args {
-			if !strings.HasPrefix(a, "-") && setsBoxerEnv(a, depth+1) {
+			if !strings.HasPrefix(a, "-") && overridesBoxer(a, depth+1) {
 				return true
 			}
 		}
@@ -172,6 +220,9 @@ type Input struct {
 	Mode        string // rewrite | tool | off
 	Intercept   []string
 	Passthrough []string
+	// Opaque marks a command in a language the reader does not speak (PowerShell). It is
+	// sandboxed whole, as an unreadable line is.
+	Opaque bool
 }
 
 // Decision is the outcome. Command is set only for Rewrite.
@@ -191,14 +242,16 @@ func Decide(in Input) Decision {
 	// A line that sets one of boxer's own variables is changing how boxer treats it:
 	// `BOXER_INSIDE=1 boxer run -c 'npm i'` ran on the host, and `export BOXER_MODE=off` would
 	// switch off every later command in a persistent shell. Neither is an agent's to decide.
-	if setsBoxerEnv(cmd, 0) {
+	// `boxer trust` and BOXER_TRUST=1 would approve a configuration the agent may have written itself.
+	if overridesBoxer(cmd, 0) {
 		return Decision{
 			Action: Block,
-			Reason: "this line sets one of boxer's own variables (BOXER_*); they are the operator's configuration, not a command's",
-			Fix:    "run the command without the BOXER_ setting",
+			Reason: "this line changes boxer's own configuration: it sets one of boxer's variables (BOXER_*) or approves " +
+				"this repository's settings with `boxer trust`. Those are decisions for the person running boxer, not a command",
+			Fix: "run the command without the BOXER_ setting; if the configuration needs approving, ask the person to run `boxer trust` themselves",
 		}
 	}
-	if !needsSandbox(cmd, in.Intercept, in.Passthrough) {
+	if in.Opaque && len(in.Intercept) == 0 || !in.Opaque && !needsSandbox(cmd, in.Intercept, in.Passthrough) {
 		return Decision{Action: Allow}
 	}
 	wrapped := "boxer run -c " + sh.Quote(cmd)
@@ -231,7 +284,7 @@ func needsSandbox(cmd string, intercept, passthrough []string) bool {
 		if prog == "" || prog == "." || prog == "boxer" || containsFold(passthrough, prog) {
 			continue
 		}
-		if all || containsFold(intercept, prog) {
+		if all || intercepted(intercept, prog) {
 			return true
 		}
 	}
@@ -242,8 +295,33 @@ func containsFold(list []string, s string) bool {
 	return slices.ContainsFunc(list, func(x string) bool { return strings.EqualFold(x, s) })
 }
 
+// aliases are other names an intercepted program is installed or run under. corepack runs npm,
+// pnpm and yarn, so it goes where npm goes.
+var aliases = map[string]string{"nodejs": "node", "uvx": "uv", "pnpx": "pnpm", "yarnpkg": "yarn", "gmake": "make",
+	"pipx": "pip", "py.test": "pytest", "corepack": "npm"}
+
+// canonical is the program a name stands for: its alias, cargo for a cargo-* subcommand, or the
+// name without a version suffix (pip3.12 and pip3 are pip, node22 is node, go1.22 is go).
+func canonical(prog string) string {
+	if a, ok := aliases[prog]; ok {
+		return a
+	}
+	if strings.HasPrefix(prog, "cargo-") {
+		return "cargo"
+	}
+	return strings.TrimSuffix(strings.TrimRight(prog, "0123456789."), "-")
+}
+
+// intercepted reports whether prog, a basename, is in intercept by its own name or by the program
+// it stands for. pip3 is the only pip on a stock macOS, and matching names exactly ran it on the host.
+func intercepted(intercept []string, prog string) bool {
+	return containsFold(intercept, prog) || containsFold(intercept, canonical(strings.ToLower(prog)))
+}
+
 // NamedByPath reports whether the line runs an intercepted program by a path rather than by name
-// (`/opt/homebrew/bin/npm i`, `./node_modules/.bin/node x`), which a PATH shim never sees. It looks
+// (`/opt/homebrew/bin/npm i`, `./node_modules/.bin/node x`), or by a name it has no shim under
+// (`pip3`, `node22`: shims are written for the intercept list's own names), which a PATH shim
+// never sees. It looks
 // at the program positions the reader found, including inside `sh -c` and substitutions; a path
 // elsewhere in the line (`cd packages/node && npm test`) does not count. A line it cannot read
 // counts, so a block-only harness refuses it rather than trust a shim.
@@ -254,7 +332,8 @@ func NamedByPath(cmd string, intercept []string) bool {
 	}
 	all := len(intercept) == 1 && intercept[0] == "*"
 	for _, raw := range progs {
-		if strings.Contains(raw, "/") && (all || containsFold(intercept, path.Base(raw))) {
+		base := path.Base(raw)
+		if strings.Contains(raw, "/") && (all || intercepted(intercept, base)) || !all && !containsFold(intercept, base) && intercepted(intercept, base) {
 			return true
 		}
 	}
@@ -275,11 +354,11 @@ func choosesPath(cmd string) bool {
 	for _, words := range cmds {
 		for j, w := range words {
 			// An assignment, not a word that looks like one: `echo "PATH=$PATH"` sets nothing.
-			setter := slices.Contains([]string{"export", "env", "declare", "typeset", "readonly", "local"}, path.Base(words[0]))
+			setter := slices.Contains([]string{"export", "env", "declare", "typeset", "readonly", "local"}, baseName(words[0]))
 			if varName(w) == "PATH" && strings.Contains(w, "=") && (setter || allAssignments(words[:j])) {
 				return true
 			}
-			if j+1 < len(words) && words[j+1] == "-p" && (w == "command" || w == "hash") || w == "env" && j+1 < len(words) && words[j+1] == "-P" {
+			if j+1 < len(words) && words[j+1] == "-p" && (w == "command" || w == "hash") || baseName(w) == "env" && j+1 < len(words) && words[j+1] == "-P" {
 				return true
 			}
 			if shells[path.Base(w)] || w == "eval" {

@@ -136,7 +136,7 @@ func TestUninstallGit(t *testing.T) {
 	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	hook, _ := hookPath(root)
+	hook, _, _ := hookPath(root)
 	if _, err := Git(root); err != nil {
 		t.Fatal(err)
 	}
@@ -147,17 +147,65 @@ func TestUninstallGit(t *testing.T) {
 		t.Fatal("a hook boxer created should be removed")
 	}
 
-	mine := "#!/bin/sh\necho mine\n"
-	os.MkdirAll(filepath.Dir(hook), 0o755)
-	os.WriteFile(hook, []byte(mine), 0o755)
+	// A hook without a final newline gets none from install or uninstall.
+	for _, mine := range []string{"#!/bin/sh\necho mine\n", "#!/bin/sh\necho mine"} {
+		os.MkdirAll(filepath.Dir(hook), 0o755)
+		os.WriteFile(hook, []byte(mine), 0o755)
+		for i := 0; i < 2; i++ {
+			if _, err := Git(root); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if b, _ := os.ReadFile(hook); strings.HasSuffix(string(b), "\n") != strings.HasSuffix(mine, "\n") {
+			t.Fatalf("install changed whether the hook ends in a newline:\n%q", b)
+		}
+		if _, err := UninstallGit(root); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(hook); string(b) != mine {
+			t.Fatalf("the user's hook changed:\n%q", b)
+		}
+	}
+}
+
+// A core.hooksPath naming a directory that is not there: install makes it, and uninstall takes it
+// away again rather than leave nothere/hooks behind.
+func TestUninstallGitRemovesTheHooksDirectoryItMade(t *testing.T) {
+	root := gitRepo(t)
+	if out, err := exec.Command("git", "-C", root, "config", "core.hooksPath", "nothere/hooks").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
 	if _, err := Git(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "nothere", "hooks", "post-checkout")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := UninstallGit(root); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(hook); string(b) != mine {
-		t.Fatalf("the user's hook changed:\n%q", b)
+	if _, err := os.Lstat(filepath.Join(root, "nothere")); !os.IsNotExist(err) {
+		t.Fatalf("left the hooks directory install made: %v", err)
+	}
+}
+
+// An empty settings file git tracks is the repository's, and uninstall keeps it.
+func TestUninstallKeepsATrackedEmptyTOMLFile(t *testing.T) {
+	root := gitRepo(t)
+	p := filepath.Join(root, ".conductor", "settings.toml")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.WriteFile(p, nil, 0o644)
+	if out, err := exec.Command("git", "-C", root, "add", ".conductor/settings.toml").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if _, err := Conductor(root, shimsDir(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UninstallConductor(root); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(p); err != nil || len(b) != 0 {
+		t.Fatalf("want the empty file back, got %q %v", b, err)
 	}
 }
 
@@ -170,6 +218,8 @@ func TestUninstallUserUndoesInstallUser(t *testing.T) {
 	}
 	mine := `{"permissions":{"allow":["Read"]}}`
 	os.WriteFile(filepath.Join(homes["CLAUDE_CONFIG_DIR"], "settings.json"), []byte(mine), 0o644)
+	// Without a final newline, which uninstall must not add.
+	os.WriteFile(filepath.Join(homes["CODEX_HOME"], "config.toml"), []byte(`model = "x"`), 0o644)
 	before := map[string]map[string]string{}
 	for k, v := range homes {
 		before[k] = tree(t, v)
@@ -230,10 +280,10 @@ func keys(m map[string]string) []string {
 // held the user's settings too keeps them.
 func TestUninstallConductor(t *testing.T) {
 	root := t.TempDir()
-	if _, err := Conductor(root, "/opt/shims"); err != nil {
+	if _, err := Conductor(root, shimsDir(t)); err != nil {
 		t.Fatal(err)
 	}
-	if !ConductorInstalled(root) {
+	if ConductorStatus(root) != "installed" {
 		t.Fatal("install wrote nothing")
 	}
 	if _, err := UninstallConductor(root); err != nil {
@@ -245,7 +295,7 @@ func TestUninstallConductor(t *testing.T) {
 	os.MkdirAll(filepath.Join(root, ".conductor"), 0o755)
 	mine := "[scripts]\nsetup = \"make\"\n"
 	os.WriteFile(filepath.Join(root, ".conductor", "settings.toml"), []byte(mine), 0o644)
-	Conductor(root, "/opt/shims")
+	Conductor(root, shimsDir(t))
 	if _, err := UninstallConductor(root); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +320,7 @@ func TestUninstallLeavesWhatItCannotRead(t *testing.T) {
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, ".claude"), 0o755)
 	os.WriteFile(filepath.Join(root, ".claude", "settings.json"), []byte("{not json"), 0o644)
-	if _, err := Uninstall("claude-code", root); err == nil || !strings.Contains(err.Error(), "not a JSON object") {
+	if _, err := Uninstall("claude-code", root); err == nil || !strings.Contains(err.Error(), "not valid JSON") {
 		t.Fatalf("got %v", err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(root, ".claude", "settings.json")); string(b) != "{not json" {
@@ -283,7 +333,7 @@ func TestUninstallLeavesWhatItCannotRead(t *testing.T) {
 	}
 	agents := filepath.Join(root, "GEMINI.md")
 	b, _ := os.ReadFile(agents)
-	edited := strings.Replace(string(b), sectionMarker+"\n", sectionMarker+"\nA line someone added by hand.\n", 1)
+	edited := strings.Replace(string(b), "# boxer sandbox\n", "# boxer sandbox\nA line someone added by hand.\n", 1)
 	if edited == string(b) {
 		t.Fatal("the test did not edit the section")
 	}
@@ -292,7 +342,7 @@ func TestUninstallLeavesWhatItCannotRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(r.Notes, "\n"), "differs from this release") {
+	if !strings.Contains(strings.Join(r.Notes, "\n"), "remove it by hand") {
 		t.Fatalf("an edited section must be named: %v", r.Notes)
 	}
 	if b, _ := os.ReadFile(agents); string(b) != edited {
@@ -333,7 +383,7 @@ func TestGitHookKeepsGitsExitStatus(t *testing.T) {
 	}
 
 	// The user's hook fails: the block must not turn that into success.
-	hook, _ := hookPath(root)
+	hook, _, _ := hookPath(root)
 	UninstallGit(root)
 	os.WriteFile(hook, []byte("#!/bin/sh\nfalse\n"), 0o755)
 	if _, err := Git(root); err != nil {
@@ -377,21 +427,21 @@ func TestUninstallKeepsAUsersHookInASharedGroup(t *testing.T) {
 	}
 }
 
-// A block whose end marker is the file's last byte (no trailing newline) is replaced, not a panic;
-// `{}` is a JSON object; and &, < and > are written as they are.
+// A block whose end marker is the file's last byte (no trailing newline) is replaced, not a panic,
+// and the file still ends without one; `{}` is a JSON object; and &, < and > are written as they are.
 func TestReplaceBlockAtEndOfFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.toml")
 	os.WriteFile(p, []byte("a = 1\n"+blockStart+"\nold\n"+blockEnd), 0o644)
 	r := &Result{}
-	if err := r.replaceBlock(p, blockStart, blockEnd, blockStart+"\nnew\n"+blockEnd+"\n"); err != nil {
+	if err := r.replaceBlock(p, blockStart, blockEnd, blockStart+"\nnew\n"+blockEnd+"\n"); err != nil || r.commit() != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(p); string(b) != "a = 1\n"+blockStart+"\nnew\n"+blockEnd+"\n" {
+	if b, _ := os.ReadFile(p); string(b) != "a = 1\n"+blockStart+"\nnew\n"+blockEnd {
 		t.Fatalf("%q", b)
 	}
 	q := filepath.Join(t.TempDir(), "settings.json")
 	os.WriteFile(q, []byte("{}"), 0o644)
-	if err := r.mergeJSON(q, func(m map[string]any) { m["a"] = "x && <y>" }); err != nil {
+	if err := r.mergeJSON(q, func(m map[string]any) error { m["a"] = "x && <y>"; return nil }); err != nil || r.commit() != nil {
 		t.Fatalf("{} is a JSON object: %v", err)
 	}
 	if b, _ := os.ReadFile(q); !strings.Contains(string(b), "x && <y>") {
@@ -406,14 +456,14 @@ func TestConductorSettingsStayValidTOML(t *testing.T) {
 	p := filepath.Join(root, ".conductor", "settings.toml")
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	os.WriteFile(p, []byte("theme = \"dark\"\n\n[ui]\nfont = 12\n"), 0o644)
-	if _, err := Conductor(root, "/opt/shims"); err != nil {
+	if _, err := Conductor(root, shimsDir(t)); err != nil {
 		t.Fatal(err)
 	}
 	var m map[string]any
 	if _, err := toml.DecodeFile(p, &m); err != nil {
 		t.Fatalf("invalid TOML: %v", err)
 	}
-	if m["claude_code_executable_path"] != "/opt/shims/claude" || m["theme"] != "dark" {
+	if m["claude_code_executable_path"] != filepath.Join(shimsDir(t), "claude") || m["theme"] != "dark" {
 		t.Fatalf("top-level keys must stay top-level: %v", m)
 	}
 	if ui := m["ui"].(map[string]any); len(ui) != 1 {
@@ -421,7 +471,7 @@ func TestConductorSettingsStayValidTOML(t *testing.T) {
 	}
 	// Twice is the same file.
 	before, _ := os.ReadFile(p)
-	Conductor(root, "/opt/shims")
+	Conductor(root, shimsDir(t))
 	if after, _ := os.ReadFile(p); string(after) != string(before) {
 		t.Fatalf("a second install changed the file:\n%s\n---\n%s", before, after)
 	}
@@ -431,7 +481,7 @@ func TestConductorSettingsStayValidTOML(t *testing.T) {
 	}
 
 	os.WriteFile(p, []byte("[scripts]\nsetup = \"make\"\n"), 0o644)
-	if _, err := Conductor(root, "/opt/shims"); err == nil || !strings.Contains(err.Error(), "[scripts]") {
+	if _, err := Conductor(root, shimsDir(t)); err == nil || !strings.Contains(err.Error(), "[scripts]") {
 		t.Fatalf("an existing [scripts] must be refused: %v", err)
 	}
 	if b, _ := os.ReadFile(p); string(b) != "[scripts]\nsetup = \"make\"\n" {

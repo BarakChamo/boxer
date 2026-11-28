@@ -1,13 +1,19 @@
 package box
 
 import (
+	"errors"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BarakChamo/boxer/internal/scope"
+	"github.com/BarakChamo/boxer/internal/vm"
 	"github.com/BarakChamo/boxer/internal/vmtest"
 )
 
@@ -87,6 +93,43 @@ func TestBuildBootsTheSavedArchiveOnSmolvm(t *testing.T) {
 	}
 	if n := strings.Count(string(b), "build "); n != 2 {
 		t.Fatalf("the build runs at every create, since only docker knows what changed: %d", n)
+	}
+}
+
+// After the Dockerfile changes, a plain `up` named the tag the new Dockerfile would build, which
+// nothing had built, and a run recorded it; the sandbox still ran the old image. What it runs is
+// what is reported, and the change is said with the command that picks it up.
+func TestAnExistingSandboxReportsTheImageItRuns(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM alpine\n"), 0o644)
+	var warn strings.Builder
+	e := &Env{Scope: scope.Scope{Root: dir, Key: "sb-0123456789ab"}, Stderr: &warn}
+	e.Cfg.Build = "Dockerfile"
+	current := e.scopeTag()
+	e.adoptRunningImage(vm.Machine{Image: "localhost/" + current + ":latest"})
+	if img, _ := e.Image(); img != current || warn.Len() != 0 {
+		t.Fatalf("unchanged: %q %q", img, warn.String())
+	}
+	_ = os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM debian\n"), 0o644)
+	e = &Env{Scope: e.Scope, Stderr: &warn, Cfg: e.Cfg}
+	e.adoptRunningImage(vm.Machine{Image: current})
+	if img, _ := e.Image(); img != current {
+		t.Fatalf("reported %q, but the sandbox runs %q", img, current)
+	}
+	// Said as drift, which status reports too: up and run warned of it in a line of their own,
+	// which status, and status --json, never had.
+	e.VM = vm.Client{}
+	if d := e.Drift(vm.Machine{Image: current}); !slices.Contains(d, "build") {
+		t.Fatalf("the change is not drift: %v", d)
+	}
+	if d := e.Drift(vm.Machine{Image: e.scopeTag()}); slices.Contains(d, "build") {
+		t.Fatalf("an image built from this Dockerfile is drift: %v", d)
+	}
+	// A sandbox from an image boxer did not build is not boxer's to describe.
+	e = &Env{Scope: e.Scope, Stderr: &warn, Cfg: e.Cfg}
+	e.adoptRunningImage(vm.Machine{Image: "alpine:3"})
+	if img, _ := e.Image(); img != e.buildTag() {
+		t.Fatalf("a foreign image was adopted: %q", img)
 	}
 }
 
@@ -194,7 +237,7 @@ func TestAnUnrelatedCreateFailureKeepsThePack(t *testing.T) {
 	e.Stderr = io.Discard
 	image, _ := e.Image()
 	side := PackPath(image)
-	if p := e.packed(image); p != side {
+	if p, _ := e.packed(image); p != side {
 		t.Fatalf("pack: %q", p)
 	}
 	vmtest.FailVerb(t, "machine create", "Error: invalid volume /nope: no such file or directory")
@@ -237,6 +280,72 @@ func TestAFailedSaveKeepsTheEarlierPack(t *testing.T) {
 	}
 }
 
+// A sandbox's image tag goes with it even after the Dockerfile changed, when the tag this
+// configuration builds is a new one: every --rebuild used to leave the old tag behind. Only
+// boxer's own tag for this scope is removed.
+func TestTheTagASandboxRanIsRemovedWithIt(t *testing.T) {
+	vmtest.Install(t)
+	log := fakeDocker(t, "00")
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"build = \"Dockerfile\"\n")
+	e, _ := Resolve(dir, "", scope.Identity{})
+	k := strings.TrimPrefix(e.Scope.Key, "sb-")
+	old := "boxer-0123456789ab-" + k
+	for _, was := range []string{old, "boxer-0123456789ab-ffffffffffff", "node:24"} {
+		e.forgetBuildTag(was)
+	}
+	b, _ := os.ReadFile(log)
+	got := string(b)
+	if !strings.Contains(got, "image rm "+e.scopeTag()) || strings.Count(got, "image rm "+old) != 1 ||
+		strings.Contains(got, "ffffffffffff") || strings.Contains(got, "node:24") {
+		t.Fatalf("removed:\n%s", got)
+	}
+}
+
+// podman reports the image a sandbox ran as localhost/<tag>:latest and Apple container as
+// <tag>:latest, and neither was recognised as boxer's tag, so every rebuild there leaked one.
+func TestTheTagIsRecognisedAsEachRuntimeReportsIt(t *testing.T) {
+	vmtest.Install(t)
+	log := fakeDocker(t, "00")
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"build = \"Dockerfile\"\n")
+	e, _ := Resolve(dir, "", scope.Identity{})
+	old := "boxer-0123456789ab-" + strings.TrimPrefix(e.Scope.Key, "sb-")
+	for _, was := range []string{"localhost/" + old + ":latest", old + ":latest", "docker.io/library/" + old + ":latest"} {
+		e.forgetBuildTag(was)
+	}
+	b, _ := os.ReadFile(log)
+	if got := string(b); strings.Count(got, "image rm "+old+"\n") != 3 {
+		t.Fatalf("removed:\n%s", got)
+	}
+}
+
+// A run in a sandbox someone else built records the tag it booted. It recorded the Dockerfile's
+// shared base name, which is no image anyone could run or replay.
+func TestTheRunRecordNamesTheBuiltTag(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("BOXER_PACKS", t.TempDir())
+	vmtest.Install(t)
+	fakeDocker(t, "0123456789abcdef0123")
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"build = \"Dockerfile\"\n")
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM alpine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := Resolve(dir, "", scope.Identity{})
+	e.Stderr = io.Discard
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := Resolve(dir, "", scope.Identity{}) // a later process, which built nothing
+	again.Stderr = io.Discard
+	if code, err := again.Run([]string{"true"}, RunOpts{Stdin: strings.NewReader("")}); code != 0 || err != nil {
+		t.Fatal(code, err)
+	}
+	// On smolvm the sandbox boots the saved archive, so that is the image it runs and the one
+	// recorded; the Dockerfile's shared base name is no image at all.
+	if r, ok := ReadRunRecord(again.Scope.Key); !ok || r.Image != e.built {
+		t.Fatalf("recorded %q, want %q", r.Image, e.built)
+	}
+}
+
 // --rebuild drops the environment pack of a built image. On smolvm the pack is keyed by the
 // archive, which a fresh process has not built yet, so the drop missed it and the rebuild booted
 // the stale pack.
@@ -265,5 +374,132 @@ func TestRebuildDropsTheEnvironmentPackOfABuiltImage(t *testing.T) {
 	}
 	if packReady(pack) {
 		t.Fatal("the pack is still there")
+	}
+}
+
+// A recreate builds before it deletes, and the build's tag is the old sandbox's tag when the
+// Dockerfile did not change. Removing it with the old sandbox left the create nothing to boot:
+// `up --recreate` with `build` failed on every container backend.
+func TestARecreateKeepsTheTagItJustBuilt(t *testing.T) {
+	vmtest.Install(t)
+	log := fakeDocker(t, "00")
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"build = \"Dockerfile\"\n")
+	e, _ := Resolve(dir, "", scope.Identity{})
+	e.built = e.scopeTag()
+	e.forgetBuildTag("docker.io/library/" + e.scopeTag() + ":latest")
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), "image rm "+e.scopeTag()) {
+		t.Fatalf("the tag about to be booted was removed:\n%s", b)
+	}
+}
+
+// A signal only boxer was sent did not reach the builder: boxer waited out the whole build, and
+// the tag the build then left was never removed by `down` or gc. The builder now gets the signal,
+// and a tag this build made is removed.
+func TestAnInterruptedBuildStopsTheBuilderAndDropsItsTag(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	vmtest.Install(t)
+	dir := t.TempDir()
+	log, started, got := filepath.Join(dir, "log"), filepath.Join(dir, "started"), filepath.Join(dir, "got")
+	// The builder ignores nothing: TERM ends it and says so. `image inspect` says the tag is new.
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$1 $2\" in\n" +
+		"  build*) trap 'echo TERM > " + got + "; exit 143' TERM; : > " + started + "; n=0; while [ $n -lt 150 ]; do sleep 0.1; n=$((n+1)); done;;\n" +
+		"  'image inspect') exit 1;;\nesac\n"
+	bin := filepath.Join(dir, "docker")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := BuildBin
+	BuildBin = bin
+	t.Cleanup(func() { BuildBin = old })
+	repo := vmtest.Repo(t, vmtest.NoWorktreeCheck+"build = \"Dockerfile\"\n")
+	if err := os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM alpine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e, err := Resolve(repo, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Stderr = io.Discard
+	keep := make(chan os.Signal, 1)
+	signal.Notify(keep, syscall.SIGTERM)
+	defer signal.Stop(keep)
+	done := make(chan error, 1)
+	go func() { _, err := e.buildImage(); done <- err }()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the build never started")
+		}
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("boxer waited for the build to finish")
+	}
+	var intr *vm.Interrupted
+	if !errors.As(err, &intr) || intr.Signal != syscall.SIGTERM {
+		t.Fatalf("want *vm.Interrupted carrying SIGTERM, got %v", err)
+	}
+	if b, _ := os.ReadFile(got); !strings.Contains(string(b), "TERM") {
+		t.Fatal("the builder was not sent the signal")
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "image rm "+e.scopeTag()) {
+		t.Fatalf("the interrupted build's tag was left:\n%s", b)
+	}
+}
+
+// gc reclaims a per-scope build tag whose scope has no sandbox and whose recorded worktree is gone,
+// and keeps one whose sandbox or worktree is still there, or that this state directory never
+// recorded building: another boxer's (another state directory, an older release, a test suite) is
+// not gc's to judge, and judging it deleted real images.
+func TestStaleBuildTags(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	tags := []string{
+		"localhost/boxer-aaaaaaaaaaaa-111111111111:latest", // has a sandbox
+		"boxer-aaaaaaaaaaaa-222222222222:latest",           // its worktree is here
+		"boxer-aaaaaaaaaaaa-333333333333",                  // its worktree is gone
+		"boxer-aaaaaaaaaaaa-444444444444",                  // never recorded here: someone else's
+		"boxer-aaaaaaaaaaaa",                               // the shared base: not per scope
+		"alpine:latest",
+	}
+	bin := filepath.Join(dir, "docker")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' "+strings.Join(tags, " ")+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := BuildBin
+	BuildBin = bin
+	t.Cleanup(func() { BuildBin = old })
+	recordBuild("sb-222222222222", dir)
+	recordBuild("sb-333333333333", filepath.Join(dir, "gone"))
+	_, got := StaleBuildTags("smolvm", map[string]bool{"sb-111111111111": true})
+	if want := "boxer-aaaaaaaaaaaa-333333333333"; strings.Join(got, " ") != want {
+		t.Fatalf("stale tags %v, want %s", got, want)
+	}
+	// With no record of a build whose worktree is gone, the builder is not asked at all.
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	BuildBin = filepath.Join(dir, "no-such-builder")
+	if _, got := StaleBuildTags("smolvm", nil); len(got) != 0 {
+		t.Fatalf("stale tags %v with no records", got)
+	}
+}
+
+// status --json named a build as podman and Apple container report it, while last_run.image named
+// the plain tag. Only boxer's own build tags are respelled.
+func TestBuiltTagIsThePlainTag(t *testing.T) {
+	for in, want := range map[string]string{
+		"localhost/boxer-0123456789ab-a1b2c3d4e5f6:latest": "boxer-0123456789ab-a1b2c3d4e5f6",
+		"boxer-0123456789ab-a1b2c3d4e5f6:latest":           "boxer-0123456789ab-a1b2c3d4e5f6",
+		"boxer-0123456789ab-a1b2c3d4e5f6":                  "boxer-0123456789ab-a1b2c3d4e5f6",
+		"docker.io/library/alpine:latest":                  "docker.io/library/alpine:latest",
+	} {
+		if got := BuiltTag(in); got != want {
+			t.Errorf("BuiltTag(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

@@ -34,7 +34,8 @@ that edits the same files, use a second git worktree. It gets its own sandbox an
 ## Prepare the sandbox
 
 A sandbox can be forked only if it was started as a branch source (`smolvm machine start
---branchable`). Preparing restarts the sandbox and ends whatever is running in it. boxer does it
+--branchable`). Preparing restarts the sandbox and ends whatever is running in it, then launches the
+`start` services again and waits for `ready`, so the sandbox and its children have them. boxer does it
 only when you pass `--prepare`:
 
 ```console

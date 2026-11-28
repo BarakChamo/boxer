@@ -117,6 +117,10 @@ ports = ["auto:3000"]                     # a free host port per worktree
 enabled = true                            # https://<branch>.<repo>.localhost:1355, needs portless
 ```
 
+Settings that reach the host or widen the sandbox, such as `allow_hosts`, `ports` and `[urls]` here,
+are held back until you approve the file once with `boxer trust` (again whenever they change);
+`boxer trust --show` lists them. Set `BOXER_TRUST=1` in CI.
+
 [Examples](examples/) cover Next.js, Vite, Python, Go and monorepos.
 [Configuration](https://barakchamo.github.io/boxer/docs/reference/configuration) lists every key.
 

@@ -214,3 +214,30 @@ func TestANamedPackRefusesWhileTheAutomaticCacheJustDeclines(t *testing.T) {
 	// PackEnv returns nothing and must simply do nothing rather than panic or refuse.
 	e.PackEnv()
 }
+
+// `fork --prepare` restarts the sandbox, which ended its `start` services, and `up` then reported
+// it running without them. They are launched again, and a child starts with them.
+func TestPrepareForkRelaunchesTheServices(t *testing.T) {
+	e, _ := forkEnv(t)
+	e.Cfg.Start = []string{"true"}
+	running := func(name string) bool {
+		_, code, err := vm.Output(e.VM, name, "", "sh", "-c", "cat /tmp/boxer-started")
+		return err == nil && code == 0
+	}
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.PrepareFork(); err != nil {
+		t.Fatal(err)
+	}
+	if !running(e.Scope.Key) {
+		t.Fatal("the services were left stopped by the prepare")
+	}
+	names, err := e.Fork(1)
+	if err != nil || len(names) != 1 {
+		t.Fatalf("fork: %v %v", names, err)
+	}
+	if !running(names[0]) {
+		t.Fatal("the child started without the services")
+	}
+}

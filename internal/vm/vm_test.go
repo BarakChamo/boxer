@@ -3,9 +3,15 @@ package vm_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -374,5 +380,260 @@ func TestOnlySmolvmsLastLineIsItsOwn(t *testing.T) {
 	}
 	if vm.SmolvmFailureForTest("output\nError: agent operation failed: connection closed\n") == "" {
 		t.Error("smolvm's own last line was missed")
+	}
+}
+
+// A failed smolvm verb is reported by its "Error:" lines, not by the progress line it printed
+// last: a failed create was once recorded as "Extracting .smolmachine assets...".
+func TestSmolvmsErrorIsNotItsNarration(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	vmtest.FailVerb(t, "machine create", "bad volume spec\nExtracting .smolmachine assets...")
+	err := c.Create(vm.CreateSpec{Name: "sb-n", Image: "alpine"})
+	if err == nil || !strings.Contains(err.Error(), "Error: bad volume spec") || strings.Contains(err.Error(), "Extracting") {
+		t.Fatalf("got %v", err)
+	}
+	if got := vm.SmolvmFailureForTest("out\nError: agent operation failed: connection closed\nCleaning up...\n"); !strings.HasPrefix(got, "Error: agent") {
+		t.Fatalf("exec failure behind narration: %q", got)
+	}
+}
+
+// smolvm's argument parser says "error:" in lowercase and then "For more information, try
+// '--help'.", and the failure was recorded as that last line.
+func TestSmolvmsArgumentErrorIsKept(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "smolvm")
+	script := "#!/bin/sh\nprintf \"error: invalid value '1' for '--cpus <N>': too few\\n\\nFor more information, try '--help'.\\n\" >&2\nexit 2\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := vm.Client{Bin: bin}.Start("sb-0123456789ab")
+	if err == nil || !strings.Contains(err.Error(), "error: invalid value '1'") || strings.Contains(err.Error(), "--help") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// smolvm takes no address in a forward and refused the whole create in its argument parser. The
+// create is refused first, as unsupported, and asks smolvm nothing; a forward with no address is
+// taken.
+func TestSmolvmRefusesAnAddressInAForward(t *testing.T) {
+	c, log := vmtest.Install(t)
+	for _, p := range []string{"127.0.0.1:18090:8090", "[::1]:18090:8090", "0.0.0.0:18090:8090/tcp"} {
+		err := c.Create(vm.CreateSpec{Name: "sb-0123456789ab", Image: "alpine", Ports: []string{p}})
+		if !errors.Is(err, vm.ErrUnsupported) || !strings.Contains(err.Error(), p) {
+			t.Fatalf("%s: %v", p, err)
+		}
+	}
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), "machine create") {
+		t.Fatalf("smolvm was asked anyway:\n%s", b)
+	}
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(free.Addr().(*net.TCPAddr).Port)
+	_ = free.Close()
+	if err := c.Create(vm.CreateSpec{Name: "sb-0123456789ab", Image: "alpine", Ports: []string{port + ":8090", "auto:3000"}}); err != nil {
+		t.Fatal(err)
+	}
+	if vm.RefusePorts(vm.NewDocker("docker"), []string{"[::1]:18090:8090"}) != nil {
+		t.Fatal("docker takes an address in a forward")
+	}
+}
+
+// packMachines points the user cache directory, where smolvm keeps machine disks, at a temporary
+// one and returns smolvm's machine directory inside it.
+func packMachines(t *testing.T) string {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "Library", "Caches"))
+	vms := filepath.Join(home, "Library", "Caches", "smolvm", "vms")
+	if err := os.MkdirAll(vms, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return vms
+}
+
+// An interrupted pack stops the throwaway machine smolvm booted for it, which outlives the CLI
+// and which no listing shows, and says it was interrupted rather than failing over to a pull.
+func TestAnInterruptedPackLeavesNoMachine(t *testing.T) {
+	c, log := vmtest.Install(t)
+	vms := packMachines(t)
+	t.Setenv("FAKE_PACK_VMS", vms)
+	t.Setenv("FAKE_PACK_SLEEP", "5")
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Pack("alpine", filepath.Join(t.TempDir(), "p"))
+		done <- err
+	}()
+	// Generous: under `go test -race -count=3 ./...` the fake once took over two seconds to get
+	// here, and the test failed on a host that was only busy.
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		if m, _ := filepath.Glob(filepath.Join(vms, "*", "name")); len(m) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the fake never booted its pack machine")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	err := <-done
+	var intr *vm.Interrupted
+	if !errors.As(err, &intr) || intr.Signal != syscall.SIGTERM {
+		t.Fatalf("want an interruption, got %v", err)
+	}
+	if left, _ := os.ReadDir(vms); len(left) != 0 {
+		t.Fatalf("the pack machine's directory is still there: %v", left)
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "machine stop -n pack-") {
+		t.Fatalf("the pack machine was not stopped:\n%s", b)
+	}
+}
+
+// An interrupt that lands while Pack sweeps old pack machines, before smolvm is started, is
+// caught too: the caller already holds the pack lock, and a boxer the signal killed outright left
+// it behind with the scope's state.
+func TestAnInterruptDuringTheSweepIsCaught(t *testing.T) {
+	c, log := vmtest.Install(t)
+	packMachines(t)
+	defer vm.SwapProcessesForTest(func() ([]byte, error) {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		time.Sleep(50 * time.Millisecond) // signals are delivered asynchronously
+		return nil, nil
+	}, func(int) error { return nil })()
+	_, err := c.Pack("alpine", filepath.Join(t.TempDir(), "p"))
+	var intr *vm.Interrupted
+	if !errors.As(err, &intr) || intr.Signal != syscall.SIGTERM {
+		t.Fatalf("want an interruption, got %v", err)
+	}
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), "pack create") {
+		t.Fatalf("the pack went ahead after the interrupt:\n%s", b)
+	}
+}
+
+// A pack machine whose `pack create` is gone is reclaimed; one whose creator is alive, and any
+// other machine, are not.
+func TestOrphanedPackMachinesAreReclaimed(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	vms := packMachines(t)
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for dir, name := range map[string]string{
+		"a": fmt.Sprintf("pack-%d-1", dead.Process.Pid),
+		"b": fmt.Sprintf("pack-%d-1", os.Getpid()),
+		"c": "sb-0123456789ab",
+	} {
+		if err := os.MkdirAll(filepath.Join(vms, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(vms, dir, "name"), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A dry run names what it would reclaim and touches nothing: `gc --dry-run` lists it.
+	dry := c.ReclaimPackMachines(true)
+	if _, err := os.Stat(filepath.Join(vms, "a")); err != nil || len(dry) != 1 {
+		t.Fatalf("dry run: %v, and reported %v", err, dry)
+	}
+	got := c.ReclaimPackMachines(false)
+	if len(got) != 1 || got[0] != fmt.Sprintf("pack-%d-1", dead.Process.Pid) || got[0] != dry[0] {
+		t.Fatalf("reclaimed %v", got)
+	}
+	for dir, want := range map[string]bool{"a": false, "b": true, "c": true} {
+		if _, err := os.Stat(filepath.Join(vms, dir)); (err == nil) != want {
+			t.Errorf("%s: present=%v, want %v", dir, err == nil, want)
+		}
+	}
+}
+
+// A smolvm boot process left running after its machine directory was deleted is ended; one whose
+// machine still exists, one with a live parent, and anything else on the host are not.
+func TestHeadlessBootProcessesAreEnded(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	vms := packMachines(t)
+	if err := os.MkdirAll(filepath.Join(vms, "alive"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := func(dir string) string { return filepath.Join(vms, dir, "boot-config.json") }
+	ps := strings.Join([]string{
+		"101 1 /x/smolvm-bin _boot-vm " + cfg("gone"),
+		"102 1 /x/smolvm-bin _boot-vm " + cfg("alive"),
+		"103 77 /x/smolvm-bin _boot-vm " + cfg("gone2"),
+		"104 1 /x/smolvm-bin _boot-vm /elsewhere/gone/boot-config.json",
+		"105 1 /usr/bin/something " + cfg("gone"),
+	}, "\n")
+	var ended []int
+	defer vm.SwapProcessesForTest(func() ([]byte, error) { return []byte(ps), nil },
+		func(pid int) error { ended = append(ended, pid); return nil })()
+	if dry := c.ReclaimPackMachines(true); len(ended) != 0 || len(dry) != 1 {
+		t.Fatalf("a dry run ended %v and reported %v", ended, dry)
+	}
+	got := c.ReclaimPackMachines(false)
+	if len(ended) != 1 || ended[0] != 101 || len(got) != 1 {
+		t.Fatalf("ended %v, reported %v", ended, got)
+	}
+}
+
+// The boot-config path is everything after `_boot-vm`, so a cache under a home directory with a
+// space in it is still swept. Split on whitespace, its last field was half a path and never
+// matched.
+func TestHeadlessBootProcessesUnderAPathWithASpace(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	home := filepath.Join(t.TempDir(), "Jane Doe")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "Library", "Caches"))
+	vms := filepath.Join(home, "Library", "Caches", "smolvm", "vms")
+	if err := os.MkdirAll(filepath.Join(vms, "alive"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ps := strings.Join([]string{
+		"101 1 /x/smolvm-bin _boot-vm " + filepath.Join(vms, "gone", "boot-config.json"),
+		"102 1 /x/smolvm-bin _boot-vm " + filepath.Join(vms, "alive", "boot-config.json"),
+	}, "\n")
+	var ended []int
+	defer vm.SwapProcessesForTest(func() ([]byte, error) { return []byte(ps), nil },
+		func(pid int) error { ended = append(ended, pid); return nil })()
+	if got := c.ReclaimPackMachines(false); len(ended) != 1 || ended[0] != 101 || len(got) != 1 {
+		t.Fatalf("ended %v, reported %v", ended, got)
+	}
+}
+
+// smolvm's `exec -i` spins forever on a /dev/null stdin, which is what an agent's shell gives
+// every command. The guest gets an empty pipe instead; real input still arrives as it was.
+func TestExecNeverHandsSmolvmDevNull(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	file := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(file, []byte("from a file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	regular, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer regular.Close()
+	for _, tc := range []struct {
+		name  string
+		stdin io.Reader
+		want  string
+	}{
+		{"devnull", null, "pipe:"},
+		{"nil", nil, "pipe:"},
+		{"reader", strings.NewReader("piped"), "pipe:piped"},
+		{"file", regular, "file:from a file"},
+	} {
+		var out bytes.Buffer
+		code, err := c.Exec(vm.ExecOpts{Name: "sb-in", Stdin: tc.stdin, Stdout: &out, Stderr: &out},
+			"sh", "-c", "if [ -p /dev/stdin ]; then printf pipe:; elif [ -f /dev/stdin ]; then printf file:; else printf other:; fi; cat")
+		if err != nil || code != 0 || out.String() != tc.want {
+			t.Errorf("%s: %q %d %v, want %q", tc.name, out.String(), code, err, tc.want)
+		}
 	}
 }

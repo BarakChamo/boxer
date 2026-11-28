@@ -242,6 +242,37 @@ func TestAMultiLineSecretReachesTheGuest(t *testing.T) {
 	}
 }
 
+// A terminal asked for over a stdin that is not one, which is how a harness drives boxer-bash.
+// docker refused it outright ("cannot attach stdin to a TTY-enabled container because stdin is
+// not a terminal"); the guest now opens the terminal itself with script(1), keeping the exit
+// status and the quoting of every argument, and an image without script(1) runs without one.
+func TestATerminalOverAPipeOpensInTheGuest(t *testing.T) {
+	d := daemon(t, "docker")
+	for _, img := range []string{testImage, "mirror.gcr.io/library/debian:bookworm-slim"} {
+		name := "boxer-test-pty"
+		_ = d.Delete(name)
+		t.Cleanup(func() { _ = d.Delete(name) })
+		if err := d.Create(vm.CreateSpec{Name: name, Image: img, CPUs: 1, MemoryMiB: 256}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Start(name); err != nil {
+			t.Fatal(err)
+		}
+		var out, errb bytes.Buffer
+		code, err := d.Exec(vm.ExecOpts{Name: name, TTY: true, Stdin: strings.NewReader("in\n"), Stdout: &out, Stderr: &errb},
+			"sh", "-c", `test -t 0 && echo tty; printf '%s|' "$1" "$2"; exit 4`, "sh", "it's a", "$HOME")
+		got := strings.ReplaceAll(out.String(), "\r", "")
+		if err != nil || code != 4 || !strings.Contains(got, "it's a|$HOME|") {
+			t.Fatalf("%s: %d %v %q %q", img, code, err, got, errb.String())
+		}
+		hasScript := exec.Command("docker", "exec", name, "sh", "-c", "command -v script").Run() == nil
+		if hasScript != strings.Contains(got, "tty\n") || hasScript == strings.Contains(errb.String(), "no script(1)") {
+			t.Fatalf("%s: script(1) %v, but stdout %q stderr %q", img, hasScript, got, errb.String())
+		}
+		_ = d.Delete(name)
+	}
+}
+
 // Version names the backend, so a doctor report says which runtime it found.
 func TestDockerVersionNamesTheBinary(t *testing.T) {
 	d := daemon(t, "docker")
@@ -327,5 +358,15 @@ func TestATimeoutEndsTheWholeCommandOnBusybox(t *testing.T) {
 	out.Reset()
 	if code, _ := d.Exec(vm.ExecOpts{Name: name, Timeout: 30 * time.Second, Stdin: strings.NewReader("hi\n"), Stdout: &out, Stderr: &out}, "sh", "-c", "cat; grep -q '^SigIgn:.*0000$' /proc/self/status || echo ignores-interrupt; exit 7"); code != 7 || out.String() != "hi\n" {
 		t.Fatalf("under a deadline, stdin and the exit code pass through: %d %q", code, out.String())
+	}
+}
+
+// A container that was created and never started is stopped to boxer, like an exited one: passed
+// through as "created", `watch` reported it as a sandbox being created.
+func TestACreatedContainerIsStopped(t *testing.T) {
+	for in, want := range map[string]string{"created": "stopped", "exited": "stopped", "running": "running"} {
+		if got := vm.DockerStateForTest(in); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
 	}
 }

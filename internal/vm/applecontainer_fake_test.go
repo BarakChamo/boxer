@@ -34,6 +34,9 @@ exec)
   exit7) exit 7 ;;
   hang) sleep 30 ;;
   refused) echo "Error: get failed: container sb-gone not found" >&2; exit 1 ;;
+  xpc) echo "guest line" >&2
+    echo 'failed to send signal: ["signal": 2, "error": invalidArgument: "missing signal in xpc message"]' >&2
+    echo "ran xpc" ;;
   *) echo "ran $last" ;;
   esac ;;
 *) echo "unexpected $1" >&2; exit 64 ;;
@@ -125,5 +128,18 @@ func TestAppleExecPassesOptionsAndExitCodes(t *testing.T) {
 	}
 	if d := time.Since(start); d > 10*time.Second {
 		t.Fatalf("timeout not enforced: took %s", d)
+	}
+}
+
+// A terminal's Ctrl-C reaches Apple's CLI, which cannot pass it on and says so in a line about its
+// own plumbing. boxer stops the command itself, and the line is dropped; the guest's are kept.
+func TestAppleExecDropsTheCLIsSignalLine(t *testing.T) {
+	a, _ := fakeApple(t)
+	var out, errb bytes.Buffer
+	if code, err := a.Exec(vm.ExecOpts{Name: "sb-a", Stdout: &out, Stderr: &errb}, "xpc"); code != 0 || err != nil {
+		t.Fatalf("exec: %d %v", code, err)
+	}
+	if strings.Contains(errb.String(), "xpc") || !strings.Contains(errb.String(), "guest line") || !strings.Contains(out.String(), "ran xpc") {
+		t.Fatalf("stderr %q, stdout %q", errb.String(), out.String())
 	}
 }

@@ -86,8 +86,10 @@ host:
 ```toml
 image = "./dev.tar"        # a docker save archive
 image = "./rootfs"         # an extracted rootfs directory
-image = "-"                # read from stdin
 ```
+
+A local image is a path on your machine that the backend boots, so one set by the repository is held
+back until you approve it with [`boxer trust`](/docs/reference/cli#boxer-trust).
 
 <Callout>
 Docker Hub allows 100 anonymous pulls an hour. Several sandboxes can use that up. Pull public
@@ -181,7 +183,7 @@ If the repository has `.devcontainer/devcontainer.json`, boxer reads it first:
 | `initializeCommand` | `[prep]` |
 
 boxer also reads the image or Dockerfile, ports, environment, bind mounts and `remoteUser`. It does
-not run Compose or install features, so `dockerComposeFile` and `features` are ignored, with a warning that names them. [Bring your Docker setup](/docs/configure/docker#use-your-devcontainer) has what to do
+not run Compose or install features, so `dockerComposeFile` and `features` are ignored. `boxer doctor` lists them under its warnings; other commands do not print them. [Bring your Docker setup](/docs/configure/docker#use-your-devcontainer) has what to do
 instead. Any key in `boxer.toml` overrides the devcontainer.
 The [configuration reference](/docs/reference/configuration#devcontainerjson) has the full mapping.
 

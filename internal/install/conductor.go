@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/BarakChamo/boxer/internal/shim"
 )
 
 // Conductor writes `.conductor/settings.toml`, the file Conductor's local Mac app reads for a
@@ -20,25 +22,20 @@ import (
 // `conductor.json` is the legacy name and is not written.
 func Conductor(root, shimDir string) (Result, error) {
 	if shimDir == "" {
-		return Result{}, fmt.Errorf("conductor: no shim directory; run `boxer shim install --harness claude,codex,opencode <dir>` first")
+		return Result{}, fmt.Errorf("conductor: no shim directory\nfix: boxer shim install --harness claude,codex,opencode, then run `boxer install conductor` again")
 	}
 	path := filepath.Join(root, ".conductor", "settings.toml")
-	q := func(bin string) string { return fmt.Sprintf("%q", filepath.Join(shimDir, bin)) }
 	// Two blocks, because TOML puts every key after a [table] header inside that table: the
 	// top-level keys go before the user's first table, boxer's own tables after everything. One
 	// block appended to the end put the executable paths inside whatever table the user's file
 	// ended with, where Conductor never looks.
-	top := strings.Join([]string{
-		conductorStart,
-		"claude_code_executable_path = " + q("claude"),
-		"codex_executable_path = " + q("codex"),
-		// Conductor documents claude_code_executable_path and codex_executable_path as repository
-		// settings; OpenCode's path is set in the app's own preferences and this key is not in the
-		// published table. It is written anyway because an unknown key is inert.
-		"opencode_executable_path = " + q("opencode"),
-		conductorEnd,
-		"",
-	}, "\n")
+	lines := []string{conductorStart}
+	var bins []string
+	for _, k := range conductorKeys {
+		lines = append(lines, fmt.Sprintf("%s = %q", k[0], filepath.Join(shimDir, k[1])))
+		bins = append(bins, k[1])
+	}
+	top := strings.Join(append(lines, conductorEnd, ""), "\n")
 	tables := strings.Join([]string{
 		conductorTablesStart,
 		"[environment_variables]",
@@ -50,38 +47,55 @@ func Conductor(root, shimDir string) (Result, error) {
 		conductorTablesEnd,
 		"",
 	}, "\n")
-	cur, _ := os.ReadFile(path)
-	user := stripBlock(stripBlock(string(cur), conductorTablesStart, conductorTablesEnd), conductorStart, conductorEnd)
-	user = strings.Trim(user, "\n")
-	for _, t := range []string{"environment_variables", "scripts"} {
-		if regexp.MustCompile(`(?m)^\s*\[` + t + `\]`).MatchString(user) {
-			return Result{}, fmt.Errorf("%s already has a [%s] table; add boxer's lines to it yourself:\n%s", path, t, tables)
+	cur, err := readFile(path, "boxer install conductor")
+	if err != nil && !os.IsNotExist(err) {
+		return Result{}, err
+	}
+	// The user's bytes are kept exactly as they are, so uninstall can give them back: boxer's
+	// top-level keys go first in the file, above anything of the user's, and its tables after a
+	// blank line at the end, the way replaceBlock appends.
+	user := string(cur)
+	for _, b := range [][2]string{{conductorTablesStart, conductorTablesEnd}, {conductorStart, conductorEnd}} {
+		var err error
+		if user, _, err = cutBlock(user, b[0], b[1]); err != nil {
+			return Result{}, fmt.Errorf("%s %v; not touching it\nfix: remove boxer's block from %s by hand, then run `boxer install conductor` again", path, err, path)
 		}
 	}
-	// The user's own top-level keys stay above their first table, after boxer's.
-	head, rest := user, ""
-	if loc := regexp.MustCompile(`(?m)^\s*\[`).FindStringIndex(user); loc != nil {
-		head, rest = user[:loc[0]], user[loc[0]:]
+	for _, t := range []string{"environment_variables", "scripts"} {
+		if regexp.MustCompile(`(?m)^\s*\[` + t + `\]`).MatchString(user) {
+			return Result{}, fmt.Errorf("%s already has a [%s] table, and boxer's would be a second one; not touching it\nfix: add these to %s by hand, merging boxer's [%s] lines into yours:\n%s%s", path, t, path, t, top, tables)
+		}
 	}
-	out := top
-	if h := strings.Trim(head, "\n"); h != "" {
-		out += h + "\n"
+	// boxer's lines take the file's line endings, as replaceBlock's do.
+	nl := lineEnding(cur)
+	top, tables = strings.ReplaceAll(top, "\n", nl), strings.ReplaceAll(tables, "\n", nl)
+	out := top + user
+	if len(user) > 0 {
+		if !strings.HasSuffix(user, "\n") {
+			out += nl
+			tables = strings.TrimSuffix(tables, nl) // a file without a final newline keeps none
+		}
+		out += nl
 	}
-	if r := strings.Trim(rest, "\n"); r != "" {
-		out += "\n" + r + "\n"
-	}
-	out += "\n" + tables
+	out += tables
 	var probe map[string]any
 	if _, err := toml.Decode(out, &probe); err != nil {
-		return Result{}, fmt.Errorf("%s: adding boxer's settings would not be valid TOML (%v); add them yourself:\n%s%s", path, err, top, tables)
+		return Result{}, fmt.Errorf("%s: adding boxer's settings would not be valid TOML (%v); not touching it\nfix: add these to %s by hand:\n%s%s", path, err, path, top, tables)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return Result{}, err
+	r := &Result{again: "boxer install conductor"}
+	r.plan(path, []byte(out), 0o644)
+	// The paths have to exist: on a machine where `boxer shim install --harness` had not run,
+	// Conductor was pointed at files that were not there and `integrations` said it was installed.
+	// They are boxer's own files in boxer's own directory, so they stay if the settings write
+	// fails; the shim installer refuses a file there it did not write.
+	shims, err := shim.InstallHarness(shimDir, bins)
+	if err != nil {
+		return Result{}, fmt.Errorf("cannot write the harness shims Conductor is to run: %s", strings.TrimPrefix(err.Error(), "boxer: "))
 	}
-	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
-		return Result{}, err
+	if err := r.commit(); err != nil {
+		return *r, err
 	}
-	r := &Result{Written: []string{path}}
+	r.Written = append(r.Written, shims...)
 	r.Notes = append(r.Notes,
 		"Conductor spawns the executable each *_executable_path names: those are boxer's harness shims, so the harness runs in the sandbox (`boxer shell <harness>`).",
 		"Conductor's public API drives cloud workspaces only; a local workspace is still verified by hand (docs/orchestrators.md).")
@@ -95,8 +109,37 @@ const (
 	conductorTablesEnd   = "# <<< boxer tables"
 )
 
-// ConductorInstalled reports whether root's Conductor settings carry boxer's block.
-func ConductorInstalled(root string) bool {
-	b, err := os.ReadFile(filepath.Join(root, ".conductor", "settings.toml"))
-	return err == nil && strings.Contains(string(b), conductorStart)
+// conductorKeys are the executable settings boxer writes, each with the harness shim it names.
+// Conductor documents claude_code_executable_path and codex_executable_path as repository
+// settings; OpenCode's path is set in the app's own preferences and its key is not in the
+// published table. It is written anyway because an unknown key is inert.
+var conductorKeys = [][2]string{
+	{"claude_code_executable_path", "claude"},
+	{"codex_executable_path", "codex"},
+	{"opencode_executable_path", "opencode"},
+}
+
+// ConductorStatus reports whether root's Conductor settings carry boxer's block: "installed" when
+// they do and every executable it names is there, "partial" when one is missing, and "no".
+func ConductorStatus(root string) string {
+	s := string(peek(filepath.Join(root, ".conductor", "settings.toml")))
+	i := strings.Index(s, conductorStart)
+	if i < 0 {
+		return "no"
+	}
+	block := s[i:]
+	if j := strings.Index(block, conductorEnd); j >= 0 {
+		block = block[:j]
+	}
+	var keys map[string]any
+	if _, err := toml.Decode(block, &keys); err != nil {
+		return "partial"
+	}
+	for _, k := range conductorKeys {
+		p, _ := keys[k[0]].(string)
+		if fi, err := os.Stat(p); p == "" || err != nil || fi.Mode()&0o111 == 0 {
+			return "partial"
+		}
+	}
+	return "installed"
 }

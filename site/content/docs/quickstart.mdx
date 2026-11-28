@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/BarakChamo/boxer/main/install.sh | 
 smolvm runs the sandboxes. On Linux, smolvm needs `/dev/kvm` (`sudo usermod -aG kvm $USER`, then log in again).
 
 The script installs `boxer` into `~/.local/bin`, so that directory must be on your `PATH`, and it
-checks the download against the release's checksums. `BOXER_VERSION=v1.4.2` pins a version, and
+checks the download against the release's checksums. `BOXER_VERSION=v1.5.0` pins a version, and
 `BOXER_INSTALL_DIR=/usr/local/bin` changes where it goes (GUI apps such as Conductor need a
 directory they can see). Both go to the right of the pipe, where the script reads them:
 `curl -fsSL .../install.sh | sudo BOXER_INSTALL_DIR=/usr/local/bin sh`.
@@ -139,6 +139,11 @@ ports = ["auto:3000"]                                    # a free host port per 
 
 boxer runs `setup` and `start` when it creates each worktree's sandbox. The dev server must listen
 on `0.0.0.0` for the forwarded port to reach it.
+
+`allow_hosts` and `ports` reach the host, so code in the sandbox must not be able to set them for
+itself: boxer holds back such settings until you approve the file, once, with `boxer trust`, and
+again whenever they change. `boxer trust --show` lists what is waiting. Until then the sandbox runs with boxer's defaults. See
+[Repository configuration is executable input](/docs/concepts/security#repository-configuration-is-executable-input).
 
 To give each worktree a named URL instead of a port, install
 [portless](https://github.com/vercel-labs/portless) (`npm install -g portless`) and add

@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 // Docker drives an OCI daemon — `docker`, or anything that speaks its CLI. It is boxer's second
@@ -40,6 +43,7 @@ func NewDocker(bin string) Docker {
 var (
 	_ Backend  = Docker{}
 	_ Declarer = Docker{}
+	_ Puller   = Docker{}
 )
 
 func (d Docker) Name() string { return d.Bin }
@@ -99,7 +103,7 @@ func (in dockerInspect) machine() Machine {
 		m.CPUs = int(in.HostConfig.NanoCpus / 1e9)
 	}
 	// `exited` and `created` both mean "not running"; boxer only ever asks which.
-	if m.State == "exited" {
+	if m.State == "exited" || m.State == "created" {
 		m.State = "stopped"
 	}
 	if t, err := time.Parse(time.RFC3339Nano, in.Created); err == nil {
@@ -227,8 +231,25 @@ func (d Docker) Create(s CreateSpec) error {
 			`use "off" or "on", or set backend = "smolvm" to keep the allowlist`)
 	}
 	args = append(args, "--entrypoint", "sh", s.Image, "-c", "while :; do sleep 3600; done")
+	if err := portsInUse(s.Ports); err != nil && !d.remote() {
+		return err
+	}
 	_, err := d.output(args...)
 	return err
+}
+
+// remote reports whether the daemon is on another machine, where the ports a container publishes
+// are that machine's: a local process holding the same number is no reason to refuse. Asked only
+// once a port looks busy, so an ordinary create costs no extra call.
+func (d Docker) remote() bool {
+	if filepath.Base(d.Bin) == "podman" {
+		return remoteEndpoint(os.Getenv("CONTAINER_HOST"))
+	}
+	if h := os.Getenv("DOCKER_HOST"); h != "" {
+		return remoteEndpoint(h)
+	}
+	out, err := d.output("context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+	return err == nil && remoteEndpoint(strings.TrimSpace(out))
 }
 
 // Start starts the container and waits until it really is running.
@@ -271,6 +292,15 @@ func (d Docker) Stop(name string) error {
 	return err
 }
 
+// Pull makes image present, asking the registry only when it is not here already.
+func (d Docker) Pull(image string) error {
+	if _, err := d.output("image", "inspect", image); err == nil {
+		return nil
+	}
+	_, err := d.output("pull", image)
+	return err
+}
+
 // Delete tolerates an already-deleted container, as the contract requires.
 func (d Docker) Delete(name string) error {
 	_, err := d.output("rm", "-f", name)
@@ -280,9 +310,41 @@ func (d Docker) Delete(name string) error {
 	return err
 }
 
+// stdinIsTerminal reports whether the runtime CLI's stdin will be a terminal: os/exec hands it a
+// file as it is, and anything else through a pipe. The kernel is asked for terminal attributes, as
+// cli.IsTerminal does (the core may not import the CLI): /dev/null is a character device too.
+func stdinIsTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	var t syscall.Termios
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), getTermios, uintptr(unsafe.Pointer(&t)))
+	return errno == 0
+}
+
+// guestPTY gives argv a terminal inside the guest, for a caller that asked for one over a stdin
+// that is not a terminal. docker and podman refuse `exec -t` then ("cannot attach stdin to a
+// TTY-enabled container because stdin is not a terminal"), and that is exactly how a harness
+// drives boxer-bash: over pipes, wanting a prompt. script(1) opens the terminal in the guest
+// instead and keeps the command's exit status (-e). An image without it (Alpine's busybox has
+// none) runs the command without a terminal, and says so. So does one whose script(1) cannot
+// keep the status: busybox's has no -e and printed its usage in place of running anything. The
+// probe reads /dev/null so it cannot swallow input meant for the command.
+func guestPTY(argv []string) []string {
+	q := make([]string, len(argv))
+	for i, a := range argv {
+		q[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	line := `if script -qec true /dev/null </dev/null >/dev/null 2>&1; then exec script -qec "$1" /dev/null; fi
+echo "boxer: warning: the guest has no script(1) to open a terminal with, so this runs without one" >&2
+shift; exec "$@"`
+	return append([]string{"sh", "-c", line, "boxer-pty", strings.Join(q, " ")}, argv...)
+}
+
 func (d Docker) Exec(o ExecOpts, argv ...string) (int, error) {
 	args := []string{"exec", "-i", "-e", InsideEnv + "=1"}
-	if o.TTY {
+	if o.TTY && stdinIsTerminal(o.Stdin) {
 		args = append(args, "-t")
 	}
 	if o.User != "" {
@@ -306,6 +368,13 @@ func (d Docker) Exec(o ExecOpts, argv ...string) (int, error) {
 	}
 	args = append(args, secretArgs...)
 	args = append(args, o.Name)
+	prog := "" // the program asked for, before a guest PTY wraps it
+	if len(argv) > 0 {
+		prog = argv[0]
+	}
+	if o.TTY && !stdinIsTerminal(o.Stdin) {
+		argv = guestPTY(argv)
+	}
 	// Not with a terminal: `timeout` runs the command in a process group of its own, out of the
 	// terminal's foreground, and an interactive program stops on its first read.
 	if o.Timeout > 0 && !o.TTY {
@@ -327,45 +396,123 @@ func (d Docker) Exec(o ExecOpts, argv ...string) (int, error) {
 	// A timeout kills the CLI, but a process it left holding stdout would keep Wait blocked until
 	// that process exited; WaitDelay bounds the wait so the timeout actually returns.
 	cmd.WaitDelay = 2 * time.Second
+	// Listening before the CLI starts: a signal in between would otherwise be missed, and Apple's
+	// CLI would then wait on the command for good.
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
 	stdout, head := streams(o.Stdout, o.Stderr)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.Stdin, stdout, head
 	if err := cmd.Start(); err != nil {
 		return 127, err
 	}
-	sigs := make(chan os.Signal, 2)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sigs)
+	err = waitCLI(cmd, sigs, o.Interrupt)
+	var ee *exec.ExitError
+	if asExitError(err, &ee) && ee.ExitCode() < 0 {
+		return 1, killedCLI(cmd.Path, ee)
+	}
+	if asExitError(err, &ee) && StartFailure(prog, string(head.head)) != 0 {
+		// The runtime saying the program itself is missing or not executable is the
+		// command's failure, as a shell's 127 and 126 are. podman says it on stderr with
+		// its own "Error: " prefix, and was reported as podman not answering.
+		return ee.ExitCode(), nil
+	}
+	if asExitError(err, &ee) {
+		if rerr := runtimeFailure(d, ee.ExitCode(), head, map[int][]string{
+			1:   {"Error response from daemon:"},
+			125: {"Error: "},
+			// The runtime could not start the process at all — a missing working directory,
+			// a mount not yet visible. 126 and 127 are also a shell's "cannot execute" and
+			// "not found", which is exactly why the prefix, not the status, decides.
+			126: {"OCI runtime exec failed", "Error: "},
+			127: {"OCI runtime exec failed", "Error: "},
+		}, classifyDocker); rerr != nil {
+			return ee.ExitCode(), rerr
+		}
+		return ee.ExitCode(), nil
+	}
+	if err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
+// waitCLI waits for a runtime CLI's exec. SIGINT and SIGTERM go to interrupt when there is one,
+// which stops the guest command from inside the guest, and the CLI is killed if it has not ended
+// two seconds after that, or at a second signal. Without interrupt the signal goes to the CLI.
+func waitCLI(cmd *exec.Cmd, sigs chan os.Signal, interrupt func(os.Signal)) error {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	var stopping, stopped chan struct{}
+	var grace <-chan time.Time
 	for {
 		select {
 		case s := <-sigs:
-			_ = cmd.Process.Signal(s)
+			switch {
+			case interrupt == nil:
+				_ = cmd.Process.Signal(s)
+			case stopping == nil:
+				stopping = make(chan struct{})
+				stopped = stopping
+				go func() { interrupt(s); close(stopping) }()
+			default:
+				_ = cmd.Process.Kill()
+			}
+		case <-stopped:
+			stopped, grace = nil, time.After(2*time.Second)
+		case <-grace:
+			_ = cmd.Process.Kill()
 		case err := <-done:
-			var ee *exec.ExitError
-			if asExitError(err, &ee) && ee.ExitCode() < 0 {
-				return 1, killedCLI(cmd.Path, ee)
+			if stopping != nil {
+				<-stopping // the caller reads what interrupt did once this returns
 			}
-			if asExitError(err, &ee) {
-				if rerr := runtimeFailure(d, ee.ExitCode(), head, map[int][]string{
-					1:   {"Error response from daemon:"},
-					125: {"Error: "},
-					// The runtime could not start the process at all — a missing working directory,
-					// a mount not yet visible. 126 and 127 are also a shell's "cannot execute" and
-					// "not found", which is exactly why the prefix, not the status, decides.
-					126: {"OCI runtime exec failed", "Error: "},
-					127: {"OCI runtime exec failed", "Error: "},
-				}, classifyDocker); rerr != nil {
-					return ee.ExitCode(), rerr
-				}
-				return ee.ExitCode(), nil
-			}
-			if err != nil {
-				return 1, err
-			}
-			return 0, nil
+			return err
 		}
 	}
+}
+
+// StartFailure is the shell status for a runtime's own report that prog could not be started: 127
+// when it is not there, 126 when it is there and cannot be executed, and 0 when text is not such a
+// report. Each runtime words it differently, all of them name the program quoted:
+//
+//	smolvm:    executable file `x` not found in $PATH
+//	docker:    OCI runtime exec failed: ... exec: "x": executable file not found in $PATH (on stdout)
+//	           OCI runtime exec failed: ... exec: "/etc": is a directory: permission denied
+//	podman:    Error: crun: executable file `x` not found in $PATH: ...
+//	           Error: crun: the path `/etc` is not a regular file: Operation not permitted: OCI permission denied
+//	container: Error: failed to find target executable x
+//	           Error: failed to exec [/etc] Error Domain=NSPOSIXErrorDomain Code=13 "Permission denied"
+//
+// Only a short text that names prog quoted: a command that ran and printed a line like it among
+// others, or a runtime failure about something else (a missing working directory), has its own
+// status.
+func StartFailure(prog, text string) int {
+	s := strings.TrimSpace(text)
+	if prog == "" || s == "" || strings.Count(s, "\n") > 2 {
+		return 0
+	}
+	// smolvm alone does not name the program when it is there and cannot be executed (a file
+	// without the execute bit, a directory), and exits 255; the whole of its stderr is this line.
+	if s == "open executable: Permission denied" || s == "open executable: Operation not permitted" {
+		return 126
+	}
+	named := false
+	for _, q := range []string{`"` + prog + `"`, "`" + prog + "`", "executable " + prog, "[" + prog + "]"} {
+		named = named || strings.Contains(s, q)
+	}
+	if !named {
+		return 0
+	}
+	low := strings.ToLower(s)
+	switch {
+	case strings.Contains(low, "not found in $path"), strings.Contains(low, "failed to find target executable"),
+		strings.Contains(low, "executable file") && strings.Contains(low, "not found"),
+		strings.Contains(low, "oci runtime exec failed") && strings.Contains(low, "no such file or directory"):
+		return 127
+	case strings.Contains(low, "permission denied") || strings.Contains(low, "not a regular file"):
+		return 126
+	}
+	return 0
 }
 
 // secretFlags passes each GUEST=<host variable> pair by name: `-e GUEST` with the value in the

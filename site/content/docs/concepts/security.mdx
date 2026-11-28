@@ -24,6 +24,19 @@ A program that is not on the list runs on your machine, and by default that incl
 `curl` typed on their own. To send them to the sandbox too, add them with `intercept_also`, or set
 `intercept = ["*"]`, which sends everything but `passthrough`.
 
+That includes interpreters and schedulers boxer does not intercept: `perl -e`, `ruby -e`, `awk`,
+`osascript`, `expect`, `at`, `crontab`, `launchctl` and `tmux send-keys` run on the host, and
+anything they start does too, an intercepted program included. boxer reads shell lines, not other
+languages. A careless agent rarely reaches for these; to close them, add them to `intercept_also`,
+or put the PATH shims (`boxer shim install`) on the harness's `PATH`, which catch a bare `npm`
+whatever starts it.
+
+The same holds for a script run by path and for task runners that run lines the repository defines:
+`just`, `task`, `mage`, `turbo`, `nx`, `npm-run-all`, `rake`, `tox`, `nox` and `ninja`. boxer does
+not read their recipes, so the intercepted programs they start run on the host unless the PATH
+shims are installed or the runner is added to `intercept_also`. `nodemon`, `ts-node` and `tsx` start
+`node` themselves and are not intercepted by default either.
+
 <Callout type="warn">
 The worktree is your real worktree, mounted read-write. `rm -rf` inside it deletes your files from
 the guest the same as from the host. The sandbox protects the rest of your machine. It does not
@@ -93,7 +106,7 @@ These run on the host. A hostile agent can use any of them to reach your machine
 
 | Path | Why it is on the host |
 | --- | --- |
-| `passthrough` programs | `git`, `gh`, `ssh`, `boxer` and `smolvm` run unsandboxed by default. They need your credentials and your real repository. `gh` alone reaches anything your GitHub token reaches. |
+| `passthrough` programs | `git`, `gh`, `ssh`, `boxer` and `smolvm` run unsandboxed by default. They need your credentials and your real repository. `gh` alone reaches anything your GitHub token reaches. A line that tells `git` or `ssh` to run another program (`git -c alias.x='!cmd'`, `git config core.sshCommand cmd`, `GIT_SSH_COMMAND`, `ssh -o ProxyCommand=`) is read for that program and sandboxed when it is intercepted, or when boxer cannot tell what it is. Configuration and hooks already written into a repository's `.git` directory still run with `git` on the host, and an agent can write them, for instance by editing the file directly. |
 | Commands `intercept` does not name | In `rewrite` mode boxer rewrites the commands it recognises. Anything else runs on the host. PATH shims and `tool` mode catch some of these commands, but not all. `enforcement = "both"`, the default, uses the shims as well as the hook, but `boxer install` writes none: run `boxer shim install` and put its directory on the harness's `PATH`. See [integration levels](/docs/setup/integration-levels). |
 | `[prep]` commands, hooks and MCP servers | These run on the host. See [Repository configuration is executable input](#repository-configuration-is-executable-input). |
 | The skill on its own | A skill or plugin installed without `boxer install` only asks the agent to use boxer. See [skills and plugins](/docs/setup/skills-and-plugins). |
@@ -147,13 +160,69 @@ The numbers and method are in [Benchmarks](/docs/evals/benchmarks).
 A `boxer.toml`, a skill or a plugin in a repository is code you are about to run.
 
 The worktree is mounted read-write, so code in the sandbox — the agent, or an npm postinstall it
-triggers — can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. The keys
-that reach the host (`prep`, `mounts`, `build`, `mode`, `enforcement`, `passthrough`, `intercept`,
-`secrets`, `env_passthrough`, `network`, `on_sandbox_unavailable`, `telemetry.path` and
-`[harness.*]`) are held back until a person approves the configuration with
-[`boxer trust`](/docs/reference/cli#boxer-trust). Until then the sandbox runs with boxer's defaults
-for those keys, so a configuration the guest planted cannot run a host command or widen the sandbox
-on its own. A change to any of those keys has to be approved again. boxer's own `git` is also run
+triggers — can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. So a
+repository's files are not trusted to set the keys that reach the host or loosen the sandbox:
+
+- `prep`, `mounts`, `build`, `smolfile`, `cache`, `network.ports`, an `image` that is a local path
+  (starting `./`, `../`, `/` or `~/`, or a `.tar`, `.tar.gz` or `.tgz` archive anywhere) and `integration = "inside"`, which run host commands, hand the sandbox host paths (inside mode mounts every harness's config
+  directory, credentials included) or publish its ports on the host
+- `mode = "off"`, an `enforcement` weaker than yours (`hook`, which lets PATH shims run an
+  intercepted program on the host, or `audit`; `shim` and `both` are not held),
+  `on_sandbox_unavailable = "passthrough"`, a narrower
+  set of intercepted programs (`intercept` and `intercept_also` together), an added `passthrough`, a wider `network` (mode, `allow_hosts`, `allow_presets`),
+  `network.dns`, `secrets`, `env_passthrough`, a container `backend`, `isolation = "repo"` and
+  `[harness.*]`
+- `telemetry.path`, `telemetry.endpoint` and `[urls]` while it is on (turning it on, or any change
+  to its name, provider or port names), which say where boxer writes and sends, and start a proxy
+  on the host whose names every repository shares
+- every `${localEnv:NAME}` in `devcontainer.json`, which copies a host variable into the guest:
+  until approved, each resolves as if the host had no such variable, to the file's own default
+- a shorter `idle_timeout` or a smaller `packs_keep_last`, which decide when `boxer gc` deletes the
+  packs every repository on the host shares, and `auto_reclaim = true` (when yours is off) or a
+  shorter `reclaim_every`, which decide whether and how often ordinary commands run that sweep, and
+  a lower `min_free_gb` (0 switches it off), the disk margin boxer keeps free on the host
+
+Each is held back until a person approves the configuration with
+[`boxer trust`](/docs/reference/cli#boxer-trust). That includes the first configuration in a fresh
+clone: a repository you have not looked at is exactly the case. Until then the key keeps your own
+value, so a configuration the guest planted cannot run a host command or widen the sandbox on its
+own, and the sandbox still runs. A change to any of those keys has to be approved again.
+
+Not every change is held. `prep`, `build`, `smolfile`, `network.dns`, `telemetry.path`,
+`telemetry.endpoint`, `[harness.*]` and `[urls]` while it is on are held on any change from your
+value, a tightening included. `mounts`, `secrets`, `env_passthrough`, `network.ports`,
+`passthrough`, `allow_hosts`, `allow_presets` and `${localEnv:NAME}` are held only when the file adds
+an entry you do not have; dropping one is not held, and `allow_hosts` and `allow_presets` are not
+held at all unless the network is `allowlist`, the only mode they change. A local-path `image` is
+held on any change from yours. `cache` is held when the file turns it on while yours is off, or has
+it on with managers other than yours, whether yours is on or off. The rest are held only when they loosen yours: a narrower
+`intercept`, a wider `network.mode`, a weaker `mode`, `enforcement`, `on_sandbox_unavailable`,
+`backend`, `isolation` or `integration`, a lower `min_free_gb`, and the reclaim settings above. The
+[`boxer trust`](/docs/reference/cli#boxer-trust) reference has the same conditions as a table.
+
+A repository's `boxer.toml` or `devcontainer.json` that is a link to a file outside the repository,
+or is not a regular file (a FIFO would block every command that reads it), or is larger than 1 MB,
+is refused without being read. The file boxer checks is the one it reads, so swapping the path for
+a link between the check and the read does not get an outside file read. Test reports
+(`[results] auto`, a task's `junit`) are read only from regular files inside the worktree: an
+absolute pattern or one with a `..` is refused before it is matched, a match that is a link to a
+file outside is skipped, and the warning names the pattern, not anything it would have matched. A
+match that is not a regular file is skipped unread, with a warning naming it.
+
+Your own settings are never held back: boxer's defaults, your `~/.config/boxer/boxer.toml` and
+`BOXER_*` variables are outside every sandbox, and a held-back key falls back to them. When the
+fallback cannot run (a held-back `backend` whose fallback is not installed), boxer refuses rather
+than starting something else, and the fix asks whoever reads it, often an agent, to have the person
+running boxer run `boxer trust`. `BOXER_TRUST=1` approves every configuration, for CI.
+
+Approval comes from a person, not the agent. The hook refuses a command line that runs `boxer
+trust` (`boxer trust --show` only prints, and is allowed), including one where xargs or parallel
+supplies the subcommand from stdin (`echo trust | xargs boxer` counts, as does any `boxer` they run),
+or sets `BOXER_TRUST`, or any `BOXER_*` variable behind a held-back key (`BOXER_BACKEND`,
+`BOXER_ISOLATION`, `BOXER_SMOLFILE`, `BOXER_URLS`, `BOXER_MODE` and the others), or exports a
+variable whose name is built when the line runs (`export $B=1`), and tells the agent to ask you to
+run `boxer trust` yourself. `boxer trust` reads the files once, so what it prints is what it
+approves. boxer's own `git` is also run
 with `core.fsmonitor`, hooks, the pager and external diff turned off, so a `.git/config` the guest
 writes cannot run a command when boxer reads the worktree's git state.
 
@@ -217,6 +286,12 @@ Both lists are forwarded **by name**:
 Both lists reach `setup` and `image_setup` as well as ordinary commands, so an install that needs a
 registry token has it. They never reach the pack.
 
+<Callout type="warn">
+boxer keeps a secret out of command lines, packs and VM metadata, but not out of a command's own
+output. If a command prints a secret, the last 8 KiB of its stdout and stderr are saved in the
+[run record](#what-boxer-records) on disk, in plain text, and `boxer status --json` prints them.
+</Callout>
+
 ## What boxer records
 
 With no `[telemetry]` table and no `BOXER_TRACE`, boxer writes no log, no metrics and nothing to
@@ -225,7 +300,8 @@ durations and outcomes. Command lines are left out unless you also set `record_c
 
 boxer always writes one local file. After every command it writes
 `$XDG_STATE_HOME/boxer/runs/<scope>.json`, mode 0600. The file holds that command verbatim, its exit
-code, and a bounded tail of its output. `boxer capsule new` captures it and `boxer status --json`
+code, and the last 8 KiB of its stdout and stderr (`stdout_tail`, `stderr_tail`). **Anything the
+command printed, a secret included, is in that file in plain text**, readable by your user. `boxer capsule new` captures it and `boxer status --json`
 reports it.
 
 `record_commands` does not control this file. That setting guards the event sink (a file or an

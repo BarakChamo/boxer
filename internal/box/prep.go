@@ -149,7 +149,8 @@ func (e *Env) PrepWarnings() []string {
 	if len(e.Cfg.Prep.Commands) == 0 || e.Cfg.Prep.Target == "none" {
 		return nil
 	}
-	lock, err := os.ReadFile(filepath.Join(e.Scope.Root, "package-lock.json"))
+	// Written by the guest too: a FIFO or a huge file there must not stall the command reading it.
+	lock, err := config.ReadGuestFile(filepath.Join(e.Scope.Root, "package-lock.json"), e.Scope.Root, 64<<20)
 	if err != nil {
 		return nil
 	}

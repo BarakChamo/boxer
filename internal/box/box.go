@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,19 +38,29 @@ type Error struct {
 	Cause  string
 	Fix    string
 	Scope  scope.Scope
+	// err is what the refusal stands for, when it stands for something callers test with
+	// errors.As: an interruption, which sets the exit status.
+	err error
 }
 
+func (e *Error) Unwrap() error { return e.err }
+
 func (e *Error) Error() string {
-	wt := e.Scope.Root
-	if wt == "" {
-		wt = "none"
-	}
 	fix := e.Fix
 	if fix == "" {
 		fix = "no agent-side fix; ask the operator"
 	}
-	return fmt.Sprintf("boxer: %s\n  scope:     %s (%s, %s)\n  worktree:  %s\n  cause:     %s\n  fix:       %s",
-		e.Reason, e.Scope.Slug(), e.Scope.Key, e.Scope.Isolation, wt, e.Cause, fix)
+	// A refusal before any scope was resolved has none to name, and "scope: (, )" said nothing.
+	var b strings.Builder
+	fmt.Fprintf(&b, "boxer: %s\n", e.Reason)
+	if e.Scope.Key != "" {
+		fmt.Fprintf(&b, "  scope:     %s (%s, %s)\n", e.Scope.Slug(), e.Scope.Key, e.Scope.Isolation)
+	}
+	if e.Scope.Root != "" {
+		fmt.Fprintf(&b, "  worktree:  %s\n", e.Scope.Root)
+	}
+	fmt.Fprintf(&b, "  cause:     %s\n  fix:       %s", e.Cause, fix)
+	return b.String()
 }
 
 // Env is one resolved invocation.
@@ -63,6 +75,9 @@ type Env struct {
 	Stderr  io.Writer
 	// Warnings collected during resolution, printed by doctor and by run when relevant.
 	Warnings []string
+	// HeldBack is the warning naming configuration keys held back until `boxer trust`, or "". It
+	// is also in Warnings; run prints only this one, because it changes what the command gets.
+	HeldBack string
 	// secretsWarned stops HostSecrets naming the same missing secret on every exec.
 	secretsWarned bool
 	// FromPack names a saved pack (`boxer pack save`) this sandbox must be created from, instead
@@ -74,9 +89,21 @@ type Env struct {
 	// seen is the last machine Exists looked at, so a second reader in the same command does not
 	// pay another smolvm start-up. See seenMachine; anything that changes the machine clears it.
 	seen *vm.Machine
+	// sigs watches for SIGINT and SIGTERM while Ensure or RestartServices runs, so the service
+	// and ready steps can notice one; nil otherwise.
+	sigs *signals
 	// built is what buildImage produced this command: the tag, or on smolvm the archive, which
 	// only exists once the build has run and so cannot be predicted by Image beforehand.
 	built string
+	// adopted is set when create found another boxer making this scope's machine and waited for
+	// it: the machine is that process's, so this one must not delete it, whether its own start
+	// fails or it is interrupted.
+	adopted bool
+	// running is the built image an existing sandbox was created from (see adoptRunningImage).
+	running string
+	// retry provisions a running sandbox again when its setup failed or its services did not
+	// come up last time. See RetryFailedSetup.
+	retry bool
 }
 
 // Resolve builds an Env for cwd. harness may be empty; id fields may be empty.
@@ -103,11 +130,13 @@ func Resolve(cwd, harness string, id scope.Identity) (*Env, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := config.Load(g.Toplevel, g.RepoRoot())
+	// The trust step comes first, before anything reads the configuration: every return below,
+	// the refusals included, hands back what a person approved, and a hook that decides from a
+	// refusal's configuration must not see a mode or passthrough the guest wrote.
+	cfg, trustWarn, err := LoadTrusted(g.Toplevel, g.RepoRoot())
 	if err != nil {
 		return nil, &ConfigError{Err: err}
 	}
-	base := cfg
 	if harness != "" {
 		cfg = cfg.ForHarness(harness)
 	}
@@ -119,7 +148,18 @@ func Resolve(cwd, harness string, id scope.Identity) (*Env, error) {
 		return nil, err
 	}
 	e := &Env{CWD: cwd, Harness: harness, Cfg: cfg, Git: g, ID: id, VM: backend, Stderr: os.Stderr}
+	if trustWarn != "" {
+		// An agent reads this in its session brief and after `boxer run`, and told to run `boxer
+		// trust` it would approve a configuration it may have written itself; the hook refuses that.
+		trustWarn += " Only a person can approve it: an agent should ask them to run `boxer trust`."
+		e.HeldBack = trustWarn
+		e.Warnings = append(e.Warnings, trustWarn)
+	}
 	if g.Toplevel == "" {
+		// A bare repository has no working tree to mount; `git init` there is the wrong advice.
+		if out, _ := scope.GitCommand(cwd, "rev-parse", "--is-bare-repository").Output(); strings.TrimSpace(string(out)) == "true" {
+			return e, &Error{Reason: "this is a bare repository, which has no working tree to sandbox", Cause: "NO_REPOSITORY", Fix: "git worktree add ../<name> <branch>, then cd there"}
+		}
 		return e, &Error{Reason: "not inside a git repository", Cause: "NO_REPOSITORY", Fix: "cd into a git worktree, or `git init`"}
 	}
 	if !g.Linked {
@@ -151,18 +191,6 @@ func Resolve(cwd, harness string, id scope.Identity) (*Env, error) {
 		e.Warnings = append(e.Warnings, "isolation degraded: "+s.Reason)
 	}
 	e.Scope = s
-	// Code in the guest can rewrite this worktree's boxer.toml and devcontainer.json, which boxer
-	// reads on the host. Keys that reach the host are held back until a person approves the
-	// configuration with `boxer trust`; the sandbox still runs with boxer's defaults meanwhile.
-	if nb, warn := applyTrust(s.Key, base); warn != "" {
-		cfg := nb
-		if harness != "" {
-			cfg = nb.ForHarness(harness)
-		}
-		e.Cfg = cfg
-		obs.ConfigureFrom(cfg.Telemetry)
-		e.Warnings = append(e.Warnings, warn)
-	}
 	// After e.Scope is set: PrepWarnings reads the worktree to find what it would get wrong.
 	e.Warnings = append(e.Warnings, e.PrepWarnings()...)
 	e.event(obs.Resolve, obs.OK, 0, map[string]any{"isolation": s.Isolation, "degraded": s.Degraded, "warnings": len(e.Warnings)})
@@ -186,9 +214,185 @@ func (e *Env) backendError(err error) error {
 	if errors.As(err, &be) {
 		return err
 	}
-	return e.fail(&Error{Reason: e.VM.Name() + " is not answering: " + err.Error(), Cause: "BACKEND_UNAVAILABLE",
-		Scope: e.Scope, Fix: "check that " + e.VM.Name() + " is installed and running (boxer doctor)"})
+	be = Unavailable(e.VM, err)
+	be.Scope = e.Scope
+	return e.fail(be)
 }
+
+// Unavailable is the BACKEND_UNAVAILABLE refusal for a backend whose CLI failed with err. A
+// runtime whose program is not on PATH was reported as "not answering", with a start command for
+// a program that is not there to start; it is said to be missing, with how to install it.
+func Unavailable(b vm.Backend, err error) *Error {
+	if !vm.Installed(b) {
+		return &Error{Reason: b.Name() + " is not installed: there is no " + vm.Bin(b) + " on PATH", Cause: "BACKEND_UNAVAILABLE",
+			Fix: InstallBackend(b.Name(), runtime.GOOS)}
+	}
+	msg := strings.Join(strings.Fields(err.Error()), " ") // one line: podman's own message runs to two
+	return &Error{Reason: b.Name() + " is not answering: " + msg, Cause: "BACKEND_UNAVAILABLE", Fix: StartBackend(b.Name(), runtime.GOOS)}
+}
+
+// InstallBackend is how a backend's program is installed, or another backend chosen.
+func InstallBackend(backend, goos string) string {
+	or := `, or set backend in boxer.toml to one that is installed (boxer backends lists them)`
+	switch {
+	case backend == "smolvm":
+		return "curl -sSL https://smolmachines.com/install.sh | bash" + or
+	case backend == "docker" && goos == "darwin":
+		return "brew install --cask orbstack (or Docker Desktop)" + or
+	case backend == "docker":
+		return "install Docker Engine: https://docs.docker.com/engine/install/" + or
+	case backend == "podman" && goos == "darwin":
+		return "brew install podman && podman machine init && podman machine start" + or
+	case backend == "podman":
+		return "install podman with your package manager" + or
+	case backend == "container":
+		return "install Apple container from https://github.com/apple/container/releases, then: container system start" + or
+	}
+	return "boxer doctor"
+}
+
+// StartBackend is the command that starts a backend's runtime, which is what a backend that is not
+// answering usually needs. smolvm has no daemon to start, so doctor is the next step for it.
+func StartBackend(backend, goos string) string {
+	// A CLI the environment points somewhere else asks that place, and starting the local runtime
+	// would not change its answer.
+	if v := map[string]string{"docker": "DOCKER_HOST", "podman": "CONTAINER_HOST"}[backend]; v != "" && os.Getenv(v) != "" {
+		return "unset " + v + " (it points " + backend + " at " + os.Getenv(v) + "), or start what it points at"
+	}
+	// So does a docker context other than the runtime's own: `DOCKER_CONTEXT=x` or `docker context
+	// use x` aimed at a socket nothing serves was told to `orb start`, which started nothing new.
+	if backend == "docker" {
+		if fix := dockerContextFix(goos); fix != "" {
+			return fix
+		}
+	}
+	switch {
+	case backend == "podman" && goos == "darwin":
+		return "podman machine start"
+	case backend == "podman":
+		return "systemctl --user start podman.socket"
+	case backend == "docker" && goos == "darwin":
+		return startDockerDarwin()
+	case backend == "docker":
+		return "sudo systemctl start docker"
+	case backend == "container":
+		return "container system start"
+	}
+	return "boxer doctor"
+}
+
+// startError is the refusal for a sandbox that would not start. A host port another process holds
+// is the usual cause on the container backends, and recreating the sandbox, the fix it was given,
+// does not free it. Apple container does not say which port, so the ones it publishes are tried.
+func (e *Env) startError(err error) *Error {
+	low := strings.ToLower(err.Error())
+	if !strings.Contains(low, "address already in use") && !strings.Contains(low, "port is already allocated") {
+		return e.fail(&Error{Reason: "sandbox failed to start: " + err.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer up --recreate"})
+	}
+	specs := slices.Clone(e.Cfg.Network.Ports)
+	if m, ok := e.seenMachine(); ok {
+		for _, h := range PortsOf(m) {
+			specs = append(specs, h+":0")
+		}
+	}
+	// One line naming the port: the runtime's own message said it again in other words, and a
+	// port held through a wildcard listener, which binding alone does not see, got no name at all.
+	if busy := vm.BusyHostPorts(specs, nil); len(busy) > 0 {
+		_, port, _ := net.SplitHostPort(busy[0])
+		return e.fail(&Error{Reason: "sandbox failed to start: " + busyPorts(busy) + " in use by another process",
+			Cause: "START_FAILED", Scope: e.Scope,
+			Fix: "lsof -nP -iTCP:" + port + " -sTCP:LISTEN names what holds it; stop that, or change network.ports in boxer.toml"})
+	}
+	return e.fail(&Error{Reason: "sandbox failed to start: a host port in network.ports is in use (" + err.Error() + ")", Cause: "START_FAILED", Scope: e.Scope,
+		Fix: "change network.ports in boxer.toml, or stop what holds the port"})
+}
+
+// LeftOn is the backend this worktree's sandbox was created on when that is no longer the one
+// configured: a change of `backend` leaves it running where nothing on this backend sees it.
+func (e *Env) LeftOn() string {
+	for _, b := range createdOn(e.Scope.Key) {
+		if b != e.VM.Name() {
+			return b
+		}
+	}
+	return ""
+}
+
+// dockerApps is where the macOS docker runtimes install; a test points it at a directory of its own.
+var dockerApps = "/Applications"
+
+// startDockerDarwin is the command that starts the docker runtime this Mac has. It was `open -a
+// Docker` on every Mac, which on one running OrbStack or colima only fails.
+func startDockerDarwin() string {
+	app := func(name string) bool { _, err := os.Stat(filepath.Join(dockerApps, name)); return err == nil }
+	bin := func(name string) bool { _, err := exec.LookPath(name); return err == nil }
+	switch {
+	case app("OrbStack.app") || bin("orb"):
+		return "orb start"
+	case app("Docker.app"):
+		return "open -a Docker"
+	case bin("colima"):
+		return "colima start"
+	}
+	return "start your docker daemon (docker info to check)"
+}
+
+// dockerContextFix is the fix for a docker that is not answering through a context someone chose,
+// and empty when the context is the one a runtime installs, whose fix is to start that runtime.
+func dockerContextFix(goos string) string {
+	ctx := os.Getenv("DOCKER_CONTEXT")
+	if ctx != "" && !runtimeContext[ctx] {
+		if noContext(ctx) {
+			return "unset DOCKER_CONTEXT (it points docker at context " + ctx + ", which does not exist; docker context ls lists those that do)"
+		}
+		return "unset DOCKER_CONTEXT (it points docker at context " + ctx + "), or start what that context points at"
+	}
+	if ctx == "" {
+		c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(c, "docker", "context", "show").Output()
+		if ctx = strings.TrimSpace(string(out)); err != nil || ctx == "" || runtimeContext[ctx] {
+			return ""
+		}
+	}
+	home := "default"
+	if goos == "darwin" {
+		home = map[string]string{"orb start": "orbstack", "open -a Docker": "desktop-linux", "colima start": "colima"}[startDockerDarwin()]
+		if home == "" {
+			home = "default"
+		}
+	}
+	// Only a context that exists: `docker context use orbstack` on a host without that context fails.
+	c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(c, "docker", "context", "ls", "--format", "{{.Name}}").Output()
+	use, also := "docker context use "+home, ", or start what "+ctx+" points at"
+	if !slices.Contains(strings.Fields(string(out)), home) {
+		use = "docker context use <name>"
+	}
+	// One that does not exist points at nothing to start.
+	if noContext(ctx) {
+		return use + " (the current context, " + ctx + ", does not exist; docker context ls lists those that do)"
+	}
+	if use == "docker context use <name>" {
+		return use + " (the current context, " + ctx + ", is not answering; docker context ls shows the others and where each points)" + also
+	}
+	return use + " (the current context, " + ctx + ", is not answering; docker context ls shows where each points)" + also
+}
+
+// noContext reports whether docker says it has no context named ctx. Asked without
+// DOCKER_CONTEXT, which docker would otherwise list as a context whether or not it exists.
+func noContext(ctx string) bool {
+	c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(c, "docker", "context", "inspect", ctx)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "DOCKER_CONTEXT=") })
+	out, err := cmd.CombinedOutput()
+	return err != nil && strings.Contains(string(out), "not found")
+}
+
+// runtimeContext names the docker contexts a runtime creates for itself.
+var runtimeContext = map[string]bool{"default": true, "orbstack": true, "desktop-linux": true, "colima": true, "rancher-desktop": true}
 
 // event records one event for this Env; the scope and harness are always the same two fields.
 func (e *Env) event(name, outcome string, d time.Duration, payload map[string]any) {
@@ -208,13 +412,21 @@ func (e *Env) fail(err *Error) *Error {
 func (e *Env) Inside() bool { return e.Cfg.Integration == "inside" }
 
 // MountAt is the guest path of the worktree: the host path in inside mode, so every path the
-// harness sees is valid on both sides; the configured mount otherwise.
+// harness sees is valid on both sides; the configured mount otherwise. A sandbox already looked at
+// answers with where its worktree really is: a mount_at changed since it was created does not move
+// the mount, and commands sent to the new path found nothing there.
 func (e *Env) MountAt() string {
 	if e.Inside() {
 		return e.Scope.Root
 	}
+	if e.seen != nil && e.seen.Labels[mountAtLabel] != "" {
+		return e.seen.Labels[mountAtLabel]
+	}
 	return e.Cfg.MountAt
 }
+
+// mountAtLabel records the guest path the worktree was mounted at when the sandbox was created.
+const mountAtLabel = vm.LabelPrefix + "mount_at"
 
 // InsideHooks are supplied by package inside to avoid an import cycle: extra volumes, hosts, and
 // the default image for inside mode.
@@ -231,6 +443,9 @@ var InsideHooks struct {
 func (e *Env) Image() (string, string) {
 	if e.built != "" {
 		return e.built, "built from " + e.Cfg.Build
+	}
+	if e.running != "" {
+		return e.running, "built from " + e.Cfg.Build
 	}
 	if e.Cfg.Build != "" {
 		return e.buildTag(), "built from " + e.Cfg.Build
@@ -299,10 +514,7 @@ var detectors = []struct{ file, image string }{
 // `docker save` archive, an extracted rootfs directory, or stdin. A repository that builds its own
 // image with its own tooling hands boxer the result this way, which is how E2B and Modal work too:
 // the build happens outside the sandbox runtime.
-func IsLocalImage(image string) bool {
-	return image == "-" || strings.HasPrefix(image, "./") || strings.HasPrefix(image, "../") ||
-		strings.HasPrefix(image, "/") || strings.HasPrefix(image, "~/")
-}
+func IsLocalImage(image string) bool { return config.LocalImage(image) }
 
 // registryHosts returns the hosts a pull of image needs, since pulls happen in the guest.
 func registryHosts(image string) []string {
@@ -375,12 +587,75 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	// Marked used first: the sweep it starts must not find this sandbox idle and stop it on
 	// the way in, which is the likeliest moment for an idle sandbox to be reclaimed.
 	touchLastUsed(e.Scope.Key)
+	// A call that ends with no sandbox, refused or interrupted before one was made, takes back the
+	// stamp and the lock file it just wrote: they described a sandbox that never existed. After
+	// the unlock, which is why it is deferred first. The stamp goes only with a lock nobody else
+	// holds: another boxer waiting on the lock is about to make the sandbox the stamp describes.
+	absent := false
+	defer func() {
+		if err != nil && absent && !created {
+			if _, ok, serr := e.VM.Status(e.Scope.Key); serr == nil && !ok && removeLocks(e.Scope.Key) {
+				_ = os.Remove(filepath.Join(stateRoot(), "last-used", e.Scope.Key))
+			}
+		}
+	}()
 	e.ReclaimDetached()
 	unlock, err := lockScope(e.Scope.Key)
 	if err != nil {
+		var be *Error
+		if errors.As(err, &be) {
+			be.Scope = e.Scope
+			return false, e.fail(be)
+		}
 		return false, err
 	}
 	defer unlock()
+	// SIGINT and SIGTERM are caught from here to the end of provisioning, the ready wait included.
+	// A signal used to end boxer outright between smolvm's `machine create` returning and the start,
+	// during the start, or while the mount came up, which left a machine in state `created` holding
+	// the forwarded ports and printed nothing; and during the services and the ready wait it was
+	// ignored, reported as a transport failure, or ended boxer silently between two probes. It is
+	// now acted on at once at the backend calls and waits below, and at the next step otherwise. A
+	// sandbox this call created is deleted, one that was there already is left as it was, and the
+	// refusal says which. A second signal ends boxer without cleaning up.
+	sigs := watchSignals(e.Stderr)
+	e.sigs = sigs
+	// began is set once a create has been asked for: from then on an interrupt deletes the machine,
+	// unless the create adopted another boxer's (e.adopted).
+	began := false
+	phase := "the sandbox was being provisioned"
+	defer func() {
+		sigs.stop()
+		e.sigs = nil
+		var be *Error
+		if errors.As(err, &be) && be.Cause == "INTERRUPTED" {
+			return
+		}
+		var intr *vm.Interrupted
+		sig := sigs.caught()
+		if errors.As(err, &intr) && sig == 0 {
+			sig = intr.Signal
+		}
+		if sig == 0 {
+			return
+		}
+		// Deleted with whatever the create left: the machine, its directory and its boot process.
+		// Nothing about the signal is carried into the delete, which runs to its end. A machine
+		// another boxer was creating, which this one waited for, is that one's and is left.
+		removed := began && !e.adopted
+		if removed {
+			sigs.settle(vm.KillAfter + time.Second)
+			e.discardCreated()
+		}
+		err = e.interruptedProvision(sig, removed, phase)
+		created = false
+	}()
+	checkpoint := func() error {
+		if sig := sigs.caught(); sig != 0 {
+			return &vm.Interrupted{Signal: sig}
+		}
+		return nil
+	}
 	// Host-side prep runs alongside provisioning rather than before it. It touches only the
 	// worktree, and provisioning touches only the backend, so the two have nothing to contend
 	// over — and a pack boot is ~1.6s of otherwise dead time to install into. Joined before
@@ -411,10 +686,30 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		return false, e.backendError(err)
 	}
 	if ok && recreate {
+		// The working sandbox is only given up for one the configuration can actually make.
+		if err := e.refusal(); err != nil {
+			return false, err
+		}
+		if err := e.obtainImage(); err != nil {
+			return false, err
+		}
+		stopped, err := e.portsFree(m)
+		if err != nil {
+			return false, err
+		}
 		if err := e.deleteVM(); err != nil {
+			// The sandbox stays, so it is put back as it was found.
+			if stopped {
+				_ = e.restartKept()
+			}
 			return false, err
 		}
 		ok = false
+	}
+	absent = !ok
+	if ok {
+		e.warnDrift(m)
+		e.adoptRunningImage(m)
 	}
 	if !ok {
 		if !allowCreate {
@@ -422,10 +717,14 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		}
 		// The scope's sandbox on another backend, left by a change of `backend`, keeps running
 		// where nothing on this backend sees it, and shares this worktree's state and volumes.
-		if prev := createdOn(e.Scope.Key); prev != "" && prev != e.VM.Name() {
+		if prev := e.LeftOn(); prev != "" {
 			fmt.Fprintf(e.Stderr, "boxer: warning: this worktree's sandbox on %s is still there, and shares its volumes with the new one on %s; "+
 				"remove it with: BOXER_BACKEND=%s boxer down\n", prev, e.VM.Name(), prev)
 		}
+		if err := checkpoint(); err != nil {
+			return false, err
+		}
+		began = true
 		if err := e.create(); err != nil {
 			return false, err
 		}
@@ -433,8 +732,9 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		// A backend that cannot carry boxer's label gets the mark on boxer's side instead, so
 		// `ls` and `gc` can still tell this machine apart from one boxer did not create.
 		vm.RecordOwned(e.VM, e.Scope.Key)
-		created = true
-	} else if m.Running() && provisioned(e.Scope.Key) != "" {
+		created = !e.adopted
+	} else if p := provisioned(e.Scope.Key); m.Running() && p != "" && (!e.retry || p == "ok") && provisionedSetup(e.Scope.Key, setupHash(e.Cfg)) {
+		e.warnStartChanged()
 		// A running sandbox's routes are registered, but the proxy serving them may not be: it
 		// does not survive a reboot or a crash. Checking is a pid-file read; starting it is paid
 		// only when it is actually down.
@@ -447,12 +747,31 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	}
 	// Cleared before provisioning and set once setup has run, so a sandbox whose setup failed or
 	// was interrupted is provisioned again by the next command rather than taken as ready because
-	// it is running. A running one is not started again.
+	// it is running. A running one is not started again. Which `start` list its services run is
+	// kept: they are still running it.
+	launched := provisionedField(e.Scope.Key, 2)
+	wasUnready := provisioned(e.Scope.Key) == "unready"
 	setProvisioned(e.Scope.Key, "")
+	phase = "the sandbox was starting"
 	if ok && m.Running() {
 		// fall through to the provisioning steps; each skips what is already done
-	} else if err := e.VM.Start(e.Scope.Key); err != nil {
-		return created, e.fail(&Error{Reason: "sandbox failed to start: " + err.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer up --recreate"})
+	} else if err := sigs.during(func() error { return e.VM.Start(e.Scope.Key) }); err != nil {
+		var intr *vm.Interrupted
+		if errors.As(err, &intr) {
+			return created, err
+		}
+		// Another boxer may have started it meanwhile: a start that lost that race is no failure.
+		// A machine that failed to start is left for the next command, not deleted: a boxer that
+		// does not share this one's locks (an older boxer, which took only the state directory's,
+		// or one run with another HOME or XDG_CACHE_HOME) can start the same machine at once, and
+		// the loser deleting it ended the winner's boot. Busy host ports, the usual reason a start
+		// fails, are refused before create.
+		if m2, ok2, xerr := e.Exists(); xerr != nil || !ok2 || !m2.Running() {
+			return created, e.startError(err)
+		}
+	}
+	if err := checkpoint(); err != nil {
+		return created, err
 	}
 	if err := e.awaitMount(10); err != nil {
 		// A container can keep the stale mount for its whole life rather than for a second, so
@@ -470,13 +789,22 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		}
 		vm.RecordOwned(e.VM, e.Scope.Key)
 		if serr := e.VM.Start(e.Scope.Key); serr != nil {
-			return created, e.fail(&Error{Reason: "sandbox failed to start: " + serr.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer up --recreate"})
+			return created, e.startError(serr)
 		}
 		if err := e.awaitMount(25); err != nil {
 			return created, err
 		}
 	}
-	if err := e.matchUserUID(); err != nil {
+	// A user that image_setup creates (devcontainer's onCreateCommand adding remoteUser) is not
+	// there yet, and is matched once image_setup has run.
+	userLater, err := e.matchUserUID(false)
+	if err != nil {
+		return created, err
+	}
+	// The sandbox is whole from here. A signal during image_setup or setup stops that step in the
+	// sandbox (guestExec), and the sandbox stays, so the next command runs the step again; one
+	// between the steps is acted on at the next checkpoint. One that arrived before this is too.
+	if err := checkpoint(); err != nil {
 		return created, err
 	}
 	// URLs are registered alongside setup rather than after it: they depend only on the host
@@ -498,6 +826,11 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	if err != nil {
 		return created, err
 	}
+	if userLater {
+		if _, err := e.matchUserUID(true); err != nil {
+			return created, err
+		}
+	}
 	if ranImageSetup {
 		e.PackEnv()
 	}
@@ -507,21 +840,430 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 		return created, err
 	}
 	if err := e.setup(); err != nil {
+		var intr *vm.Interrupted
+		if errors.As(err, &intr) {
+			return created, err // left unstamped, so the next command provisions again
+		}
 		// Concluded, not interrupted: the sandbox stays usable, because the agent needs it to
 		// find out why, and repeating a failing setup before every command would stop it doing
 		// anything else. `boxer up` tries again.
-		setProvisioned(e.Scope.Key, "failed")
+		setProvisioned(e.Scope.Key, "failed "+setupHash(e.Cfg))
 		return created, err
 	}
-	// Not after `ready`: a service that never comes up is something an agent needs to run
-	// commands to debug, and holding every command for ready_timeout would stop it.
-	setProvisioned(e.Scope.Key, "ok")
+	// "unready" until `ready` passes. `run` takes an unready sandbox as provisioned: a service that
+	// never comes up is something an agent needs to run commands to debug, and holding every
+	// command for ready_timeout would stop it. `up` provisions it again and waits for ready, so it
+	// never reports up a sandbox whose last ready failed.
+	setProvisioned(e.Scope.Key, strings.TrimSpace("unready "+setupHash(e.Cfg)+" "+launched))
+	if err := checkpoint(); err != nil {
+		return created, err
+	}
 	// Services come after the snapshot: a pack should carry what is installed, not a process that
 	// was running when it was taken.
+	phase = "its services were starting"
 	if err := e.startServices(); err != nil {
 		return created, err
 	}
-	return created, e.waitReady()
+	// After a NOT_READY only `up` waits for ready again. Anything else provisioning the sandbox
+	// once more (a setup list changed since) leaves it unready rather than hold its command for
+	// ready_timeout, as it does when nothing needed provisioning.
+	if wasUnready && !e.retry {
+		e.warnStartChanged()
+		return created, nil
+	}
+	phase = "boxer waited for it to be ready"
+	if err := e.waitReady(); err != nil {
+		return created, err
+	}
+	if err := checkpoint(); err != nil {
+		return created, err
+	}
+	restamp(e.Scope.Key, "ok", "")
+	e.warnStartChanged()
+	return created, nil
+}
+
+// startHash names one `start` list.
+func startHash(cfg config.Config) string {
+	h := sha256.Sum256([]byte(strings.Join(cfg.Start, "\x00")))
+	return hex.EncodeToString(h[:4])
+}
+
+// warnStartChanged says so when the `start` list changed after its services were launched. They
+// launch when the sandbox starts, so a running sandbox keeps the old ones until a restart.
+func (e *Env) warnStartChanged() {
+	if was := provisionedField(e.Scope.Key, 2); was != "" && was != startHash(e.Cfg) {
+		fmt.Fprintln(e.Stderr, "boxer: warning: the `start` list changed since the services were launched, and the sandbox still runs the old ones; fix: boxer restart")
+	}
+}
+
+// settingLabel prefixes the labels that record, as a short hash each, the settings a sandbox was
+// created with.
+const settingLabel = vm.LabelPrefix + "set."
+
+// createdSettings are the settings a backend takes once, at create, and never again: a running
+// sandbox keeps the network, mounts and size it was made with whatever boxer.toml says now.
+//
+// What is hashed is what the sandbox gets, in a form that only changes when it does: the hosts it
+// may reach with presets expanded, so a preset and the same hosts written out are one allowlist
+// (a preset whose hosts an upgrade changes is then drift, and is); every list sorted, so a reordering is not a change; and memory in MiB as the
+// configuration check reads it, so "1G", "1g", "1GiB", "1024M" and "1024" are one size. The host
+// list counts only where it is enforced, mode "allowlist" on a backend with an allowlist: anywhere
+// else editing it changes nothing in the sandbox. An image is compared as the reference it names,
+// so "alpine", "alpine:latest" and "docker.io/library/alpine" are one image.
+func (e *Env) createdSettings() map[string]string {
+	n := e.Cfg.Network
+	memory := any(e.Cfg.Memory)
+	if mib, err := config.MemoryMiB(e.Cfg.Memory); err == nil {
+		memory = mib
+	}
+	// The resolver is smolvm's alone, and only for a guest with a network; the container backends
+	// never pass it on, so a change to it changes nothing there. The empty value keeps the hash a
+	// sandbox was labelled with before.
+	dns := n.DNS
+	if e.VM.Name() != "smolvm" || n.Mode == "off" {
+		dns = ""
+	}
+	network := []any{n.Mode, dns}
+	if n.Mode == "allowlist" && vm.CapsOf(e.VM).Allowlist {
+		// The hosts the guest can reach, presets expanded: a preset and its hosts written out are
+		// one allowlist, and `capsule replay`, which records them expanded, warned of a change.
+		var hosts []string
+		for _, h := range n.AllowedHosts() {
+			if h = strings.ToLower(h); !slices.Contains(hosts, h) { // a host name is the same host in any case
+				hosts = append(hosts, h)
+			}
+		}
+		network = append(network, sortedCopy(hosts))
+	}
+	ports := make([]string, len(n.Ports))
+	for i, p := range n.Ports {
+		ports[i] = samePort(p)
+	}
+	mounts := make([]string, len(e.Cfg.Mounts))
+	for i, m := range e.Cfg.Mounts {
+		mounts[i] = sameMount(m)
+	}
+	vals := map[string]any{
+		"image":           []string{imageRef(e.Cfg.Image), e.Cfg.Build, e.Cfg.Smolfile},
+		"network":         network,
+		"network_written": e.writtenNetwork(),
+		"ports":           sortedCopy(ports),
+		"mounts":          sortedCopy(mounts),
+		"volumes":         sortedCopy(e.Cfg.Volumes),
+		"mount_at":        e.Cfg.MountAt,
+		"cpus":            e.Cfg.CPUs,
+		"memory":          memory,
+	}
+	out := make(map[string]string, len(vals))
+	for k, v := range vals {
+		sum := sha256.Sum256(fmt.Appendf(nil, "%q", v))
+		out[k] = hex.EncodeToString(sum[:4])
+	}
+	return out
+}
+
+// samePort spells a port forward one way for the drift check: a `/tcp` suffix is the default, and
+// a host:guest with no address is bound to 127.0.0.1 anyway, so "18081:8081", "18081:8081/tcp" and
+// "127.0.0.1:18081:8081" are one forward. The short form is the one kept, so a sandbox labelled
+// before this spelled the usual forward the same way.
+func samePort(p string) string {
+	p = strings.TrimSuffix(p, "/tcp")
+	if rest, ok := strings.CutPrefix(p, "127.0.0.1:"); ok && strings.Count(rest, ":") == 1 {
+		return rest
+	}
+	return p
+}
+
+// sameMount spells a mount's host path one way for the drift check: cleaned, so a trailing slash
+// or a `..` is not a change, and under the home directory as `~/`, so the `~` form and the full
+// path are one mount. A path that is neither absolute nor `~/` is left as written.
+func sameMount(m string) string {
+	host, rest, found := strings.Cut(m, ":")
+	if !strings.HasPrefix(host, "/") && !strings.HasPrefix(host, "~/") {
+		return m
+	}
+	host = filepath.Clean(host)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if r, ok := strings.CutPrefix(host, filepath.Clean(home)+"/"); ok {
+			host = "~/" + r
+		}
+	}
+	if found {
+		return host + ":" + rest
+	}
+	return host
+}
+
+// imageRef spells a Docker Hub reference one way: no docker.io/ or library/ prefix, and an
+// explicit tag. A local archive or rootfs, a digest and any other registry are left as written.
+func imageRef(image string) string {
+	if image == "" || IsLocalImage(image) {
+		return image
+	}
+	for _, p := range []string{"docker.io/", "index.docker.io/"} {
+		image = strings.TrimPrefix(image, p)
+	}
+	image = strings.TrimPrefix(image, "library/")
+	if !strings.Contains(image, "@") && !strings.Contains(image[strings.LastIndex(image, "/")+1:], ":") {
+		image += ":latest"
+	}
+	return image
+}
+
+// Drift names the create-time settings boxer.toml has changed since m was created. A sandbox
+// created before boxer recorded them has nothing to compare and reports none.
+func (e *Env) Drift(m vm.Machine) []string {
+	var changed []string
+	now := e.createdSettings()
+	for k, v := range now {
+		was, ok := m.Labels[settingLabel+k]
+		if !ok || was == v || k == "network_written" {
+			continue
+		}
+		// The network is unchanged when either form matches: the reachable hosts (a preset
+		// written out as its hosts, a capsule replayed) or the hosts and presets as written (a
+		// preset whose hosts an upgrade moved). A sandbox labelled before the expanded form
+		// carries the written one under "network".
+		if k == "network" && (was == now["network_written"] || m.Labels[settingLabel+"network_written"] == now["network_written"]) {
+			continue
+		}
+		changed = append(changed, k)
+	}
+	if e.dockerfileChanged(m) {
+		changed = append(changed, "build")
+	}
+	sort.Strings(changed)
+	return changed
+}
+
+// writtenNetwork is the network as boxer.toml spells it: the hosts and the presets as written,
+// which is how sandboxes were labelled before the hosts were expanded.
+func (e *Env) writtenNetwork() []any {
+	n := e.Cfg.Network
+	dns := n.DNS
+	if e.VM.Name() != "smolvm" || n.Mode == "off" {
+		dns = ""
+	}
+	network := []any{n.Mode, dns}
+	if n.Mode == "allowlist" && vm.CapsOf(e.VM).Allowlist {
+		hosts := make([]string, len(n.AllowHosts))
+		for i, h := range n.AllowHosts {
+			hosts[i] = strings.ToLower(h)
+		}
+		network = append(network, sortedCopy(hosts), sortedCopy(n.AllowPresets))
+	}
+	return network
+}
+
+// warnDrift says so when the sandbox m no longer matches boxer.toml. It does not recreate: that
+// throws away whatever is installed in the sandbox, which is the person's call to make.
+func (e *Env) warnDrift(m vm.Machine) {
+	if d := e.Drift(m); len(d) > 0 {
+		fmt.Fprintln(e.Stderr, DriftWarning(d))
+	}
+}
+
+// DriftWarning is the line that names the settings a sandbox has not picked up. The change may be
+// boxer.toml's, the person's own settings, or a held-back value that `boxer trust` just approved,
+// so it names the configuration in effect rather than a file.
+func DriftWarning(changed []string) string {
+	return "boxer: warning: the configuration in effect now differs from the one this sandbox was created with (" +
+		strings.Join(changed, ", ") + "), and the sandbox still runs with the old settings; fix: boxer up --recreate"
+}
+
+// refusal is what create would refuse without asking the backend: a setting this backend cannot
+// honour, or a value that cannot be read. A recreate asks first, because it deletes the working
+// sandbox before creating, and a refusal after the delete left nothing at all.
+func (e *Env) refusal() error {
+	caps := vm.CapsOf(e.VM)
+	var err error
+	switch {
+	case e.Cfg.Network.Mode == "allowlist" && !caps.Allowlist:
+		err = vm.Unsupported(e.VM, `enforce network.mode = "allowlist"`,
+			`use "off" or "on", or set backend = "smolvm" to keep the allowlist`)
+	case e.Cfg.Smolfile != "" && !caps.Packs:
+		err = vm.Unsupported(e.VM, "build from a Smolfile", "set `image` to an OCI reference instead")
+	default:
+		err = vm.RefusePorts(e.VM, e.Cfg.Network.Ports)
+	}
+	if err != nil {
+		return e.fail(&Error{Reason: err.Error(), Cause: "UNSUPPORTED", Scope: e.Scope,
+			Fix: "change the setting it names, or set a backend that supports it"})
+	}
+	if _, err := config.MemoryMiB(e.Cfg.Memory); err != nil {
+		return e.fail(&Error{Reason: err.Error(), Cause: "CONFIG_INVALID", Scope: e.Scope,
+			Fix: "set memory = \"4G\" in boxer.toml"})
+	}
+	return nil
+}
+
+// obtainImage gets what the next create boots, before a recreate deletes the sandbox that works
+// for it: a misspelt image used to cost the sandbox, and the create after the delete failed with
+// nothing in its place. On smolvm that is the pack the create then boots from; on a container
+// runtime, a pull; for `build`, the build, whose result create reuses.
+func (e *Env) obtainImage() error {
+	if e.FromPack != "" || e.Cfg.Smolfile != "" {
+		return nil // a named pack was checked already, and a Smolfile is built by the create itself
+	}
+	if e.Cfg.Build != "" {
+		built, err := e.buildImage()
+		if err != nil {
+			return err
+		}
+		e.built = built
+		return nil
+	}
+	image, _ := e.Image()
+	if image == "" || IsLocalImage(image) {
+		return nil
+	}
+	var err error
+	switch b := e.VM.(type) {
+	case vm.Puller:
+		err = b.Pull(image)
+	case vm.Packer:
+		if e.envPack(image) == "" && e.harnessPack(image) == "" {
+			_, err = e.packed(image)
+		}
+	}
+	var intr *vm.Interrupted
+	if err == nil || errors.As(err, &intr) {
+		return err
+	}
+	return e.fail(&Error{Reason: fmt.Sprintf("the image %s could not be obtained, so the sandbox was kept: %v", image, err),
+		Cause: "CREATE_FAILED", Scope: e.Scope, Fix: "check `image` in boxer.toml, then: boxer up --recreate"})
+}
+
+// portsFree refuses a recreate when a fixed host port the configuration forwards is held by another
+// process: the working sandbox was deleted, and the new one then failed to start with the port in
+// use, which left nothing. A port the sandbox m holds itself is its own to give up, and its
+// port.* labels say which those are. stopped reports that m was stopped to find out, which only a
+// busy port its labels cannot vouch for needs (see mayHold): stopping one ends its in-flight
+// commands and restarts its services, so it is not done when the labels can answer.
+func (e *Env) portsFree(m vm.Machine) (stopped bool, err error) {
+	own := PortsOf(m)
+	busy := e.busyForRecreate(own)
+	if len(busy) > 0 && m.Running() && mayHold(m, e.Cfg.Network.Ports, busy) {
+		if err := e.stopVM(); err != nil {
+			return false, e.backendError(err)
+		}
+		if busy = e.busyForRecreate(own); len(busy) == 0 {
+			return true, nil // the recreate deletes it next
+		}
+		if err := e.restartKept(); err != nil {
+			return false, err
+		}
+	}
+	if len(busy) == 0 {
+		return false, nil
+	}
+	_, port, _ := net.SplitHostPort(busy[0])
+	return false, e.fail(&Error{Reason: busyPorts(busy) + " in use by another process, so the sandbox was kept rather than recreated",
+		Cause: "START_FAILED", Scope: e.Scope,
+		Fix: "lsof -nP -iTCP:" + port + " -sTCP:LISTEN names what holds it; stop that, or change network.ports in boxer.toml, then: boxer up --recreate"})
+}
+
+// busyForRecreate is busyHostPorts for a recreate, which also looks past the ports the sandbox
+// holds itself. The container backends bind a forward with no address on 127.0.0.1 alone, so
+// another process can hold the same port on [::], and the new sandbox's port check, which dials
+// 127.0.0.1, then reached that holder: the sandbox was deleted and its replacement refused. A
+// foreign holder of one of its own ports on [::1] is busy. smolvm binds [::1] as well, where the
+// holder there is the sandbox.
+func (e *Env) busyForRecreate(own map[string]string) []string {
+	busy := busyHostPorts(e.Cfg.Network.Ports, own)
+	if e.VM.Name() == "smolvm" || len(own) == 0 || !ipv6Loopback() {
+		return busy
+	}
+	mine := map[string]bool{}
+	for _, h := range own {
+		mine[h] = true
+	}
+	for _, p := range e.Cfg.Network.Ports {
+		for _, at := range vm.HostAddrs(p) {
+			host, port, _ := net.SplitHostPort(at)
+			v6 := net.JoinHostPort("::1", port)
+			if host == "127.0.0.1" && mine[port] && !slices.Contains(busy, v6) && !vm.HostPortFree(v6) {
+				busy = append(busy, v6)
+			}
+		}
+	}
+	return busy
+}
+
+// ipv6Loopback reports whether this host has [::1] to bind; one without would read every port
+// there as taken.
+func ipv6Loopback() bool {
+	l, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		return false
+	}
+	_ = l.Close()
+	return true
+}
+
+// mayHold reports whether the sandbox m may itself hold one of the busy host addresses for all
+// its labels say. A sandbox made before fixed forwards were labelled (boxer 1.4, which has no
+// recorded settings either) labels only its `auto:` ports; and a range of 64 ports or more, or a
+// bare port, is published without a label. A busy forward its labels could have named but do not
+// is one it never had.
+func mayHold(m vm.Machine, specs, busy []string) bool {
+	if _, ok := m.Labels[settingLabel+"ports"]; !ok {
+		return true
+	}
+	for _, p := range specs {
+		if fixedForwards(p) != nil {
+			continue
+		}
+		for _, at := range vm.HostAddrs(p) {
+			if slices.Contains(busy, at) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// busyPorts names busy host addresses as a person wrote them, with the verb that agrees: the port
+// alone on loopback, which is where a forward with no address binds, and the address otherwise,
+// and each one whole when one port is busy on two addresses.
+func busyPorts(busy []string) string {
+	ports := map[string]int{}
+	for _, at := range busy {
+		_, port, _ := net.SplitHostPort(at)
+		ports[port]++
+	}
+	names := make([]string, len(busy))
+	for i, at := range busy {
+		_, port, _ := net.SplitHostPort(at)
+		names[i] = at
+		if ports[port] == 1 {
+			names[i] = strings.TrimPrefix(at, "127.0.0.1:")
+		}
+	}
+	if len(names) == 1 {
+		return "host port " + names[0] + " in network.ports is"
+	}
+	return "host ports " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " in network.ports are"
+}
+
+// restartKept starts again, with its services, a sandbox the recreate stopped and then kept.
+func (e *Env) restartKept() error {
+	if err := e.VM.Start(e.Scope.Key); err != nil {
+		return e.startError(err)
+	}
+	e.resumeServices("the port check")
+	return nil
+}
+
+// busyHostPorts lists the fixed TCP host addresses that spec forwards and another process serves,
+// leaving out the host ports in own (guest to host, as PortsOf reads them).
+func busyHostPorts(spec []string, own map[string]string) []string {
+	mine := map[string]bool{}
+	for _, h := range own {
+		mine[h] = true
+	}
+	return vm.BusyHostPorts(spec, mine)
 }
 
 func (e *Env) create() (err error) {
@@ -533,7 +1275,7 @@ func (e *Env) create() (err error) {
 			touchLastUsed(e.Scope.Key)
 		}
 	}()
-	if e.Cfg.Build != "" {
+	if e.Cfg.Build != "" && e.built == "" { // a recreate built it before deleting anything
 		built, err := e.buildImage()
 		if err != nil {
 			return err
@@ -559,6 +1301,10 @@ func (e *Env) create() (err error) {
 		vm.LabelPrefix + "isolation":   e.Scope.Isolation,
 		vm.LabelPrefix + "root":        e.Scope.Root,
 		vm.LabelPrefix + "integration": e.Cfg.Integration,
+		mountAtLabel:                   e.MountAt(),
+	}
+	for k, v := range e.createdSettings() {
+		labels[settingLabel+k] = v
 	}
 	// Who this sandbox belongs to. The identity is already in the scope key, but a hash cannot be
 	// read back: without these labels a listing can say "sb-4f2a" and not "Claude Code, session
@@ -589,6 +1335,11 @@ func (e *Env) create() (err error) {
 	}
 	for guest, host := range chosen {
 		labels[vm.LabelPrefix+"port."+guest] = host
+	}
+	for guest, addr := range forwardAddrs(e.Cfg.Network.Ports) {
+		if addr != "127.0.0.1" {
+			labels[addrLabel+guest] = addr
+		}
 	}
 	volumes := []string{e.Scope.Root + ":" + e.MountAt()}
 	for _, m := range e.Cfg.Mounts {
@@ -626,7 +1377,13 @@ func (e *Env) create() (err error) {
 		// the bare image. Each is a superset of the one after it.
 		if from = e.envPack(image); from == "" {
 			if from = e.harnessPack(image); from == "" {
-				from = e.packed(image)
+				if from, err = e.packed(image); err != nil {
+					var intr *vm.Interrupted
+					if errors.As(err, &intr) {
+						return err
+					}
+					fmt.Fprintf(e.Stderr, "boxer: image cache failed, pulling directly: %v\n", err)
+				}
 			}
 		}
 	}
@@ -701,10 +1458,15 @@ func (e *Env) create() (err error) {
 	}
 	releasePack()
 	if err != nil {
+		var intr *vm.Interrupted
+		if errors.As(err, &intr) {
+			return err // the backend removed what it had made; there is nothing to diagnose
+		}
 		if vm.IsAlreadyExists(err) {
-			// Another boxer (a hook, a detached warm-up, an MCP server) is creating this scope
-			// under a different lock directory (a harness that strips XDG_STATE_HOME from its
-			// shell environment, for one). Wait for it rather than fail the command.
+			// Another boxer that does not share this one's locks is creating this scope: an older
+			// boxer, which took only the state directory's lock, or one run with another HOME or
+			// XDG_CACHE_HOME. Wait for it rather than fail the command.
+			e.adopted = true
 			return e.awaitCreated()
 		}
 		// A refusal is not a failure to be retried or diagnosed — it is this backend saying it
@@ -713,6 +1475,11 @@ func (e *Env) create() (err error) {
 		if errors.Is(err, vm.ErrUnsupported) {
 			return e.fail(&Error{Reason: err.Error(), Cause: "UNSUPPORTED", Scope: e.Scope,
 				Fix: "change the setting it names, or set a backend that supports it"})
+		}
+		// The container backends refuse a busy host port before creating (vm.HostPortFree); the fix
+		// is the one a start that hit the same port gets, naming the port and what holds it.
+		if strings.Contains(err.Error(), "address already in use") {
+			return e.startError(err)
 		}
 		return e.fail(&Error{Reason: "sandbox could not be created: " + err.Error(), Cause: "CREATE_FAILED", Scope: e.Scope,
 			Fix: "boxer doctor"})
@@ -1002,9 +1769,14 @@ func harnessSetup(cfg config.Config) []string {
 
 // harnessPack returns the pack of image with this harness installed when one exists, so a new
 // inside-mode VM skips the install (R-GUEST-4).
-// PortsOf reads back the guest-to-host port mapping a machine was created with.
+// PortsOf reads back the guest-to-host port mapping a machine was created with. A fork child has
+// none: smolvm copies the parent's labels onto it, ports included, but the child publishes no
+// port, and status and `url --all` reported the parent's as the child's.
 func PortsOf(m vm.Machine) map[string]string {
 	var out map[string]string
+	if ParentOf(m.Name) != "" {
+		return nil
+	}
 	for k, v := range m.Labels {
 		if guest, found := strings.CutPrefix(k, vm.LabelPrefix+"port."); found {
 			if out == nil {
@@ -1021,6 +1793,15 @@ func PortsOf(m vm.Machine) map[string]string {
 // machine can carry it as labels and a person can find out where their dev server actually is.
 func allocatePorts(spec []string, taken map[string]bool) (resolved []string, chosen map[string]string, err error) {
 	chosen = map[string]string{}
+	// A fixed forward is recorded as well: only "auto:" ones were, so status, url and MCP said a
+	// sandbox published nothing while 18089 was open, and an "auto:" elsewhere could be handed a
+	// port a stopped sandbox holds with a fixed forward.
+	for _, p := range spec {
+		for guest, host := range fixedForwards(p) {
+			chosen[guest] = host
+			taken[host] = true
+		}
+	}
 	for _, p := range spec {
 		host, guest, found := strings.Cut(p, ":")
 		if !found || host != "auto" {
@@ -1044,6 +1825,46 @@ func allocatePorts(spec []string, taken map[string]bool) (resolved []string, cho
 		resolved = append(resolved, free+":"+guest)
 	}
 	return resolved, chosen, nil
+}
+
+// fixedForwards reads a TCP "[ADDR:]HOST:GUEST" entry, ranges one to one, as guest port to host
+// port. A bare guest port, whose host port the backend picks, and "auto:" give none.
+//
+// ponytail: a range is recorded only up to 64 ports, one label each; a wider one is published but
+// not listed. Record the range itself if someone forwards hundreds.
+func fixedForwards(p string) map[string]string {
+	spec, proto, _ := strings.Cut(p, "/")
+	if proto != "" && proto != "tcp" {
+		return nil
+	}
+	if strings.HasPrefix(spec, "[") {
+		_, spec, _ = strings.Cut(spec, "]:")
+	} else if strings.Count(spec, ":") == 2 {
+		_, spec, _ = strings.Cut(spec, ":")
+	}
+	host, guest, ok := strings.Cut(spec, ":")
+	if !ok || host == "auto" {
+		return nil
+	}
+	span := func(r string) (int, int) {
+		a, b, isRange := strings.Cut(r, "-")
+		lo, _ := strconv.Atoi(a)
+		hi := lo
+		if isRange {
+			hi, _ = strconv.Atoi(b)
+		}
+		return lo, hi
+	}
+	hlo, hhi := span(host)
+	glo, ghi := span(guest)
+	if hlo < 1 || glo < 1 || hhi-hlo != ghi-glo || hhi-hlo >= 64 {
+		return nil
+	}
+	out := map[string]string{}
+	for i := 0; i <= hhi-hlo; i++ {
+		out[strconv.Itoa(glo+i)] = strconv.Itoa(hlo + i)
+	}
+	return out
 }
 
 // freePort asks the operating system for one, which is the only answer that is true at the moment
@@ -1179,51 +2000,57 @@ func StalePacks(ms []vm.Machine, idle time.Duration, keepLast int) []string {
 
 // packed returns the cached .smolmachine for image, packing it on first use under a per-image
 // lock. smolvm pulls a registry image again for every machine, and that pull is the slow, flaky
-// step (rate limits, stalled blobs); packing moves it to once per image per host. Any failure
-// falls back to a direct pull so a pack problem never blocks a sandbox. `boxer gc` prunes packs.
-func (e *Env) packed(image string) string {
+// step (rate limits, stalled blobs); packing moves it to once per image per host. `boxer gc`
+// prunes packs. The error is the pack's: create falls back to a direct pull on any but
+// *vm.Interrupted, so a pack problem never blocks a sandbox, and a recreate refuses on it.
+func (e *Env) packed(image string) (string, error) {
 	// First, before the lock, the disk check and the "caching…" line. A backend with no pack
 	// store does none of this, and announcing a cache it will not write is its own small lie.
 	packer, ok := e.VM.(vm.Packer)
 	if !ok {
-		return ""
+		return "", nil
 	}
 	// A local archive or rootfs is not pulled, so a pack of it saves nothing, and smolvm refuses
 	// to pack one: every create printed that refusal and paid for the attempt.
 	if IsLocalImage(image) {
-		return ""
+		return "", nil
 	}
 	side := PackPath(image)
 	stub := strings.TrimSuffix(side, ".smolmachine")
 	if packReady(side) {
-		return side
+		return side, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(side), 0o755); err != nil {
-		return ""
+		return "", nil
 	}
 	unlock, err := lockFile(stub + ".lock")
 	if err != nil {
-		return ""
+		return "", nil
 	}
-	defer unlock()
+	// Through a closure: unlock is replaced once it is released early below.
+	defer func() { unlock() }()
 	if packReady(side) { // packed while we waited
-		return side
+		return side, nil
 	}
 	if free, crowded := packingWouldCrowdTheDisk(e.minFree()); crowded {
 		fmt.Fprintf(e.Stderr, "boxer: not caching %s: %s free, below min_free_gb (%.1f GB). The image is pulled instead; `boxer gc` reclaims space.\n",
 			image, humanBytes(free), e.Cfg.MinFreeGB)
 		e.event(obs.Pack, obs.Skipped, 0, map[string]any{"kind": "image", "image": image, "free_bytes": free})
-		return ""
+		return "", nil
 	}
 	fmt.Fprintf(e.Stderr, "boxer: caching %s (once per host)\n", image)
 	start := time.Now()
 	if _, err := packer.Pack(image, stub); err != nil {
 		e.event(obs.Pack, obs.Failed, time.Since(start), map[string]any{"kind": "image", "image": image})
-		fmt.Fprintf(e.Stderr, "boxer: image cache failed, pulling directly: %v\n", err)
-		return ""
+		// The lock of a pack that was never written, interrupted or failed (an image that cannot
+		// be pulled), is not left for gc.
+		unlock()
+		unlock = func() {}
+		removeUnheldLock(stub + ".lock")
+		return "", err
 	}
 	e.event(obs.Pack, obs.OK, time.Since(start), map[string]any{"kind": "image", "image": image, "path": side})
-	return side
+	return side, nil
 }
 
 // GuestEnv is the repository's own `env` table, as KEY=VALUE. It is configuration, not secrets:
@@ -1260,15 +2087,13 @@ func PollsForHostEdits(backend, goos string) bool {
 	return false
 }
 
-// DeniedHosts lists the distinct hosts the egress allowlist refused at or after since, newest
-// first, or nothing when the allowlist is not in play. Passing the zero time takes the whole
-// recorded history, which is what `doctor` wants; a failed command passes its own start, because
-// a message that says "during this command" has to mean it — the machine remembers denials from
-// every command before it.
+// DeniedHosts lists the distinct hosts the egress allowlist has refused in the sandbox's recorded
+// history, newest first, or nothing when the allowlist is not in play. That is what `doctor` asks:
+// what is wrong here. A failed command asks what it was refused, which is egressMark.
 //
 // It is a diagnostic: every failure to read it is swallowed, because a command that already
 // failed must not also fail to explain itself.
-func DeniedHosts(client vm.Backend, name string, cfg config.Config, since time.Time) []string {
+func DeniedHosts(client vm.Backend, name string, cfg config.Config) []string {
 	if cfg.Network.Mode != "allowlist" {
 		return nil
 	}
@@ -1276,25 +2101,99 @@ func DeniedHosts(client vm.Backend, name string, cfg config.Config, since time.T
 	if !ok {
 		return nil // this backend does not record denials; the caller falls back to a plain failure
 	}
-	evs, err := reporter.Egress(name, 50)
+	evs, err := reporter.Egress(name, egressLimit)
 	if err != nil {
 		return nil
 	}
+	return deniedHosts(evs)
+}
+
+// egressMark reads the sandbox's egress denials as a command starts, so that the denials it
+// caused can be told from those of every command before it. It returns the function the command
+// calls when it ends: with failed set, the distinct hosts refused since the mark, newest first;
+// without, nothing, once the read has finished.
+//
+// The timestamps cannot do this. smolvm stamps an event when `machine egress-events` first reads
+// it out, not when the connection was refused, so a refusal from two commands ago, never read
+// since, carried this command's time and was blamed on it. What can be compared is the list
+// itself: denials only accumulate, so the ones after what the mark saw are this command's.
+//
+// The read runs alongside the command rather than before it, so a warm run pays nothing for it
+// (each read is a smolvm start-up, about 40ms).
+// ponytail: a command that is refused within the read's first milliseconds can land in the mark
+// and go unnamed; reading before the command starts would close that, for 40ms on every run.
+func (e *Env) egressMark() func(failed bool) refusal {
+	reporter, ok := e.VM.(vm.EgressReporter)
+	if e.Cfg.Network.Mode != "allowlist" || !ok {
+		return func(bool) refusal { return refusal{} }
+	}
+	before := make(chan []vm.EgressEvent, 1)
+	go func() {
+		evs, _ := reporter.Egress(e.Scope.Key, egressLimit)
+		before <- evs
+	}()
+	return func(failed bool) refusal {
+		seen := <-before
+		if !failed {
+			return refusal{}
+		}
+		after, err := reporter.Egress(e.Scope.Key, egressLimit)
+		if err != nil {
+			return refusal{}
+		}
+		evs, maybe := newEgress(seen, after)
+		return refusal{hosts: deniedHosts(evs), maybe: maybe}
+	}
+}
+
+// egressLimit is how many of the most recent denials boxer asks smolvm for.
+const egressLimit = 50
+
+// newEgress is what after holds beyond before. A list of the most recent denials can have lost
+// its oldest entries as new ones arrived, so the overlap is found as the longest end of before
+// that after starts with. Timestamps are left out of the comparison: they are smolvm's reading
+// time, not part of what happened.
+//
+// maybe reports that what it returns is a guess: two full lists that match tell nothing. Fifty
+// refusals of one host read the same before and after fifty more, and the command's refusals went
+// unnamed; smolvm gives no count or sequence to tell them apart, so the newest is returned as
+// possibly this command's. It was named as certainly this command's, when the command may have
+// caused no refusal at all, and the caller now words it as a possibility.
+func newEgress(before, after []vm.EgressEvent) (evs []vm.EgressEvent, maybe bool) {
+	same := func(a, b vm.EgressEvent) bool { return a.Operation == b.Operation && a.Dest == b.Dest }
+	for k := min(len(before), len(after)); k > 0; k-- {
+		if slices.EqualFunc(before[len(before)-k:], after[:k], same) {
+			if k == len(after) && len(before) >= egressLimit && len(after) >= egressLimit {
+				return after[len(after)-1:], true
+			}
+			return after[k:], false
+		}
+	}
+	return after, false
+}
+
+// refusal is what egressMark found a command refused: the hosts, newest first, and whether that is
+// only possibly so (see newEgress).
+type refusal struct {
+	hosts []string
+	maybe bool
+}
+
+// verb is the refusal's verb phrase, "refused" or "may have refused".
+func (r refusal) verb() string {
+	if r.maybe {
+		return "may have refused"
+	}
+	return "refused"
+}
+
+// deniedHosts is the distinct hosts in evs, newest first.
+func deniedHosts(evs []vm.EgressEvent) []string {
 	var out []string
 	for i := len(evs) - 1; i >= 0; i-- {
-		host := evs[i].Host()
-		if host == "" || slices.Contains(out, host) {
-			continue
+		if host := evs[i].Host(); host != "" && !slices.Contains(out, host) {
+			out = append(out, host)
 		}
-		// smolvm stamps whole seconds, so an event in the same second as the start counts: the
-		// alternative is losing the denial from a command that failed immediately.
-		if !since.IsZero() {
-			at, perr := time.Parse(time.RFC3339, evs[i].Timestamp)
-			if perr != nil || at.Before(since.Truncate(time.Second)) {
-				continue
-			}
-		}
-		out = append(out, host)
 	}
 	return out
 }
@@ -1373,9 +2272,13 @@ rm -rf ` + serviceDir + `; exit 1`
 
 func (e *Env) startServices() error {
 	if len(e.Cfg.Start) == 0 {
+		restamp(e.Scope.Key, "", startHash(e.Cfg))
 		return nil
 	}
 	out, code, err := vm.Output(e.VM, e.Scope.Key, "", "sh", "-c", startedThisBoot)
+	if sig := e.sigs.after(err != nil || vm.TransportFailure(out)); sig != 0 {
+		return &vm.Interrupted{Signal: sig}
+	}
 	if err != nil || vm.TransportFailure(out) {
 		return e.fail(&Error{Reason: "could not read the start marker: " + firstNonEmpty(errText(err), strings.TrimSpace(out)), Cause: "TRANSPORT_FAILED", Scope: e.Scope,
 			Fix: "boxer up --recreate"})
@@ -1384,21 +2287,31 @@ func (e *Env) startServices() error {
 		return nil
 	}
 	for i, cmd := range e.Cfg.Start {
-		fmt.Fprintf(e.Stderr, "boxer: start: %s\n", cmd)
+		fmt.Fprintf(e.Stderr, "boxer: start: %s\n", firstLineOf(cmd))
 		// Detached and disowned: the command that launches a server must not wait for it.
 		line := "cd " + e.MountAt() + " && " + superviseLine(i, cmd, e.Cfg.Restart)
 		var out strings.Builder
 		// Services see the same environment as `setup` and every `boxer run`: a dev server that
-		// reads DATABASE_URL or a secret from [env] or `secrets` needs it when it starts.
-		code, err := e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: e.Cfg.User,
+		// reads DATABASE_URL or a secret from [env] or `secrets` needs it when it starts. Run
+		// through guestExec, so a signal stops the step in the guest by its run marker, which the
+		// service it launched carries too; the ones launched before it are stopped with it.
+		code, sig, _, err := e.guestExec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: e.Cfg.User,
 			Env: e.GuestEnv(), SecretEnv: e.HostSecrets(),
-			Stdin: strings.NewReader(""), Stdout: &out, Stderr: &out}, "sh", "-c", line)
+			Stdin: strings.NewReader(""), Stdout: &out, Stderr: &out}, []string{"sh", "-c", line})
+		if sig == 0 {
+			sig = e.sigs.after(err != nil || code != 0)
+		}
+		if sig != 0 {
+			_ = e.StopServices()
+			return &vm.Interrupted{Signal: sig}
+		}
 		if err != nil || code != 0 {
 			return e.fail(&Error{Reason: fmt.Sprintf("start step failed (exit %d): %s", code, cmd), Cause: "START_FAILED", Scope: e.Scope,
 				Fix: "check the `start` list in boxer.toml, then: boxer up"})
 		}
 	}
 	_, _, _ = vm.Output(e.VM, e.Scope.Key, "", "sh", "-c", bootToken+" > "+startMarker)
+	restamp(e.Scope.Key, "", startHash(e.Cfg))
 	return nil
 }
 
@@ -1500,10 +2413,24 @@ func (e *Env) RestartServices() error {
 		// which recreating would wipe. A plain up reattaches to the running sandbox.
 		return e.fail(&Error{Reason: err.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer restart; if it persists, boxer up"})
 	}
-	if err := e.startServices(); err != nil {
+	// A signal while the services start or ready is waited for is caught, as in Ensure: it was
+	// ignored, misreported or ended boxer silently. The sandbox stays; services a start step
+	// launched before the signal are stopped with it, and ones already up are left up.
+	e.sigs = watchSignals(e.Stderr)
+	defer func() { e.sigs.stop(); e.sigs = nil }()
+	interrupted := func(err error, while string) error {
+		var intr *vm.Interrupted
+		if errors.As(err, &intr) {
+			return e.interruptedProvision(intr.Signal, false, while)
+		}
 		return err
 	}
-	return e.waitReady()
+	if err := e.startServices(); err != nil {
+		return interrupted(err, "its services were starting")
+	}
+	err = e.waitReady()
+	restamp(e.Scope.Key, map[bool]string{true: "ok", false: "unready"}[err == nil], "")
+	return interrupted(err, "boxer waited for it to be ready")
 }
 
 // startTail is the service's own last words, which are the whole diagnosis when a sandbox does
@@ -1534,9 +2461,16 @@ func (e *Env) waitReady() error {
 	wait := 25 * time.Millisecond
 	for {
 		var probe bytes.Buffer
-		if code, err := e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: e.Cfg.User,
+		code, err := e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: e.Cfg.User,
 			Env: e.GuestEnv(), SecretEnv: e.HostSecrets(),
-			Stdin: strings.NewReader(""), Stdout: &probe, Stderr: &probe}, guestShell(e.Cfg.Ready)...); err == nil && code == 0 {
+			Stdin: strings.NewReader(""), Stdout: &probe, Stderr: &probe}, guestShell(e.Cfg.Ready)...)
+		// A signal ends the wait: it was ignored here, or ended boxer between two probes with
+		// nothing said, and a background job, which starts with SIGINT ignored, waited out the
+		// whole ready_timeout. The services stay as they are; the next `up` waits again.
+		if sig := e.sigs.after(err != nil); sig != 0 {
+			return &vm.Interrupted{Signal: sig}
+		}
+		if err == nil && code == 0 {
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -1549,7 +2483,9 @@ func (e *Env) waitReady() error {
 			return e.fail(&Error{Reason: reason, Cause: "NOT_READY", Scope: e.Scope,
 				Fix: "check the `start` list and the `ready` command in boxer.toml"})
 		}
-		time.Sleep(wait)
+		if sig := e.sigs.pause(wait); sig != 0 {
+			return &vm.Interrupted{Signal: sig}
+		}
 		if wait < 250*time.Millisecond {
 			wait = wait * 3 / 2
 		}
@@ -1573,15 +2509,20 @@ func (e *Env) setup() error {
 		return nil
 	}
 	for _, cmd := range e.Cfg.Setup {
-		fmt.Fprintf(e.Stderr, "boxer: setup: %s\n", cmd)
-		stepStart := time.Now()
-		code, err := e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), Env: e.GuestEnv(),
+		fmt.Fprintf(e.Stderr, "boxer: setup: %s\n", firstLineOf(cmd))
+		denied := e.egressMark()
+		code, sig, serr, err := e.guestExec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), Env: e.GuestEnv(),
 			SecretEnv: e.HostSecrets(), User: e.Cfg.User,
-			Stdin: strings.NewReader(""), Stdout: e.Stderr, Stderr: e.Stderr}, guestShell(cmd)...)
+			Stdin: strings.NewReader(""), Stdout: e.Stderr, Stderr: e.Stderr}, guestShell(cmd))
+		hosts := denied(sig == 0 && (err != nil || code != 0))
+		if sig != 0 {
+			// Not a failure: nothing records it, so the next command runs setup again.
+			return e.interrupted("setup", sig, serr)
+		}
 		if err != nil || code != 0 {
 			// The VM stays: the guest is fine and the next attempt should not pay for a new one.
 			// An image-setup failure is the opposite — a half-built guest is worth throwing away.
-			return e.fail(e.setupError("setup", "`setup`", code, cmd, stepStart))
+			return e.fail(e.setupError("setup", "`setup`", code, cmd, hosts))
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
@@ -1632,13 +2573,16 @@ func (e *Env) awaitMount(tries int) error {
 // and write nothing to it: the mount is 501:755 and node is 1000, so setup's `npm install` failed
 // on the first file. devcontainer calls this updateRemoteUserUID and defaults it on, for exactly
 // this reason. It runs as root, once per VM — the marker lives in the guest and travels in a pack.
-func (e *Env) matchUserUID() error {
+//
+// A user the image does not have yet is left for later when image_setup may create it, which
+// is what later reports; afterSetup is set once image_setup has run, and then it must exist.
+func (e *Env) matchUserUID(afterSetup bool) (later bool, err error) {
 	u := e.Cfg.User
 	if u == "" || u == "root" || u == "0" || strings.ContainsAny(u, ":") {
-		return nil
+		return false, nil
 	}
 	if _, err := strconv.Atoi(u); err == nil {
-		return nil // a numeric user is already a uid; it is the caller's to choose
+		return false, nil // a numeric user is already a uid; it is the caller's to choose
 	}
 	// Asked of the mount, not of the backend: whether the user can write it depends on how this
 	// runtime maps ownership on this host, which a capability flag guessed wrong. smolvm shows the
@@ -1646,16 +2590,34 @@ func (e *Env) matchUserUID() error {
 	// maps the host user to the container's root, so it looks root-owned inside.
 	marker := "/var/lib/boxer/uid-" + u
 	probe := fmt.Sprintf(`test -f %[2]s && exit 0
+id -u %[1]s >/dev/null 2>&1 || { echo nouser; exit 0; }
 su -s /bin/sh %[1]s -c 'p=.boxer-user-probe-$$; : > "$p" && rm -f "$p"' 2>/dev/null && exit 0
 stat -c '%%u %%g' . 2>/dev/null || echo unknown`, u, marker)
 	out, code, err := vm.Output(e.VM, e.Scope.Key, e.MountAt(), "sh", "-c", probe)
+	if err == nil && strings.TrimSpace(out) == "nouser" {
+		if !afterSetup && len(e.Cfg.ImageSetup) > 0 {
+			return true, nil
+		}
+		// Not the mapping message below: the mount's owner answered for a user that is not there,
+		// which blamed rootless podman on docker.
+		name := "user"
+		if strings.Contains(e.Cfg.Sources["user"], "devcontainer") {
+			name = "remoteUser"
+		}
+		where := "the image"
+		if afterSetup {
+			where = "the image, and image_setup did not create it"
+		}
+		return false, e.fail(&Error{Reason: fmt.Sprintf("%s %q does not exist in %s", name, u, where), Cause: "CONFIG_INVALID", Scope: e.Scope,
+			Fix: "create the user in the Dockerfile or in image_setup (devcontainer's onCreateCommand), or remove `" + name + "`"})
+	}
 	if err != nil {
-		return e.fail(&Error{Reason: "could not check whether " + u + " can write the worktree: " + err.Error(), Cause: "SETUP_FAILED", Scope: e.Scope,
+		return false, e.fail(&Error{Reason: "could not check whether " + u + " can write the worktree: " + err.Error(), Cause: "SETUP_FAILED", Scope: e.Scope,
 			Fix: "boxer up --recreate"})
 	}
 	owner, group, _ := strings.Cut(strings.TrimSpace(out), " ")
 	if code == 0 && owner == "" {
-		return nil // the user can already write it, or this sandbox was set up before
+		return false, nil // the user can already write it, or this sandbox was set up before
 	}
 	if owner == "0" && e.VM.Name() == "podman" && e.keepID == "" {
 		// Rootless podman maps the host user to the container's root. podman's own answer is
@@ -1670,23 +2632,29 @@ stat -c '%%u %%g' . 2>/dev/null || echo unknown`, u, marker)
 			e.keepID = f[0] + ":" + f[1]
 			fmt.Fprintf(e.Stderr, "boxer: recreating the sandbox so %s (uid %s) owns the worktree, as rootless podman needs\n", u, f[0])
 			if err := e.deleteVM(); err != nil {
-				return err
+				return false, err
 			}
 			if err := e.create(); err != nil {
-				return err
+				return false, err
 			}
 			vm.RecordOwned(e.VM, e.Scope.Key)
 			if err := e.VM.Start(e.Scope.Key); err != nil {
-				return e.fail(&Error{Reason: "sandbox failed to start: " + err.Error(), Cause: "START_FAILED", Scope: e.Scope, Fix: "boxer up --recreate"})
+				return false, e.startError(err)
 			}
 			if err := e.awaitMount(25); err != nil {
-				return err
+				return false, err
 			}
-			return e.matchUserUID()
+			// A user image_setup created went with the old container; the new one needs it again.
+			if afterSetup {
+				if _, err := e.imageSetup(); err != nil {
+					return false, err
+				}
+			}
+			return e.matchUserUID(afterSetup)
 		}
 	}
 	if owner == "0" {
-		return e.fail(&Error{
+		return false, e.fail(&Error{
 			Reason: fmt.Sprintf("guest user %q cannot write the worktree: this runtime maps you to the container's root, so the "+
 				"worktree is root's inside it (rootless podman does this)", u),
 			Cause: "UNSUPPORTED", Scope: e.Scope,
@@ -1694,7 +2662,7 @@ stat -c '%%u %%g' . 2>/dev/null || echo unknown`, u, marker)
 	}
 	uid, cerr := strconv.Atoi(owner)
 	if cerr != nil {
-		return e.fail(&Error{Reason: fmt.Sprintf("guest user %q cannot write the worktree, and its owner could not be read: %q", u, owner),
+		return false, e.fail(&Error{Reason: fmt.Sprintf("guest user %q cannot write the worktree, and its owner could not be read: %q", u, owner),
 			Cause: "SETUP_FAILED", Scope: e.Scope, Fix: "check that `user` names a user the image has, or remove `user`"})
 	}
 	// The group too: on Linux smolvm's file server runs as the host user and cannot give a new
@@ -1715,10 +2683,10 @@ fi
 mkdir -p /var/lib/boxer && touch %[3]s`, u, uid, marker, gid, strings.ReplaceAll(u, ".", `\.`))
 	out, code, err = vm.Output(e.VM, e.Scope.Key, "", "sh", "-c", script)
 	if err != nil || code != 0 {
-		return e.fail(&Error{Reason: fmt.Sprintf("could not give guest user %q the worktree owner's uid %d: %s", u, uid, firstNonEmpty(errText(err), strings.TrimSpace(out))),
+		return false, e.fail(&Error{Reason: fmt.Sprintf("could not give guest user %q the worktree owner's uid %d: %s", u, uid, firstNonEmpty(errText(err), strings.TrimSpace(out))),
 			Cause: "SETUP_FAILED", Scope: e.Scope, Fix: "check that `user` names a user the image has, or set user = \"root\""})
 	}
-	return nil
+	return false, nil
 }
 
 // guestShell is the argv that runs a configured command line — setup, image_setup, start, ready —
@@ -1752,22 +2720,32 @@ func quoteList(hosts []string) string {
 	return strings.Join(q, ", ")
 }
 
+// allowFix is the fix for hosts the egress allowlist refused. The recreate is part of it: the
+// allowlist is fixed when the sandbox is created, so an edit to boxer.toml alone changes nothing.
+func allowFix(denied []string) string {
+	return fmt.Sprintf("add %s to network.allow_hosts in boxer.toml, then: boxer up --recreate (the allowlist is set when the sandbox is created)", quoteList(denied))
+}
+
 // setupError explains a failed setup step, and in particular explains exit 137, which is the
 // guest's out-of-memory killer rather than anything the command did wrong. A person reading
 // "exit 137" learns nothing; a person reading "the guest ran out of memory" knows to raise
 // `memory` or run fewer sandboxes at once, which is the actual fix. `npm install` in several
 // sandboxes at the same time is the way most people will meet it.
-func (e *Env) setupError(what, key string, code int, cmd string, since time.Time) *Error {
+func (e *Env) setupError(what, key string, code int, cmd string, denied refusal) *Error {
 	reason := fmt.Sprintf("%s step failed (exit %d): %s", what, code, cmd)
 	fix := "fix the " + key + " list in boxer.toml, then: boxer up"
 	// An install that failed under the allowlist almost always failed because of it, and the
 	// command cannot say so — npm reports ENOTFOUND for a host it was never allowed to resolve.
 	// `boxer run` already names the refused host; setup did not, and sent people to rewrite a
 	// setup list that was fine. Checked before the out-of-memory case, which it is not.
-	if denied := DeniedHosts(e.VM, e.Scope.Key, e.Cfg, since); len(denied) > 0 && code != 137 {
-		return &Error{Reason: fmt.Sprintf("%s step failed (exit %d) because the egress allowlist refused %s: %s", what, code, strings.Join(denied, ", "), cmd),
+	if len(denied.hosts) > 0 && code != 137 {
+		because := "because the egress allowlist refused"
+		if denied.maybe {
+			because = "and the egress allowlist may have refused"
+		}
+		return &Error{Reason: fmt.Sprintf("%s step failed (exit %d) %s %s: %s", what, code, because, strings.Join(denied.hosts, ", "), cmd),
 			Cause: "SETUP_FAILED", Scope: e.Scope,
-			Fix: fmt.Sprintf("add %s to network.allow_hosts in boxer.toml, then: boxer up --recreate (the allowlist is set when the sandbox is created)", quoteList(denied))}
+			Fix: allowFix(denied.hosts)}
 	}
 	if code == 137 {
 		reason = fmt.Sprintf("%s step was killed, out of memory (exit 137): %s", what, cmd)
@@ -1784,8 +2762,13 @@ func (e *Env) setupError(what, key string, code int, cmd string, since time.Time
 // path, which is what an orchestrator does with a task name it reuses, inherited a marker saying
 // "set up" and no node_modules. The git directory goes with the worktree, so the record does too.
 func setupMarkerPath(root, scopeKey string, cfg config.Config) string {
+	return filepath.Join(worktreeMarkerDir(root), "setup-"+scopeKey+"-"+setupHash(cfg))
+}
+
+// setupHash names one setup list.
+func setupHash(cfg config.Config) string {
 	h := sha256.Sum256([]byte(strings.Join(cfg.Setup, "\x00")))
-	return filepath.Join(worktreeMarkerDir(root), "setup-"+scopeKey+"-"+hex.EncodeToString(h[:4]))
+	return hex.EncodeToString(h[:4])
 }
 
 // worktreeMarkerDir is boxer's directory inside a worktree's git directory: <root>/.git/boxer for
@@ -1798,18 +2781,38 @@ func worktreeMarkerDir(root string) string {
 	case err == nil && st.IsDir():
 		return filepath.Join(gd, "boxer")
 	case err == nil:
-		// A linked worktree's .git is a file: "gitdir: <path>", relative to the worktree.
-		if b, err := os.ReadFile(gd); err == nil {
+		// A linked worktree's .git is a file: "gitdir: <path>", relative to the worktree. The guest
+		// can write it, so it is read as a guest file, and its target is used only when it is a
+		// linked worktree's git directory whose own gitdir file points back at this .git, as git
+		// writes them: a .git aimed anywhere else had boxer write its markers there.
+		if b, err := config.ReadGuestFile(gd, root, 4096); err == nil {
 			if dir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:"); ok {
 				dir = strings.TrimSpace(dir)
 				if !filepath.IsAbs(dir) {
 					dir = filepath.Join(root, dir)
 				}
-				return filepath.Join(dir, "boxer")
+				if linkedGitDir(dir, gd) {
+					return filepath.Join(dir, "boxer")
+				}
 			}
 		}
 	}
 	return filepath.Join(stateRoot(), "worktree-markers", strings.ReplaceAll(strings.Trim(root, "/"), "/", "_"))
+}
+
+// linkedGitDir reports whether dir is <common>/worktrees/<name> for the worktree whose .git file
+// is dotGit: git records the way back in <dir>/gitdir.
+func linkedGitDir(dir, dotGit string) bool {
+	if filepath.Base(filepath.Dir(filepath.Clean(dir))) != "worktrees" {
+		return false
+	}
+	back, err := config.ReadGuestFile(filepath.Join(dir, "gitdir"), "", 4096)
+	if err != nil {
+		return false
+	}
+	a, err1 := os.Stat(strings.TrimSpace(string(back)))
+	b, err2 := os.Stat(dotGit)
+	return err1 == nil && err2 == nil && os.SameFile(a, b)
 }
 
 // setup runs the configured commands once per VM (R-GUEST-2). Failure deletes the VM.
@@ -1833,17 +2836,22 @@ func (e *Env) imageSetup() (ran bool, err error) {
 	}
 	for _, cmd := range e.Cfg.ImageSetup {
 		fmt.Fprintf(e.Stderr, "boxer: image setup: %s\n", cmd)
-		stepStart := time.Now()
+		denied := e.egressMark()
 		// Setup sees the same environment as every later command: a build that needs a registry
 		// token or a proxy setting needs it while installing, not only when running.
 		// As root, whatever the image's USER: image_setup installs system packages, and an image that
 		// ends in `USER node` would otherwise fail on the first apt-get.
-		code, err := e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: "0", Env: e.GuestEnv(),
+		code, sig, serr, err := e.guestExec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.MountAt(), User: "0", Env: e.GuestEnv(),
 			SecretEnv: e.HostSecrets(),
-			Stdin:     strings.NewReader(""), Stdout: e.Stderr, Stderr: e.Stderr}, guestShell(cmd)...)
+			Stdin:     strings.NewReader(""), Stdout: e.Stderr, Stderr: e.Stderr}, guestShell(cmd))
+		hosts := denied(sig == 0 && (err != nil || code != 0))
+		if sig != 0 {
+			// The guest keeps no marker, so the next command runs image_setup again.
+			return false, e.interrupted("image_setup", sig, serr)
+		}
 		if err != nil || code != 0 {
 			_ = e.deleteVM()
-			return false, e.fail(e.setupError("image setup", "`image_setup`", code, cmd, stepStart))
+			return false, e.fail(e.setupError("image setup", "`image_setup`", code, cmd, hosts))
 		}
 	}
 	_, code, err = e.rootOutput("sh", "-c", "mkdir -p /var/lib/boxer && touch "+imageSetupMarker)
@@ -1872,6 +2880,16 @@ func firstNonEmpty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// firstLineOf is a command as the progress line shows it: a multi-line script is its first line
+// and an ellipsis, rather than the whole script spilled across the output.
+func firstLineOf(cmd string) string {
+	cmd = strings.TrimSpace(cmd)
+	if first, _, multi := strings.Cut(cmd, "\n"); multi {
+		return strings.TrimSpace(first) + " …"
+	}
+	return cmd
 }
 
 // GuestWorkdir maps the host cwd into the mount.
@@ -1920,13 +2938,10 @@ func (e *Env) fromPackPath() (string, error) {
 	return p, nil
 }
 
-// RetryFailedSetup makes the next Ensure provision a running sandbox again when its setup failed
-// last time. `boxer up` calls it: a person who fixed the cause asks again that way.
-func (e *Env) RetryFailedSetup() {
-	if provisioned(e.Scope.Key) == "failed" {
-		setProvisioned(e.Scope.Key, "")
-	}
-}
+// RetryFailedSetup makes Ensure provision a running sandbox again when its setup failed last
+// time, or its services did not come up. `boxer up` calls it: a person who fixed the cause asks
+// again that way, and up reports a sandbox up only once ready has passed.
+func (e *Env) RetryFailedSetup() { e.retry = true }
 
 // Run executes argv in the guest, provisioning first when policy allows. It returns the exit
 // code to propagate. Errors are *Error and already agent-readable.
@@ -1939,7 +2954,8 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 		o.Stderr = io.Discard
 	}
 	if _, err := e.Ensure(config.Has(e.Cfg.CreateOn, "run"), false); err != nil {
-		if e.Cfg.OnSandboxUnavailable == "passthrough" {
+		var intr *vm.Interrupted
+		if e.Cfg.OnSandboxUnavailable == "passthrough" && !errors.As(err, &intr) { // stopping is not unavailable
 			fmt.Fprintf(o.Stderr, "boxer: sandbox unavailable, running on host (on_sandbox_unavailable = passthrough)\n")
 			return -1, &HostFallback{Err: err}
 		}
@@ -1965,26 +2981,72 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	// when they are not. Wrapping each in its own MultiWriter would quietly turn a caller's
 	// single buffer into a concurrent one.
 	so, se := &tail{n: 8 << 10}, &tail{n: 8 << 10}
-	stdout, stderr := io.Writer(io.MultiWriter(o.Stdout, so)), io.Writer(nil)
+	// The runtime's own line about a program it could not start is held back, so that boxer's
+	// line can stand in for it rather than follow it.
+	ho := &held{w: o.Stdout}
+	he := ho
+	stdout, stderr := io.Writer(io.MultiWriter(ho, so)), io.Writer(nil)
 	if o.Stderr == o.Stdout {
 		se = so
 		stderr = stdout
 	} else {
-		stderr = io.MultiWriter(o.Stderr, se)
+		he = &held{w: o.Stderr}
+		stderr = io.MultiWriter(he, se)
 	}
-	code, err := e.VM.Exec(vm.ExecOpts{
+	defer ho.release()
+	defer he.release()
+	denied := e.egressMark()
+	code, sig, serr, err := e.guestExec(vm.ExecOpts{
 		Name: e.Scope.Key, Workdir: e.GuestWorkdir(), Env: e.GuestEnv(), SecretEnv: e.HostSecrets(),
 		Timeout: o.Timeout, TTY: o.TTY, User: e.Cfg.User,
 		Stdin: o.Stdin, Stdout: stdout, Stderr: stderr,
-	}, argv...)
+	}, argv)
+	if sig != 0 {
+		<-git
+		denied(false)
+		if serr != nil {
+			fmt.Fprintf(o.Stderr, "boxer: interrupted, but the command may still be running in the sandbox: %v\n", serr)
+		} else {
+			fmt.Fprintf(o.Stderr, "boxer: interrupted; stopped the command in the sandbox\n")
+		}
+		return 128 + int(sig), nil
+	}
+	if err == nil && code == ExitTimedOut && o.Timeout > 0 && time.Since(start) >= o.Timeout {
+		// A library caller sets a timeout with no task, and "the task's timeout" sent its reader
+		// looking for a task that does not exist.
+		whose := "the timeout this run was given"
+		if o.Task != "" {
+			whose = "task " + o.Task + "'s timeout"
+		}
+		fmt.Fprintf(o.Stderr, "boxer: timed out after %s (%s); stopped the command and everything it started in the sandbox\n", o.Timeout, whose)
+	}
+	if err != nil {
+		err = e.execError(err)
+	}
+	// Each runtime says it differently and exits differently: 255 on smolvm, 1 on Apple container,
+	// 127 or 126 on docker, which prints it on stdout, and on podman. A shell says 127 or 126, and so
+	// does boxer, in its own words instead of the runtime's.
+	if failed := max(vm.StartFailure(argv[0], se.String()), vm.StartFailure(argv[0], so.String())); err == nil && code != 0 && failed != 0 {
+		ho.drop()
+		he.drop()
+		code = failed
+		if failed == 127 {
+			fmt.Fprintf(o.Stderr, "boxer: %s: command not found in the sandbox\n", argv[0])
+		} else {
+			fmt.Fprintf(o.Stderr, "boxer: %s: not executable in the sandbox (a directory, or no execute permission)\n", argv[0])
+		}
+	}
+	ho.release()
+	he.release()
 	outcome := obs.OK
-	if err != nil || code != 0 {
+	if r := denied(err != nil || code != 0); err != nil || code != 0 {
 		outcome = obs.Failed
 		// A command that failed under an allowlist usually failed because of the allowlist, and
-		// the guest cannot say so: it saw a DNS or connect error with no policy in it.
-		if denied := DeniedHosts(e.VM, e.Scope.Key, e.Cfg, start); len(denied) > 0 {
-			fmt.Fprintf(o.Stderr, "boxer: the egress allowlist refused %s during this command\n", strings.Join(denied, ", "))
-			fmt.Fprintf(o.Stderr, "boxer: fix: add it to network.allow_hosts in boxer.toml, or set network.mode = \"on\"\n")
+		// the guest cannot say so: it saw a DNS or connect error with no policy in it. Only what
+		// was refused during this command is named; see egressMark.
+		if len(r.hosts) > 0 {
+			fmt.Fprintf(o.Stderr, "boxer: the egress allowlist %s %s during this command\n", r.verb(), strings.Join(r.hosts, ", "))
+			fmt.Fprintf(o.Stderr, "boxer: fix: %s\n", allowFix(r.hosts))
 		}
 	}
 	e.event(obs.Run, outcome, time.Since(start), map[string]any{"exit": code, "command": strings.Join(argv, " ")})
@@ -2000,11 +3062,387 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	return code, err
 }
 
+// held passes a stream through, except while what it has started with could still be a runtime's
+// report that it could not start the program, which is kept until the run ends: dropped when boxer
+// says it in its own words, written out otherwise. Anything else is not delayed by a byte past the
+// write that tells it apart.
+type held struct {
+	mu      sync.Mutex // an interrupted run is abandoned while its copy may still be writing
+	w       io.Writer
+	buf     []byte
+	passing bool
+}
+
+// startFailurePrefixes are how each runtime's report that it could not start the program begins.
+var startFailurePrefixes = []string{"OCI runtime exec failed", "Error: crun:", "Error: runc:", "open executable: ",
+	"Error: failed to find target executable", "Error: failed to exec [", "executable file `"}
+
+func (h *held) Write(p []byte) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.passing {
+		return h.w.Write(p)
+	}
+	h.buf = append(h.buf, p...)
+	for _, pre := range startFailurePrefixes {
+		if len(h.buf) < 1024 && (strings.HasPrefix(string(h.buf), pre) || strings.HasPrefix(pre, string(h.buf))) {
+			return len(p), nil
+		}
+	}
+	h.passing = true
+	_, err := h.w.Write(h.buf)
+	h.buf = nil
+	return len(p), err
+}
+
+func (h *held) release() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.passing && len(h.buf) > 0 {
+		_, _ = h.w.Write(h.buf)
+	}
+	h.buf, h.passing = nil, true
+}
+
+func (h *held) drop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.buf, h.passing = nil, true
+}
+
+// runMarker is set in the environment of every command `Run` starts, to that run's id.
+const runMarker = "BOXER_RUN"
+
+// ExitTimedOut is the status of a command its task's timeout ended, as timeout(1) reports it.
+const ExitTimedOut = 124
+
+// caught is the signal that interrupted a run, or 0. The CLI the same signal ended can be reaped
+// before the signal reaches the channel, so an exec a signal ended waits a moment for it.
+func caught(sigs chan os.Signal, failed bool) syscall.Signal {
+	var s os.Signal
+	select {
+	case s = <-sigs:
+	default:
+		if failed {
+			select {
+			case s = <-sigs:
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}
+	if sig, ok := s.(syscall.Signal); ok {
+		return sig
+	}
+	return 0
+}
+
+// guestExec runs argv in the guest and, when boxer is sent SIGINT or SIGTERM meanwhile, stops it
+// there and reports the signal. Interrupting boxer ends the runtime CLI, and no runtime's exec ends
+// the guest command with it: it kept running in the sandbox with nothing left to stop it. Every
+// process the command starts inherits a marker, which is how they are found and signalled.
+//
+// The stop is sent when the signal arrives, not when the exec returns: smolvm 1.16's exec does
+// nothing with a SIGINT sent to it alone, not even end, so the guest command ran to its end and
+// the interrupt was lost — a `setup` finished and the command after it ran, exit 0.
+func (e *Env) guestExec(o vm.ExecOpts, argv []string) (code int, sig syscall.Signal, stopErr, err error) {
+	id := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	o.Env = append(slices.Clip(o.Env), runMarker+"="+id)
+	if e.sigs != nil { // a second signal is this function's to answer while it runs
+		e.sigs.guest.Add(1)
+		defer e.sigs.guest.Add(-1)
+	}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	// The container drivers stop the command through Interrupt while their CLI still waits on it,
+	// and end the CLI after; smolvm's passes the signal on. Either way the guest is stopped once.
+	var once sync.Once
+	var stopResult error // read only once the stop has finished
+	stop := func(s syscall.Signal) {
+		once.Do(func() { stopResult = e.stopRun(id, s) })
+	}
+	o.Interrupt = func(s os.Signal) {
+		if sg, ok := s.(syscall.Signal); ok {
+			stop(sg)
+		}
+	}
+	type result struct {
+		code int
+		err  error
+	}
+	done := make(chan result, 1)
+	began := time.Now()
+	go func() {
+		c, err := e.VM.Exec(o, argv...)
+		done <- result{c, err}
+	}()
+	// A timeout is kept here as well as by the backend, which only ends its own CLI on smolvm
+	// (exit 124) and left the command running in the guest. At the deadline, or when the backend
+	// returns at it, everything carrying the run's marker is killed, and the exit is 124 on every
+	// backend, as timeout(1) has it.
+	var deadline <-chan time.Time
+	if o.Timeout > 0 {
+		deadline = time.After(o.Timeout + 500*time.Millisecond)
+	}
+	// The kill and the exec's end are waited for vm.KillAfter at most, together. The exec that had
+	// already returned was waited for again, for five seconds it could never end in, so a three
+	// second timeout returned after eight.
+	timedOut := func(exited bool) (int, syscall.Signal, error, error) {
+		limit := time.After(vm.KillAfter)
+		stopped := make(chan struct{})
+		go func() { _ = e.stopRun(id, syscall.SIGKILL); close(stopped) }()
+		for !exited || stopped != nil {
+			select {
+			case <-done:
+				exited = true
+			case <-stopped:
+				stopped = nil
+			case <-limit:
+				return ExitTimedOut, 0, nil, nil
+			}
+		}
+		return ExitTimedOut, 0, nil, nil
+	}
+	var r result
+	select {
+	case r = <-done:
+		if sig = caught(sigs, errors.Is(r.err, vm.ErrSignalled)); sig == 0 {
+			if o.Timeout > 0 && time.Since(began) >= o.Timeout && r.code != 0 {
+				return timedOut(true)
+			}
+			return r.code, 0, nil, r.err
+		}
+	case <-deadline:
+		return timedOut(false)
+	case s := <-sigs:
+		sig, _ = s.(syscall.Signal)
+	}
+	// The stop is waited for, but not for ever, and not past a second signal: a sandbox that no
+	// longer answers held boxer with no way out short of a kill. The stop's own error is read only
+	// once it has finished.
+	stopped := make(chan struct{})
+	go func() { stop(sig); close(stopped) }()
+	var gaveUp error
+	select {
+	case <-stopped:
+	case <-sigs:
+		e.sigs.answer()
+		gaveUp = errors.New("a second signal ended boxer before the stop finished")
+	case <-time.After(stopRunTimeout):
+		gaveUp = fmt.Errorf("the stop did not finish within %s", stopRunTimeout)
+	}
+	if gaveUp != nil {
+		return 128 + int(sig), sig, gaveUp, nil
+	}
+	// The exec ends with its command. One that does not is abandoned, not waited on for ever.
+	select {
+	case r = <-done:
+	case <-sigs:
+		e.sigs.answer()
+	case <-time.After(5 * time.Second):
+	}
+	return r.code, sig, stopResult, r.err
+}
+
+// stopRunTimeout bounds how long an interrupted boxer waits for stopRun.
+var stopRunTimeout = 10 * time.Second
+
+// interrupted is the refusal for provisioning that boxer was signalled out of, during what. It
+// unwraps to *vm.Interrupted, which sets the exit status: 128 plus the signal, as a shell's.
+func (e *Env) interrupted(what string, sig syscall.Signal, stopErr error) error {
+	reason := "interrupted during " + what + "; stopped it in the sandbox"
+	if stopErr != nil {
+		reason = "interrupted during " + what + ", but it may still be running in the sandbox: " + stopErr.Error()
+	}
+	return e.fail(&Error{Reason: reason, Cause: "INTERRUPTED", Scope: e.Scope,
+		Fix: "boxer up (the interrupted " + what + " runs again)", err: &vm.Interrupted{Signal: sig}})
+}
+
+// interruptedProvision is the refusal for provisioning boxer was signalled out of outside setup:
+// while the sandbox was being created, started or checked, its services started, or its ready
+// command waited for. removed says the sandbox this call had created was deleted with it; one
+// that was there before is left. It unwraps to *vm.Interrupted, as interrupted does.
+func (e *Env) interruptedProvision(sig syscall.Signal, removed bool, while string) error {
+	reason := "interrupted while " + while
+	if removed {
+		reason += "; removed the sandbox this command had begun to create"
+	}
+	return e.fail(&Error{Reason: reason, Cause: "INTERRUPTED", Scope: e.Scope, Fix: "boxer up", err: &vm.Interrupted{Signal: sig}})
+}
+
+// signals catches SIGINT and SIGTERM over a stretch of provisioning. The first is kept for the
+// caller to act on, and wakes anything waiting in during or pause; a second ends boxer at once,
+// unless a guest step is running, which has its own answer to a second signal (guestExec).
+// Holding the first in a one-slot channel until the next checkpoint dropped the second, so a
+// second Ctrl-C did nothing at all.
+type signals struct {
+	ch    chan os.Signal
+	fired chan struct{}
+	sig   atomic.Int32
+	guest atomic.Int32
+	// answered counts the second signals guestExec has acted on and the watch has not yet read.
+	answered atomic.Int32
+	closer   sync.Once
+	// pending is the step during gave up waiting for, until settle has waited for it.
+	pending chan error
+}
+
+func watchSignals(stderr io.Writer) *signals {
+	s := &signals{ch: make(chan os.Signal, 2), fired: make(chan struct{})}
+	signal.Notify(s.ch, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		for v := range s.ch {
+			sig, _ := v.(syscall.Signal)
+			if s.sig.CompareAndSwap(0, int32(sig)) {
+				close(s.fired)
+				continue
+			}
+			// A second signal guestExec has answered already is not this one's to act on: read here
+			// after the step returned, it ended boxer with 143 in the middle of its cleanup.
+			if s.answered.Add(-1) >= 0 {
+				continue
+			}
+			s.answered.Add(1)
+			if s.guest.Load() == 0 {
+				fmt.Fprintln(stderr, "boxer: interrupted again; exiting without cleaning up")
+				os.Exit(128 + int(sig))
+			}
+		}
+	}()
+	return s
+}
+
+// answer records that guestExec acted on a signal itself. Safe on nil.
+func (s *signals) answer() {
+	if s != nil {
+		s.answered.Add(1)
+	}
+}
+
+// stop ends the watch. Safe to call more than once, and on nil.
+func (s *signals) stop() {
+	if s == nil {
+		return
+	}
+	s.closer.Do(func() {
+		signal.Stop(s.ch)
+		close(s.ch)
+	})
+}
+
+// caught is the first signal, or 0. On nil, always 0.
+func (s *signals) caught() syscall.Signal {
+	if s == nil {
+		return 0
+	}
+	return syscall.Signal(s.sig.Load())
+}
+
+// during runs f and returns when it does, or with *vm.Interrupted as soon as a signal arrives:
+// a SIGTERM is waited on by whatever sent it, and does not wait for a start to finish. f is left
+// to end on its own, and settle waits for it before the caller deletes a sandbox it created.
+func (s *signals) during(f func() error) error {
+	if s == nil {
+		return f()
+	}
+	done := make(chan error, 1)
+	s.pending = done
+	go func() { done <- f() }()
+	select {
+	case err := <-done:
+		s.pending = nil
+		return err
+	case <-s.fired:
+		return &vm.Interrupted{Signal: s.caught()}
+	}
+}
+
+// settle waits up to d for a step during abandoned to end. A delete run while smolvm's start was
+// still going lost to it: the start went on to boot the machine the delete had been asked to
+// remove, and left it in `created` with a boot process holding its host ports.
+func (s *signals) settle(d time.Duration) {
+	if s == nil || s.pending == nil {
+		return
+	}
+	select {
+	case <-s.pending:
+	case <-time.After(d):
+	}
+	s.pending = nil
+}
+
+// pause waits d, or less when a signal arrives, and reports the signal.
+func (s *signals) pause(d time.Duration) syscall.Signal {
+	if s == nil {
+		time.Sleep(d)
+		return 0
+	}
+	select {
+	case <-time.After(d):
+	case <-s.fired:
+	}
+	return s.caught()
+}
+
+// after is the signal that ended a step that failed, waiting a moment for it: the CLI the same
+// signal ended can be reaped before the signal is delivered here, and the step then reads as a
+// transport failure rather than the interrupt it was.
+func (s *signals) after(failed bool) syscall.Signal {
+	if s == nil || !failed {
+		return s.caught()
+	}
+	select {
+	case <-s.fired:
+	case <-time.After(200 * time.Millisecond):
+	}
+	return s.caught()
+}
+
+// stopRun sends sig to every guest process that carries run id's marker, which is the command
+// and everything it started, and kills what is still there two seconds later: the same grace an
+// interrupted runtime CLI is given (vm.KillAfter). The processes are found through /proc rather
+// than a process group: without a terminal there is no group to signal, and a marker in the
+// environment follows a child that detached itself.
+func (e *Env) stopRun(id string, sig syscall.Signal) error {
+	name := map[syscall.Signal]string{syscall.SIGINT: "INT", syscall.SIGKILL: "KILL"}[sig]
+	if name == "" {
+		name = "TERM"
+	}
+	script := `pids() { for d in /proc/[0-9]*; do tr '\0' '\n' < $d/environ 2>/dev/null | grep -qxF "$1" && echo ${d#/proc/}; done; }
+p=$(pids "$1"); [ -n "$p" ] && kill -$2 $p 2>/dev/null
+n=0; while [ $n -lt 2 ] && [ -n "$(pids "$1")" ]; do sleep 1; n=$((n+1)); done
+p=$(pids "$1"); [ -n "$p" ] && kill -KILL $p 2>/dev/null; exit 0`
+	out, code, err := e.rootOutput("sh", "-c", script, "boxer-stop", runMarker+"="+id, name)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("exit %d: %s", code, strings.TrimSpace(out))
+	}
+	return err
+}
+
+// execError presents a failed exec as a refusal with a cause. A sandbox stopped or deleted between
+// the check and the command (a `boxer down` in another terminal) is not a backend fault.
+func (e *Env) execError(err error) error {
+	var be *Error
+	if errors.As(err, &be) {
+		return err
+	}
+	if vm.IsNotRunning(err) || vm.IsNotFound(err) {
+		return e.fail(&Error{Reason: "the sandbox stopped or was removed before the command ran: " + errText(err), Cause: "NO_SANDBOX",
+			Scope: e.Scope, Fix: "boxer up, then run the command again"})
+	}
+	return e.backendError(err)
+}
+
 // recordRun writes the last-run record. The command line is stored verbatim whatever
 // telemetry.record_commands says: that setting guards the event *sink*, which can be a file
 // someone ships off the host, while this is a 0600 file beside the worktree it describes.
 func (e *Env) recordRun(o RunOpts, argv []string, code int, took time.Duration, so, se *tail, g gitInfo) {
 	image, _ := e.Image()
+	if e.built == "" && e.running == "" && e.Cfg.Build != "" {
+		// Image is the Dockerfile's shared base name, which is no image anyone can run: the build
+		// is tagged per scope.
+		image = e.scopeTag()
+	}
 	head, dirty := g.head, g.dirty
 	dir, err := filepath.Rel(e.Scope.Root, e.CWD)
 	if err != nil {
@@ -2036,13 +3474,77 @@ func (e *Env) packLabel() string {
 	return m.Labels[vm.LabelPrefix+"pack"]
 }
 
-// lockScope takes an exclusive flock on a per-scope file under the state directory.
+// lockScope takes an exclusive flock on a per-scope file under the state directory. A failure is
+// a LOCK_FAILED refusal: the raw error carried no cause, and `--json` none to read.
 func lockScope(key string) (func(), error) {
 	dir := filepath.Join(filepath.Dir(LastUsedDir()), "locks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
+		return nil, lockError(err)
 	}
-	return lockFile(filepath.Join(dir, key))
+	unlock, err := lockFile(filepath.Join(dir, key))
+	if err != nil {
+		return nil, lockError(err)
+	}
+	// The state directory is not the same for every boxer: a harness that strips XDG_STATE_HOME
+	// from the environment it gives its MCP server or hooks runs a second boxer with another lock
+	// directory, and the two created and started the same machine at once; smolvm ended one boot
+	// with SIGTERM and the sandbox failed to start. The machine is the user's, whatever the state
+	// directory, so a second lock under the user cache directory is taken too, always after the
+	// first, so the order is the same in every process.
+	hostDir, err := hostLockDir()
+	if err != nil {
+		unlock()
+		return nil, lockError(err)
+	}
+	hostUnlock, err := lockFile(filepath.Join(hostDir, key))
+	if err != nil {
+		unlock()
+		return nil, lockError(err)
+	}
+	return func() { hostUnlock(); unlock() }, nil
+}
+
+// lockError is the refusal for a scope lock that could not be taken.
+func lockError(err error) *Error {
+	return &Error{Reason: "the sandbox's lock could not be taken: " + err.Error(), Cause: "LOCK_FAILED",
+		Fix: "make boxer's state directory ($XDG_STATE_HOME, else ~/.local/state) and the user cache directory writable, then retry"}
+}
+
+// hostLockDir is where every boxer process of a user keeps its scope locks, whatever its
+// XDG_STATE_HOME: the user cache directory, or, when that cannot be had or written, a directory of
+// this user's own under the system's temporary one. The cache directory's failure to be made was
+// ignored, and every lock then failed on a path that did not exist. Never a shared directory, such
+// as /tmp/boxer: another user could hold this user's locks there, or replace them.
+func hostLockDir() (string, error) {
+	if cache, err := os.UserCacheDir(); err == nil {
+		dir := filepath.Join(cache, "boxer", "locks")
+		if os.MkdirAll(dir, 0o755) == nil {
+			return dir, nil
+		}
+	}
+	own := filepath.Join(os.TempDir(), "boxer-"+strconv.Itoa(os.Getuid()))
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		return "", err
+	}
+	// One another user made first, or a link to elsewhere, is not this user's to lock in.
+	fi, err := os.Lstat(own)
+	if err != nil {
+		return "", err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || !ok || int(st.Uid) != os.Getuid() {
+		return "", fmt.Errorf("%s is not a directory of this user's own", own)
+	}
+	dir := filepath.Join(own, "locks")
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+// hostLockPath is a scope's lock in hostLockDir, or "" when there is no such directory.
+func hostLockPath(key string) string {
+	dir, err := hostLockDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, key)
 }
 
 // LockScope takes the scope's lock, waiting for it: for work outside Ensure that must not overlap
@@ -2056,8 +3558,16 @@ func TryLockScope(key string) (unlock func(), ok bool) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, false
 	}
-	unlock, err := lockFileHow(filepath.Join(dir, key), syscall.LOCK_EX|syscall.LOCK_NB)
-	return unlock, err == nil
+	stateUnlock, err := lockFileHow(filepath.Join(dir, key), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		return nil, false
+	}
+	hostUnlock, err := lockFileHow(hostLockPath(key), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		stateUnlock()
+		return nil, false
+	}
+	return func() { hostUnlock(); stateUnlock() }, true
 }
 
 // lockFile takes an exclusive flock on path, creating it.
@@ -2233,8 +3743,21 @@ func (e *Env) IdentityArgs() []string {
 // Down stops and deletes the scope's VM. Absence is not an error.
 func (e *Env) Down() error {
 	_, ok, err := e.Exists()
-	if err != nil || !ok {
+	if err != nil {
 		return err
+	}
+	if !ok {
+		// What a killed create or start can leave without a machine to list: on smolvm, a boot
+		// process still holding the sandbox's forwarded ports, and its directory. A delete of the
+		// absent machine clears them; deleting what is absent is not an error on any backend. Not
+		// while another boxer holds the scope, which may be creating the machine right now.
+		if unlock, free := TryLockScope(e.Scope.Key); free {
+			_ = e.VM.Delete(e.Scope.Key)
+			unlock()
+			// Taking the lock made its files, in both directories, for a sandbox that is not there.
+			removeLocks(e.Scope.Key)
+		}
+		return nil
 	}
 	return e.deleteVM()
 }

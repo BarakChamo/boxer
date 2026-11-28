@@ -22,7 +22,7 @@ func TestExamplesLoad(t *testing.T) {
 		}
 		dir := filepath.Join(root, e.Name())
 		_, tomlErr := os.Stat(filepath.Join(dir, "boxer.toml"))
-		if tomlErr != nil && findDevcontainer(dir) == "" {
+		if tomlErr != nil && findDevcontainer(dir, onceEach(readConfigFile)) == "" {
 			continue
 		}
 		n++

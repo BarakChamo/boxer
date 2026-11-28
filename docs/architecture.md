@@ -12,6 +12,13 @@ run, a fork that has to be prepared again, or a route that stays in portless unt
 None of them is ever read to decide what a command does, which is the property that keeps the
 claim honest.
 
+Each scope also has a second lock, `boxer/locks/<key>` under the user cache directory
+(`~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux), taken after the one in the
+state directory. The state directory is not the same for every boxer of a user (a harness that
+strips or sets `XDG_STATE_HOME` gives its boxer another), and two boxers holding different state
+locks raced on one sandbox; the cache directory is the same for all of them. It is swept once its
+scope is gone, and deleting it is as safe as deleting the rest.
+
 They are also removed. Deleting a sandbox removes everything that describes it; `gc` sweeps
 anything belonging to no sandbox after a week, because a sandbox can be deleted by something that
 is not boxer. The setup and prep markers are not here at all: they describe the worktree, so they

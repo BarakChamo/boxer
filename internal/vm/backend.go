@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +57,12 @@ type Backend interface {
 type Packer interface {
 	Pack(image, stub string) (ref string, err error)
 	PackFromVM(name, stub string) (ref string, err error)
+}
+
+// Puller fetches an image ahead of a create, so that a recreate learns the image cannot be had
+// before it deletes the sandbox that works. A Packer obtains its image by packing it instead.
+type Puller interface {
+	Pull(image string) error
 }
 
 // Brancher forks a running machine copy-on-write. Nothing outside a hypervisor can do this.
@@ -212,7 +221,7 @@ func NotOwned(b Backend, name string) error {
 // guestTimeout runs argv under a deadline kept in the guest. A deadline kept only on the host kills
 // the docker or container CLI and leaves the command running in the container, where nothing will
 // ever stop it; `docker exec` does not end its process when the client dies. KILL, because a
-// timed-out task is past asking: the code is then 137.
+// timed-out task is past asking. boxer reports the timeout as 124 itself (box.ExitTimedOut).
 //
 // GNU timeout kills the command's whole process group. busybox's (Alpine) kills only the process
 // it started, so `npm test` timed out and left its workers running; and an image with no timeout
@@ -252,7 +261,7 @@ func asExitError(err error, target **exec.ExitError) bool { return errors.As(err
 // killedCLI is the error for a runtime CLI that a signal ended: exit status -1, which is not the
 // command's status, and was recorded as one, as if the command had exited 255.
 func killedCLI(bin string, ee *exec.ExitError) error {
-	return fmt.Errorf("%s was ended by a signal (%v) before it reported the command's exit status", filepath.Base(bin), ee.ProcessState)
+	return fmt.Errorf("%s was %w (%v) before it reported the command's exit status", filepath.Base(bin), ErrSignalled, ee.ProcessState)
 }
 
 // Default returns the backend named by config. An unknown name is an error rather than a silent
@@ -386,6 +395,119 @@ func runtimeFailure(b Backend, code int, h *headWriter, prefixes map[int][]strin
 		msg = msg[:i]
 	}
 	return &Error{Backend: b.Name(), Verb: "exec", Code: code, Stderr: msg, Kind: classify(msg)}
+}
+
+// HostPortFree reports whether nothing else on this host serves addr ("127.0.0.1:8080"): it can
+// be bound, and nothing answers there. Binding alone is not enough. Go binds with SO_REUSEADDR,
+// which on macOS lets a specific address be bound over another process's wildcard listener.
+func HostPortFree(addr string) bool {
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return false
+	}
+	_ = l.Close()
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return true
+	}
+	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 300*time.Millisecond)
+	if err != nil {
+		return true
+	}
+	_ = c.Close()
+	return false
+}
+
+// HostAddrs lists the fixed TCP host addresses a forward publishes ("127.0.0.1:8080",
+// "[::1]:8083"), one per port of a range. `auto:`, UDP and SCTP forwards publish none boxer can
+// check. Every port check reads forwards through this one parser: a second one took
+// "38520-38521:81-82" for the address "127.0.0.1:38520-38521", which nothing can listen on, so a
+// range always read as busy; a third split "[::1]:8083:83" at its first colon and named "[".
+func HostAddrs(p string) []string {
+	spec, proto, _ := strings.Cut(loopbackPort(p), "/")
+	if proto != "" && proto != "tcp" {
+		return nil
+	}
+	var addr, rest string
+	if strings.HasPrefix(spec, "[") {
+		i := strings.Index(spec, "]:")
+		if i < 0 {
+			return nil
+		}
+		addr, rest = spec[1:i], spec[i+2:]
+	} else {
+		var ok bool
+		if addr, rest, ok = strings.Cut(spec, ":"); !ok {
+			return nil
+		}
+	}
+	host, _, _ := strings.Cut(rest, ":")
+	lo, hi, ranged := strings.Cut(host, "-")
+	if !ranged {
+		hi = lo
+	}
+	first, err1 := strconv.Atoi(lo)
+	last, err2 := strconv.Atoi(hi)
+	if err1 != nil || err2 != nil || first < 1 || last < first {
+		return nil
+	}
+	var out []string
+	for n := first; n <= last && n-first < 1024; n++ {
+		out = append(out, net.JoinHostPort(addr, strconv.Itoa(n)))
+	}
+	return out
+}
+
+// BusyHostPorts lists the fixed host addresses the forwards publish that another process serves
+// now (HostPortFree), leaving out the port numbers in own, which the sandbox holds itself.
+func BusyHostPorts(specs []string, own map[string]bool) []string {
+	var busy []string
+	for _, p := range specs {
+		for _, at := range HostAddrs(p) {
+			_, port, _ := net.SplitHostPort(at)
+			if own[port] || slices.Contains(busy, at) {
+				continue
+			}
+			if !HostPortFree(at) {
+				busy = append(busy, at)
+			}
+		}
+	}
+	return busy
+}
+
+// portsInUse refuses a create whose published host ports another process already serves. OrbStack
+// publishes the port anyway and the sandbox's server is never reached, which looks like a server
+// that does not answer; docker refuses only when the container starts, and smolvm makes the
+// machine and then fails its start, leaving it in `created`. The wording matches the runtimes'
+// own, so a caller handles every backend the same way.
+func portsInUse(ports []string) error {
+	busy := BusyHostPorts(ports, nil)
+	if len(busy) == 0 {
+		return nil
+	}
+	return fmt.Errorf("host port %s in network.ports is in use by another process: address already in use", strings.Join(busy, ", "))
+}
+
+// remoteEndpoint reports whether a daemon address ("unix:///…", "tcp://10.0.0.5:2376",
+// "ssh://me@build-box") is another machine, whose ports are not this host's to check. A loopback
+// address is this host: podman machine is reached over ssh to 127.0.0.1 and publishes here.
+func remoteEndpoint(endpoint string) bool {
+	if endpoint == "" || strings.HasPrefix(endpoint, "unix://") || strings.HasPrefix(endpoint, "npipe://") {
+		return false
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	switch u.Hostname() {
+	case "", "localhost", "127.0.0.1", "::1":
+		return false
+	}
+	return true
 }
 
 // loopbackPort binds a "host:guest" publish to 127.0.0.1. docker, podman and Apple's container

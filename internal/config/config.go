@@ -3,16 +3,23 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"math"
+	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 )
@@ -309,6 +316,9 @@ type Config struct {
 	// Warnings records what was read but not understood, so an older binary can still run a
 	// repository whose boxer.toml was written for a newer one.
 	Warnings []string `toml:"-"`
+	// LocalEnv names the host variables devcontainer.json read through ${localEnv:...}, other
+	// than those that became Secrets. No file can set it: it is what the trust step approves.
+	LocalEnv []string `toml:"-"`
 }
 
 // Defaults are the values with no file present.
@@ -353,16 +363,95 @@ func Defaults() Config {
 
 // Load resolves configuration for a checkout. worktreeRoot and repoRoot may be equal or empty.
 func Load(worktreeRoot, repoRoot string) (Config, error) {
+	return loadWith(worktreeRoot, repoRoot, os.LookupEnv, onceEach(readConfigFile))
+}
+
+// LoadPair is Load, and the same files read with every devcontainer ${localEnv:NAME} left as that
+// text, from one read of each file. `boxer trust` shows the second and approves the first, and
+// reading the files again for each let a guest that rewrote them in between get one configuration
+// shown and another approved.
+//
+// The second is what approval applies, with the host's value written as the reference that will
+// supply it: a mount "${localEnv:HOME}/.ssh:/root/.ssh", a port "${localEnv:PORT}:${localEnv:PORT}".
+// Reading it as if the host had no such variable, as the held-back fallback does, showed
+// "/.ssh:/root/.ssh" and an empty port list while approving $HOME/.ssh and port 8123; substituting
+// the host's value would print a variable the guest chose to name, which may be a secret. Each
+// reference is read as a placeholder holding only its name, which Proposed writes back as
+// ${localEnv:NAME}: the reference's own text has a colon in it, and an appPort with a colon is a
+// different port mapping. It is not validated, since a placeholder is not yet a port or a path;
+// shown is nil when it does not load.
+func LoadPair(worktreeRoot, repoRoot string) (Config, *Config, error) {
+	return loadPair(worktreeRoot, repoRoot, onceEach(readConfigFile))
+}
+
+func loadPair(worktreeRoot, repoRoot string, read reader) (cfg Config, shown *Config, err error) {
+	if cfg, err = loadWith(worktreeRoot, repoRoot, os.LookupEnv, read); err != nil {
+		return cfg, nil, err
+	}
+	asWritten := func(name string) (string, bool) { return "\x00" + name + "\x00", true }
+	if s, err := loadUnvalidated(worktreeRoot, repoRoot, asWritten, read); err == nil {
+		shown = &s
+	}
+	return cfg, shown, nil
+}
+
+// reader reads a configuration file: p, belonging to the repository at root ("" for the user's).
+type reader func(p, root string) ([]byte, error)
+
+// onceEach is next that reads each path once and answers later reads from that, so everything
+// derived from one load describes the same bytes.
+func onceEach(next reader) reader {
+	type result struct {
+		b   []byte
+		err error
+	}
+	seen := map[string]result{}
+	return func(p, root string) ([]byte, error) {
+		r, ok := seen[p]
+		if !ok {
+			r.b, r.err = next(p, root)
+			seen[p] = r
+		}
+		return r.b, r.err
+	}
+}
+
+// LoadWithoutHostEnv is Load with every devcontainer ${localEnv:NAME} resolved as if the host had
+// no variable NAME, so it takes the default the file itself gives, or nothing. It is what the
+// trust step uses while those reads are not approved: the file is the guest's to write, and the
+// host's variables are not the guest's to read.
+func LoadWithoutHostEnv(worktreeRoot, repoRoot string) (Config, error) {
+	return loadWith(worktreeRoot, repoRoot, func(string) (string, bool) { return "", false }, onceEach(readConfigFile))
+}
+
+func loadWith(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool), read reader) (Config, error) {
+	cfg, err := loadUnvalidated(worktreeRoot, repoRoot, hostEnv, read)
+	if err != nil {
+		return cfg, err
+	}
+	return cfg, cfg.invalid(cfg.Validate())
+}
+
+// loadUnvalidated is loadWith without the final Validate.
+func loadUnvalidated(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool), read reader) (Config, error) {
 	cfg := Defaults()
 	var paths []string
 	if u := userFile(); u != "" {
 		paths = append(paths, u)
 	}
+	// A repository file is the guest's to write, symlinks included: one pointing outside the
+	// repository was read on the host, and the parse error quoted it back — a planted link to
+	// ~/.aws/credentials printed part of a key. It is refused unread.
+	repoFiles := map[string]string{}
 	if repoRoot != "" {
-		paths = append(paths, filepath.Join(repoRoot, "boxer.toml"))
+		p := filepath.Join(repoRoot, "boxer.toml")
+		paths = append(paths, p)
+		repoFiles[p] = repoRoot
 	}
 	if worktreeRoot != "" && worktreeRoot != repoRoot {
-		paths = append(paths, filepath.Join(worktreeRoot, "boxer.toml"))
+		p := filepath.Join(worktreeRoot, "boxer.toml")
+		paths = append(paths, p)
+		repoFiles[p] = worktreeRoot
 	}
 	// The devcontainer file is read first and overridden by everything: it is where a repository
 	// already wrote its environment down, and boxer.toml is how you disagree with it.
@@ -378,17 +467,17 @@ func Load(worktreeRoot, repoRoot string) (Config, error) {
 		if root == "" {
 			continue
 		}
-		if dc := findDevcontainer(root); dc != "" {
-			if err := cfg.mergeDevcontainer(dc, workspace); err != nil {
-				return cfg, err
+		if dc := findDevcontainer(root, read); dc != "" {
+			if err := cfg.mergeDevcontainer(dc, root, workspace, hostEnv, read); err != nil {
+				return cfg, cfg.invalid(err)
 			}
 			break
 		}
 	}
 	dcBuild := cfg.Sources["build"]
 	for _, p := range paths {
-		if err := cfg.merge(p); err != nil {
-			return cfg, err
+		if err := cfg.merge(p, repoFiles[p], read); err != nil {
+			return cfg, cfg.invalid(err)
 		}
 	}
 	// A build the devcontainer set gives way to an image or a Smolfile a boxer.toml names: the
@@ -400,25 +489,149 @@ func Load(worktreeRoot, repoRoot string) (Config, error) {
 		delete(cfg.Sources, "build_context")
 	}
 	if err := cfg.applyEnv(); err != nil {
-		return cfg, err
+		return cfg, cfg.invalid(err)
 	}
 	cfg.dropBadProgramNames()
-	return cfg, cfg.Validate()
+	cfg.warnUnused()
+	return cfg, nil
+}
+
+// MaxConfigBytes is the most boxer reads of a configuration file. A real one is a few kilobytes;
+// the cap is for a guest that wrote a huge one to stall every command that reads it.
+const MaxConfigBytes = 1 << 20
+
+// Why ReadGuestFile refused a file. Each is wrapped with the path, so errors.Is tells them apart.
+var (
+	ErrOutside    = errors.New("it resolves to a file outside the repository")
+	ErrNotRegular = errors.New("it is not a regular file")
+	ErrTooLarge   = errors.New("it is too large")
+)
+
+// ReadGuestFile reads at most max bytes of p, a file code in the sandbox can write, on the host.
+// A FIFO hung every command that read one (a hook, status, the gc sweep that reads every other
+// repository's file too), so anything but a regular file is refused before a byte is read. With
+// root set, the file must also be inside root: the descriptor that is read is the one checked,
+// because a guest that swapped the path between a check and a second open got a host file read
+// and quoted back in a parse error. A missing file is an error os.IsNotExist recognises.
+func ReadGuestFile(p, root string, max int64) ([]byte, error) {
+	if st, err := os.Lstat(p); err != nil {
+		return nil, err
+	} else if st.Mode()&os.ModeSymlink == 0 && !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w", p, ErrNotRegular)
+	}
+	// Non-blocking, so a path swapped for a FIFO after the Lstat still opens at once; fstat below
+	// refuses it.
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w", p, ErrNotRegular)
+	}
+	if root != "" && !opened(st, p, root) {
+		return nil, fmt.Errorf("%s: %w", p, ErrOutside)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("%s: %w", p, ErrTooLarge)
+	}
+	return b, nil
+}
+
+// opened reports whether st, the file already open, is the one p resolves to inside root now.
+func opened(st os.FileInfo, p, root string) bool {
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return false
+	}
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		root = r
+	}
+	rel, err := filepath.Rel(root, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	at, err := os.Stat(real)
+	return err == nil && os.SameFile(st, at)
+}
+
+// readConfigFile is ReadGuestFile for a configuration file, with each refusal a CONFIG_INVALID.
+func readConfigFile(p, root string) ([]byte, error) {
+	b, err := ReadGuestFile(p, root, MaxConfigBytes)
+	switch {
+	case errors.Is(err, ErrOutside):
+		return nil, &Error{Reason: p + " is a link to a file outside the repository, so boxer did not read it",
+			Fix: "replace " + p + " with a regular file in the repository, then run `boxer doctor`"}
+	case errors.Is(err, ErrNotRegular):
+		return nil, &Error{Reason: p + " is not a regular file (a FIFO, a device or a directory), so boxer did not read it",
+			Fix: "replace " + p + " with a regular file, then run `boxer doctor`"}
+	case errors.Is(err, ErrTooLarge):
+		return nil, &Error{Reason: fmt.Sprintf("%s is larger than %d bytes, so boxer did not read it", p, MaxConfigBytes),
+			Fix: "shorten " + p + ", then run `boxer doctor`"}
+	}
+	return b, err
 }
 
 // LoadFiles is Load with explicit files, for tests and `doctor --config`.
 func LoadFiles(paths ...string) (Config, error) {
 	cfg := Defaults()
 	for _, p := range paths {
-		if err := cfg.merge(p); err != nil {
-			return cfg, err
+		if err := cfg.merge(p, "", readConfigFile); err != nil {
+			return cfg, cfg.invalid(err)
 		}
 	}
 	if err := cfg.applyEnv(); err != nil {
-		return cfg, err
+		return cfg, cfg.invalid(err)
 	}
 	cfg.dropBadProgramNames()
-	return cfg, cfg.Validate()
+	cfg.warnUnused()
+	return cfg, cfg.invalid(cfg.Validate())
+}
+
+// Error is a configuration that cannot be used. It is printed the way every refusal is, so an
+// agent reading it gets the `boxer:` line, the cause and a next step, and `--json` commands report
+// it with cause CONFIG_INVALID. Reason names the file (or BOXER_* variable) and the key.
+type Error struct {
+	Reason string
+	Fix    string
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("boxer: %s\n  cause:     CONFIG_INVALID\n  fix:       %s", e.Reason, e.Fix)
+}
+
+// invalid turns a load or validation error into an Error naming where the bad value came from.
+// A validation message starts with its key ("memory = ...", "network.ports entry ...",
+// "[env] name ..."), and Sources says which layer set that key last.
+func (c *Config) invalid(err error) error {
+	if err == nil {
+		return nil
+	}
+	if e, ok := err.(*Error); ok {
+		return e
+	}
+	reason := err.Error()
+	first := strings.FieldsFunc(reason+" ", func(r rune) bool { return r == ' ' || r == '=' })[0]
+	name := strings.Trim(first, "[]:")
+	top, _, _ := strings.Cut(name, ".")
+	src := c.Sources[top]
+	switch {
+	case strings.HasPrefix(first, "BOXER_"): // a value applyEnv could not parse
+		return &Error{Reason: reason, Fix: "correct or unset " + first + ", then run `boxer doctor`"}
+	case strings.HasPrefix(src, "BOXER_"):
+		return &Error{Reason: src + ": " + reason, Fix: "correct or unset " + src + ", then run `boxer doctor`"}
+	case src != "":
+		return &Error{Reason: src + ": " + reason, Fix: "correct " + name + " in " + src + ", then run `boxer doctor`"}
+	}
+	return &Error{Reason: reason, Fix: "correct the file named above, then run `boxer doctor`"}
 }
 
 func userFile() string {
@@ -459,8 +672,9 @@ var knownKeys = func() map[string]bool {
 	return m
 }()
 
-func (c *Config) merge(path string) error {
-	data, err := os.ReadFile(path)
+// merge reads one file over c. root is the repository it belongs to, or "" for the user's own.
+func (c *Config) merge(path, root string, read reader) error {
+	data, err := read(path, root)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -631,8 +845,10 @@ var envSource = map[string]string{
 // set cpus to 0 and BOXER_URLS=yes turned URLs off, both silently.
 func (c *Config) applyEnv() error {
 	for _, name := range sortedEnvKeys() {
-		v, ok := os.LookupEnv(name)
-		if !ok {
+		// An empty value is unset, as a shell's `BOXER_BACKEND= boxer up` means: it was refused
+		// as a backend named "".
+		v := os.Getenv(name)
+		if v == "" {
 			continue
 		}
 		if err := envKeys[name](c, v); err == errNotASetting {
@@ -846,13 +1062,49 @@ func (c Config) Validate() error {
 	}
 	for _, name := range c.TaskNames() {
 		t := c.Tasks[name]
+		// The name is typed on a command line and shown in tables; a space or a quote in it is a
+		// typo, not a name anyone can pass to --task comfortably.
+		if !taskName.MatchString(name) {
+			return fmt.Errorf("tasks.%q: a task name is letters, digits, '.', '_', ':' and '-', starting with a letter or digit", name)
+		}
 		if strings.TrimSpace(t.Cmd) == "" {
 			return fmt.Errorf("tasks.%s is empty; give it a command line", name)
 		}
-		if t.Timeout != "" {
-			if _, err := time.ParseDuration(t.Timeout); err != nil {
-				return fmt.Errorf("tasks.%s.timeout = %q: %w", name, t.Timeout, err)
+		for k := range t.Env {
+			if !envName.MatchString(k) {
+				return fmt.Errorf("tasks.%s.env name %q; a variable name cannot hold '=', spaces or control characters", name, k)
 			}
+		}
+		if t.Timeout != "" {
+			// Zero or negative loaded and then ran with no deadline at all.
+			if d, err := time.ParseDuration(t.Timeout); err != nil || d <= 0 {
+				return fmt.Errorf("tasks.%s.timeout = %q: want a positive Go duration such as \"10m\"", name, t.Timeout)
+			}
+		}
+	}
+	// The resolver is passed to the backend as given; anything but an address failed only when the
+	// sandbox started, or not at all.
+	if d := c.Network.DNS; d != "" && d != "off" && net.ParseIP(d) == nil {
+		return fmt.Errorf("network.dns = %q; want an IP address, \"off\", or nothing for the host's resolver", d)
+	}
+	// An image reference never holds whitespace; one that does reached the backend's command line
+	// as two words.
+	if strings.ContainsFunc(c.Image, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return fmt.Errorf("image = %q; an image reference or path cannot hold spaces or control characters", c.Image)
+	}
+	// "-" had smolvm read the image from boxer's stdin, which is the hook's event, the MCP stream
+	// or the command's own input: boxer would consume it, or hang waiting on a terminal.
+	if c.Image == "-" {
+		return fmt.Errorf("image = \"-\"; boxer cannot read an image from stdin, which its commands use for themselves: save it to a file and give that path")
+	}
+	for _, m := range c.Mounts {
+		// No real path holds a control character, and a NUL is how `boxer trust` marks a host
+		// variable for display: a file that wrote one could show a reference it does not use.
+		if strings.ContainsFunc(m, unicode.IsControl) {
+			return fmt.Errorf("mounts entry %q: a path cannot hold control characters", m)
+		}
+		if _, guest, ok := strings.Cut(m, ":"); !ok || !strings.HasPrefix(guest, "/") {
+			return fmt.Errorf("mounts entry %q: want host:/guest/path or host:/guest/path:ro, the guest path absolute", m)
 		}
 	}
 	if _, err := SplitAllow(c.Network.AllowHosts); err != nil {
@@ -877,17 +1129,28 @@ func (c Config) Validate() error {
 	if c.CPUs < 1 {
 		return fmt.Errorf("cpus = %d; it must be at least 1", c.CPUs)
 	}
+	// A fixed cap rather than this host's count: the same file is read on hosts of every size, and
+	// asking for more than a host has is the backend's to refuse. Above it is a typo, which reached
+	// the backend as a request it could only fail.
+	if c.CPUs > maxCPUs {
+		return fmt.Errorf("cpus = %d; it can be at most %d", c.CPUs, maxCPUs)
+	}
 	for key, d := range map[string]string{"idle_timeout": c.IdleTimeout, "reclaim_every": c.ReclaimEvery, "ready_timeout": c.ReadyTimeout} {
 		if d == "" || key == "idle_timeout" && d == "never" {
 			continue
 		}
 		// A duration that did not parse was not an error until the moment it was used: a bad
-		// reclaim_every switched the sweep off, a bad ready_timeout fell back to a minute.
-		if _, err := time.ParseDuration(d); err != nil {
+		// reclaim_every switched the sweep off, a bad ready_timeout fell back to a minute. A
+		// negative one did the same silently, and so did a ready_timeout of zero.
+		v, err := time.ParseDuration(d)
+		if err != nil {
 			return fmt.Errorf("%s = %q: want a Go duration such as \"2h\" or \"90s\"", key, d)
 		}
+		if v < 0 || v == 0 && key == "ready_timeout" {
+			return fmt.Errorf("%s = %q: want a positive duration such as \"2h\" or \"90s\"", key, d)
+		}
 	}
-	if t := c.Prep.Target; t != "" && t != "auto" && t != "none" && strings.Count(t, "/") != 2 {
+	if t := c.Prep.Target; t != "" && t != "auto" && t != "none" && !targetSpec.MatchString(t) {
 		return fmt.Errorf("prep.target = %q; allowed: auto | none | os/cpu/libc, such as linux/arm64/musl", t)
 	}
 	for _, m := range c.Cache.Managers {
@@ -895,10 +1158,11 @@ func (c Config) Validate() error {
 			return fmt.Errorf("cache.managers contains %q; allowed: %s", m, strings.Join(cacheManagers, " | "))
 		}
 	}
-	for _, p := range c.Network.Ports {
-		if !portSpec.MatchString(p) {
-			return fmt.Errorf("network.ports entry %q: want \"auto:3000\", \"8080:3000\" or \"127.0.0.1:8080:3000\"", p)
-		}
+	if err := checkPorts(c.Network.Ports); err != nil {
+		return err
+	}
+	if n := c.URLs.Name; n != "" && !dnsLabelSpec.MatchString(n) {
+		return fmt.Errorf("urls.name = %q; want one DNS label: letters, digits and '-', such as \"shop\"", n)
 	}
 	if c.Build != "" && c.Smolfile != "" {
 		return fmt.Errorf("build and smolfile both describe the image; keep one")
@@ -910,15 +1174,10 @@ func (c Config) Validate() error {
 	if c.User != "" && !userName.MatchString(c.User) {
 		return fmt.Errorf("user = %q; want a user name or uid, optionally with :group", c.User)
 	}
-	for _, p := range c.Network.Ports {
-		for _, n := range portNumber.FindAllString(strings.SplitN(p, "/", 2)[0], -1) {
-			if v, _ := strconv.Atoi(n); (v == 0 || v > 65535) && !strings.Contains(p, n+".") && !strings.Contains(p, "."+n) {
-				return fmt.Errorf("network.ports entry %q: %s is not a port (1-65535)", p, n)
-			}
-		}
-	}
-	if !strings.HasPrefix(c.MountAt, "/") {
-		return fmt.Errorf("mount_at = %q; want an absolute guest path such as /workspace", c.MountAt)
+	// The path reaches the guest's shell unquoted, and `/` or a `..` would mount the worktree
+	// over the guest's own files.
+	if !mountable(c.MountAt) {
+		return fmt.Errorf("mount_at = %q; want an absolute guest path below / made of letters, digits, '.', '_', '-' and '/', such as /workspace", c.MountAt)
 	}
 	for k := range c.Env {
 		if !envName.MatchString(k) {
@@ -932,8 +1191,17 @@ func (c Config) Validate() error {
 			}
 		}
 	}
-	if c.MinFreeGB < 0 || c.PacksKeepLast < 0 {
-		return fmt.Errorf("min_free_gb and packs_keep_last cannot be negative")
+	// Each starts with its key, so the error names the file that set it.
+	// TOML reads nan and inf as numbers. NaN compares false with everything, so the disk check
+	// that should keep boxer from filling the disk never fired; an infinite margin refused every pack.
+	if math.IsNaN(c.MinFreeGB) || math.IsInf(c.MinFreeGB, 0) {
+		return fmt.Errorf("min_free_gb = %v; want a number of GB such as 5, or 0 to switch the check off", c.MinFreeGB)
+	}
+	if c.MinFreeGB < 0 {
+		return fmt.Errorf("min_free_gb = %v; it cannot be negative", c.MinFreeGB)
+	}
+	if c.PacksKeepLast < 0 {
+		return fmt.Errorf("packs_keep_last = %d; it cannot be negative (0 keeps every pack)", c.PacksKeepLast)
 	}
 	if d, err := time.ParseDuration(c.ReclaimEvery); c.ReclaimEvery != "" && err == nil && d <= 0 {
 		return fmt.Errorf("reclaim_every = %q; want a positive duration such as \"6h\"", c.ReclaimEvery)
@@ -944,13 +1212,29 @@ func (c Config) Validate() error {
 var (
 	programName = regexp.MustCompile(`^[A-Za-z0-9_+][A-Za-z0-9._+-]*$`)
 	// Anything a process environment can hold as a name: npm reads `npm_config_@scope:registry`.
-	envName    = regexp.MustCompile(`^[^=\s\x00-\x1f]+$`)
-	portNumber = regexp.MustCompile(`\d+`)
+	envName   = regexp.MustCompile(`^[^=\s\x00-\x1f]+$`)
+	mountPath = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
 )
+
+// mountable is a guest path the worktree can be mounted at: absolute, below /, already clean, and
+// nothing a shell would read as more than a word.
+func mountable(p string) bool { return mountPath.MatchString(p) && path.Clean(p) == p }
 
 var userName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$`)
 
 var volumeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+var taskName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
+
+// maxCPUs is the most cpus boxer accepts.
+const maxCPUs = 1024
+
+// targetSpec is os/cpu/libc, each part a word.
+var targetSpec = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+// dnsLabelSpec is one DNS label: the hostname urls.name becomes is <prefix>.<name>.localhost, and a
+// dot, a slash or a `..` in it was quietly rewritten into a different name.
+var dnsLabelSpec = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 
 // cacheManagers are the names cache.managers takes; box.managerOf maps lockfiles onto them.
 var cacheManagers = []string{"auto", "npm", "pnpm", "yarn", "bun", "uv", "poetry", "cargo", "go"}
@@ -958,6 +1242,104 @@ var cacheManagers = []string{"auto", "npm", "pnpm", "yarn", "bun", "uv", "poetry
 // portSpec is a forward: auto:GUEST, or [ADDR:]HOST:GUEST with optional one-to-one ranges and a
 // protocol, as docker's -p takes it; ADDR may be IPv4 or a bracketed IPv6 address.
 var portSpec = regexp.MustCompile(`^(auto:\d+|(\[[0-9A-Fa-f:.]+\]:|(\d{1,3}\.){3}\d{1,3}:)?\d+(-\d+)?:\d+(-\d+)?|\d+(-\d+)?)(/(tcp|udp|sctp))?$`)
+
+// checkPorts refuses what portSpec's shape lets through: a number that is not a port, an address
+// that is not one, and a host port forwarded twice, which the backend would refuse only when the
+// sandbox starts.
+func checkPorts(ports []string) error {
+	used := map[string][]boundPort{}
+	for _, p := range ports {
+		bad := func(why string) error { return fmt.Errorf("network.ports entry %q: %s", p, why) }
+		if !portSpec.MatchString(p) {
+			return bad(`want "auto:3000", "8080:3000", "127.0.0.1:8080:3000" or "[::1]:8080:3000"`)
+		}
+		spec, proto, _ := strings.Cut(p, "/")
+		if proto == "" {
+			proto = "tcp"
+		}
+		addr := ""
+		if strings.HasPrefix(spec, "[") {
+			addr, spec, _ = strings.Cut(strings.TrimPrefix(spec, "["), "]:")
+		} else if strings.Count(spec, ":") == 2 {
+			addr, spec, _ = strings.Cut(spec, ":")
+		}
+		ip := net.ParseIP(addr)
+		if addr != "" && ip == nil {
+			return bad(addr + " is not an IP address")
+		}
+		if ip == nil {
+			ip = net.IPv4(127, 0, 0, 1) // where an entry without an address is bound
+		}
+		host, guest, forwarded := strings.Cut(spec, ":")
+		if !forwarded { // a bare guest port
+			host, guest = "", host
+		}
+		if host == "auto" {
+			host = ""
+		}
+		var hostLo, hostHi, guestLo, guestHi int
+		for i, r := range []string{host, guest} {
+			if r == "" {
+				continue
+			}
+			a, b, isRange := strings.Cut(r, "-")
+			lo, _ := strconv.Atoi(a)
+			hi := lo
+			if isRange {
+				hi, _ = strconv.Atoi(b)
+			}
+			for _, n := range []int{lo, hi} {
+				if n < 1 || n > 65535 {
+					return bad(fmt.Sprintf("%d is not a port (1-65535)", n))
+				}
+			}
+			if hi < lo {
+				return bad(r + " is not a range: it ends before it starts")
+			}
+			if i == 0 {
+				hostLo, hostHi = lo, hi
+			} else {
+				guestLo, guestHi = lo, hi
+			}
+		}
+		// A range maps one to one; "8000-8002:9000-9001" left a host port with no guest port, and
+		// the backend refused it only when the sandbox started.
+		if hostLo > 0 && hostHi-hostLo != guestHi-guestLo {
+			return bad("the host and guest ranges must be the same length")
+		}
+		// An unspecified address (0.0.0.0, ::) binds every address of its family, so it overlaps
+		// any other address of that family on the same port.
+		for n := hostLo; hostLo > 0 && n <= hostHi; n++ {
+			k := fmt.Sprintf("%d/%s", n, proto)
+			for _, prev := range used[k] {
+				if overlaps(ip, prev.ip) {
+					return bad(fmt.Sprintf("host port %d is already forwarded by %q", n, prev.entry))
+				}
+			}
+			used[k] = append(used[k], boundPort{ip, p})
+		}
+	}
+	return nil
+}
+
+type boundPort struct {
+	ip    net.IP
+	entry string
+}
+
+// overlaps reports whether two listening addresses can collide on one port.
+func overlaps(a, b net.IP) bool {
+	sameFamily := (a.To4() == nil) == (b.To4() == nil)
+	return a.Equal(b) || sameFamily && (a.IsUnspecified() || b.IsUnspecified())
+}
+
+// warnUnused notes settings that are valid but do nothing in this combination, so a reader does
+// not believe they hold.
+func (c *Config) warnUnused() {
+	if c.Network.Mode == "on" && len(c.Network.AllowHosts) > 0 {
+		c.Warnings = append(c.Warnings, `network.allow_hosts has no effect under network.mode = "on": the guest can reach every host`)
+	}
+}
 
 // Intercepted is the full list of programs that go to the sandbox: intercept plus intercept_also.
 func (c Config) Intercepted() []string {
@@ -989,20 +1371,23 @@ func (n Network) AllowedHosts() []string {
 	return out
 }
 
-// MemoryMiB parses "4G", "4096M", "4096" (MiB).
+// MemoryMiB parses "4G", "4096M", "4096" (MiB); G and M may be written GB, GiB, MB or MiB. Any
+// other suffix is refused: trimming the unit's letters as a set once read "4BIG" as 4G.
 func MemoryMiB(s string) (int, error) {
-	s = strings.TrimSpace(strings.ToUpper(s))
-	mult := 1
-	switch {
-	case strings.HasSuffix(s, "G"), strings.HasSuffix(s, "GB"), strings.HasSuffix(s, "GIB"):
-		mult = 1024
-		s = strings.TrimRight(s, "GIB")
-	case strings.HasSuffix(s, "M"), strings.HasSuffix(s, "MB"), strings.HasSuffix(s, "MIB"):
-		s = strings.TrimRight(s, "MIB")
+	num, mult := strings.TrimSpace(strings.ToUpper(s)), 1
+	for _, u := range []struct {
+		suffix string
+		mult   int
+	}{{"GIB", 1024}, {"GB", 1024}, {"G", 1024}, {"MIB", 1}, {"MB", 1}, {"M", 1}} {
+		if strings.HasSuffix(num, u.suffix) {
+			num, mult = strings.TrimSuffix(num, u.suffix), u.mult
+			break
+		}
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(s))
+	// No space between number and unit: "4 G" is not a size any backend reads.
+	n, err := strconv.Atoi(num)
 	if err != nil || n <= 0 {
-		return 0, fmt.Errorf("memory %q: want e.g. 4G or 4096M", s)
+		return 0, fmt.Errorf("memory = %q: want e.g. 4G or 4096M, or a number of MiB", s)
 	}
 	return n * mult, nil
 }

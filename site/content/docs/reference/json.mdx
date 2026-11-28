@@ -30,7 +30,9 @@ Either form prints one indented JSON document on stdout. These commands have a J
 | [`capsule inspect`](#boxer-capsule-inspect---json) | An object |
 | [`watch`](#watching) | One object per line |
 
-`up` and `run` accept `--json` for the [refusal](#errors) only. Fields are snake_case. Fields are added, never renamed or removed. Ignore fields you do not know.
+`up` and `run` accept `--json` for the [refusal](#errors) only. On success `up --json` still prints
+its human line (`boxer: <name> running ...`) on stdout, not JSON: read the exit code, then
+[`status --json`](#boxer-status---json) for the sandbox. Fields are snake_case. Fields are added, never renamed or removed. Ignore fields you do not know.
 
 ## `boxer status --json`
 
@@ -77,10 +79,11 @@ Exit `0` running, `3` stopped, `4` absent, `1` refused.
 | `labels` | The backend labels, `boxer.*` keys. `{}` when absent |
 | `last_used` | RFC 3339, or `null` |
 | `resources` | [Resources](#resources), when the sandbox exists |
-| `ports` | Guest port to host port. The only way to find an `auto:` forward |
+| `ports` | Guest port to host port, for every TCP forward with a host port, fixed or `auto:` (a fixed range of up to 64 ports). A bare guest port, whose host port the backend picks, is not listed. Recorded when the sandbox is created, so one made by an earlier release lists only its `auto:` forwards until `boxer up --recreate` |
 | `urls` | Guest port to its [`[urls]`](/docs/reference/configuration#urls) name. Prefer it over `ports`. It does not change between restarts |
 | `events` | The last five events for this scope, when the file telemetry sink is on |
 | `last_run` | The [run record](#run-record), when a command has run |
+| `drift` | The create-time settings `boxer.toml` has changed since the sandbox was made (`image`, `network`, `ports`, `mounts`, `volumes`, `mount_at`, `cpus`, `memory`), and `build` when `build`'s Dockerfile has changed since its image was built. Absent when none. They apply only after `boxer up --recreate` |
 
 ### Run record
 
@@ -146,7 +149,8 @@ is waiting for `gc` or `rm --gone`.
 
 `fork ls` prints an array of this scope's children in the `ls` row shape without `backend`,
 `ports`, `git` and `resources`. `fork` prints an array of the new children's names, `[]` when the
-scope already had that many.
+scope already had that many. When some children were made and then one failed, it prints the names
+of those it made, the error on stderr, and exits 1.
 
 ## `boxer down`, `stop` and `rm --json`
 
@@ -154,18 +158,23 @@ scope already had that many.
 { "scope": "sb-7e1852e4a3c3", "removed": true }
 ```
 
-`down` prints one object. `removed` is `false` when there was no sandbox. `down --all`,
-`down --scope`, `stop` and `rm` print an array, one per sandbox acted on, and `[]` when nothing
-matched; `down --scope` with a name that matches no sandbox exits 1 with an [error](#errors)
-instead. `stop` rows have `removed: false`. A sandbox that failed has `error`. An `rm --volumes`
+`down` prints one object. `removed` is `false` when there was no sandbox. With `--volumes`, `volumes_removed` counts the named volumes deleted, sandbox or not, and is `0` rather than absent when there were none. `down --all`,
+`down --scope`, `stop` and `rm` print an array, one per sandbox acted on, and `[]` when a filter
+(`--all`, `--gone`, `--stopped`) matched nothing. A name that matches no sandbox, or a backend that does not answer, is an error, not
+`[]`: it exits 1. `down --scope` prints an [error](#errors) object; `stop` and `rm` may print only
+the text error on stderr, so check the exit code before reading stdout. `stop` rows have `removed: false`. A sandbox that failed has `error`. An `rm --volumes`
 row can have both `removed: true` and `error` when the sandbox went but its volumes did not.
 
 ## `boxer gc --json`
 
 An array of decisions. A sandbox row is the `ls` row without `backend`, `ports` and `git`, plus
-`reason`, `deleted` and, on failure, `error`. A pack row has `pack` (its path), `bytes`, `reason`,
+`reason`, `deleted` and, on failure, `error`. Every row has `stopped` and `deleted`; `error` appears
+only on a row that failed. A pack row has `pack` (its path), `bytes`, `reason`,
 `deleted` and `error`, with the sandbox fields empty. A volume row has `volumes` (the scope whose
-volumes they are), `reason`, `deleted` and `error`, with the sandbox fields empty. A sandbox that
+volumes they are), `reason`, `deleted` and `error`, with the sandbox fields empty. A leftover row has
+`leftover`, `reason` and `deleted`, with the sandbox fields empty: a smolvm pack machine whose
+`pack create` was killed (`pack-<pid>-<time>`), or a smolvm boot process still running for a
+machine that was deleted (`smolvm boot process <pid>`). Neither appears in `ls`. A build-tag row has `tag`, `reason` and `deleted`, with the sandbox fields empty. A sandbox that
 [`idle_action = "stop"`](/docs/reference/configuration#idle_action) stopped has `stopped: true` and
 `deleted: false`. Under `--dry-run`, `deleted` and `stopped` are `false`.
 
@@ -196,8 +205,8 @@ An array, one object per integration:
 | `kind` | `harness`, `orchestrator` or `tool` |
 | `cli` | Its path, when on `PATH` |
 | `project`, `user` | `installed`, `partial`, `no` or `n/a` |
-| `skill` | `yes` or `no` |
-| `stale` | Installed files written by another boxer release |
+| `skill` | `yes` or `no`: whether the boxer skill is where this harness reads skills. `n/a` for OpenCode, pi and Gemini CLI, which get the section in `AGENTS.md` or `GEMINI.md` instead |
+| `stale` | Files this harness's install writes that came from another boxer release |
 | `fix` | The command that wires it in, for a harness on `PATH` installed nowhere |
 
 `installed` is decided by asking boxer's own installer which files it would write, so this and
@@ -239,7 +248,7 @@ An array of events in the [event shape](/docs/reference/events#shape), oldest fi
 | `backend` | The configured backend's [capabilities](#boxer-backends---json) |
 | `git` | `{ toplevel, linked }` |
 | `config_files` | Every file read, lowest priority first |
-| `settings` | `{ key, value, source }` per setting. `source` is a file, a `BOXER_*` variable, `harness.<name>` or `default` |
+| `settings` | `{ key, value, source }` for fifteen settings: `isolation`, `mode`, `enforcement`, `require_worktree`, `on_sandbox_unavailable`, `create_on`, `destroy_on`, `warm_on_session_start`, `worktree.manage`, `intercept`, `passthrough`, `network.mode`, `mount_at`, `cpus` and `memory`. `source` is a file, a `BOXER_*` variable, `harness.<name>` or `default`. Other settings, such as `image`, `user`, `backend`, `env`, `prep` and `mounts`, are not listed here, though `image` and `backend` have fields of their own |
 | `scope` | As in `brief` |
 | `image`, `image_reason`, `image_warning` | The image boxer would use, why, and a warning about it |
 | `sandbox`, `sandbox_error` | This scope's sandbox in the `fork ls` row shape, or `null`, and why it could not be read |
@@ -284,11 +293,14 @@ The manifest, with the same field names as `capsule.toml`. Empty optional fields
 | Code | Meaning |
 | --- | --- |
 | `0` | Success. For `status`, running |
-| `1` | Refused or failed |
+| `1` | Refused or failed. For `trust --show`, approval is pending |
 | `2` | Usage error |
-| `3` | For `status`, the sandbox exists and is stopped |
+| `3` | For `status`, `url` and `open`, the sandbox exists and is stopped |
 | `4` | For `status`, `url` and `open`, no sandbox exists for this scope |
 | *n* | For `run`, the command's own exit code |
+| `124` | For `run`, a task ran past its `timeout` and was stopped, as `timeout(1)` reports it |
+| `127` | For `run` under `on_sandbox_unavailable = "passthrough"`, the program could not be started on the host |
+| `130`, `143` | For `run`, `up` and `restart`, boxer was interrupted (`SIGINT`, `SIGTERM`) |
 
 The [CLI reference](/docs/reference/cli#exit-codes) lists the command-specific cases.
 
@@ -298,6 +310,13 @@ A refusal prints `boxer: <reason>` on stderr with `scope`, `worktree`, `cause` a
 `--json`, `up`, `run`, `down`, `status`, `brief` and `tasks` also print it on stdout when the scope
 cannot be resolved, as do `run --task` with an unknown task, `run --scope` and `status --scope`
 with an unknown sandbox, and a failed `down --scope`. Exit 1.
+
+Other `--json` commands that fail before they have anything to print exit 1 with only the text
+error on stderr and nothing on stdout. Among them: `stop` and `rm` with a name that matches no
+sandbox, `capsule inspect` of a file that is not there, `fork ls` outside a git repository, and `ls`
+when the backend does not answer (`ls -A` with some backends answering prints their rows and still
+exits 1).
+Check the exit code before parsing stdout.
 
 ```json
 {
@@ -310,32 +329,38 @@ with an unknown sandbox, and a failed `down --scope`. Exit 1.
 }
 ```
 
-`cause` is a stable identifier. `reason` and `fix` are for people. An error that is not a boxer
-refusal, such as an invalid `boxer.toml`, has only `reason`. The same refusal is the text of a
+`cause` is a stable identifier. `reason` and `fix` are for people. A `boxer.toml` or
+`devcontainer.json` that does not load has `cause` `CONFIG_INVALID`, a `reason` that names the file
+(or `BOXER_*` variable) and the key, a `fix`, and a `scope` whose fields are empty, because none
+was resolved. Any
+other error that is not a boxer refusal has only `reason`. The same refusal is the text of a
 failed [MCP tool call](/docs/reference/mcp#tools) and a `*boxer.Error` in
 [Go](/docs/reference/go#error).
 
 | `cause` | When |
 | --- | --- |
-| `NO_REPOSITORY` | Not inside a git repository |
+| `NO_REPOSITORY` | Not inside a git repository, or in a bare repository, which has no working tree |
 | `WORKTREE_REQUIRED` | `require_worktree = "require"` in the main checkout |
 | `SCOPE_UNRESOLVED` | `on_missing_id = "fail"` and the harness supplied no session or agent id |
-| `NO_SANDBOX` | No sandbox exists and `create_on` does not allow creating one here, or `pack save` has none to save |
+| `NO_SANDBOX` | No sandbox exists and `create_on` does not allow creating one here, `pack save` has none to save, `restart` found none running, or the sandbox was stopped or removed (a `boxer down` elsewhere) as `run` sent it a command |
 | `NO_SUCH_SCOPE` | `--scope` named a sandbox that does not exist |
 | `NO_SUCH_TASK` | `--task` named a task `boxer.toml` does not declare |
 | `NO_SUCH_PACK` | `pack use` named a pack that was never saved |
 | `NO_IMAGE` | No image could be chosen |
-| `CONFIG_INVALID` | A value is not valid: `memory`, `build`'s Dockerfile, or an allow list |
-| `BACKEND_UNAVAILABLE` | The backend is not answering: a stopped docker daemon, a missing smolvm |
+| `CONFIG_INVALID` | The configuration does not load (a parse error, an unknown key, or an invalid value such as `memory = "4BIG"`, or a repository `boxer.toml` or `devcontainer.json` that links outside the repository, is not a regular file or is over 1 MB), `build`'s Dockerfile is missing, or the `user` it names does not exist in the image |
+| `UNTRUSTED_CONFIG` | A repository file sets a `backend` that is held back until [`boxer trust`](/docs/reference/cli#boxer-trust), and the backend boxer would use meanwhile is not installed |
+| `BACKEND_UNAVAILABLE` | The backend is not answering, such as a stopped docker daemon (the fix starts it), or its program is not installed (the fix says how to install it) |
 | `BUILD_FAILED` | `build`'s image could not be built, or its builder is not installed |
 | `AMBIGUOUS_NAME` | A two-word name matches more than one sandbox; use the key |
-| `UNSUPPORTED` | The backend cannot do what the configuration asks, such as `allowlist` on docker |
+| `UNSUPPORTED` | The backend cannot do what the configuration asks, such as `allowlist` on docker. A `user` on rootless podman is not one: boxer recreates the sandbox with `--userns=keep-id` (see [backends](/docs/backends)) |
 | `CREATE_FAILED` | The backend failed to create the sandbox, or another boxer is still creating it |
-| `START_FAILED` | The sandbox failed to start, or a `start` step could not be launched |
+| `START_FAILED` | The sandbox failed to start, a `start` step could not be launched, or `up --recreate` found a fixed host port in `network.ports` in use and kept the sandbox |
 | `PREP_FAILED` | A `prep.commands` line exited non-zero on the host |
 | `SETUP_FAILED` | A `setup` or `image_setup` line exited non-zero, or `user` cannot write the worktree |
 | `NOT_READY` | `ready` did not pass within `ready_timeout` |
+| `INTERRUPTED` | boxer was sent SIGINT or SIGTERM during `setup` or `image_setup`, and stopped the step in the sandbox, which runs again on the next command; or while it created or started the sandbox, launched its `start` services or waited for `ready`, and deleted the sandbox only if this command had created it |
 | `NO_FREE_PORT` | An `auto:` forward found no free host port |
+| `LOCK_FAILED` | The scope's lock could not be taken: boxer's state directory, or both the user cache directory and boxer's own directory under the system's temporary one, cannot be written |
 | `HARNESS_INSTALL_FAILED` | Inside mode could not install the harness in the guest |
 | `TRANSPORT_FAILED` | boxer could not read its marker back from the guest |
 | `NOT_FORKABLE` | `fork` on a sandbox not prepared with `fork --prepare` |

@@ -4,6 +4,7 @@ import (
 	"github.com/BarakChamo/boxer/internal/scope"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -27,17 +28,27 @@ import (
 // stateRoot is the directory every piece of boxer's host state lives under.
 func stateRoot() string { return filepath.Dir(LastUsedDir()) }
 
-// ForgetScope removes the machine state of a sandbox that has just been deleted. Worktree state
-// is kept: see the package comment above.
-func ForgetScope(key string) {
+// ForgetScope removes the machine state of a sandbox that has just been deleted on backend.
+// Worktree state is kept: see the package comment above. The scope's sandbox on another backend
+// stays in the record of where it was created, so the warning about it outlives this one.
+func ForgetScope(key, backend string) {
 	root := stateRoot()
 	_ = os.Remove(filepath.Join(root, "last-used", key))
 	_ = os.Remove(filepath.Join(root, "provisioned", key))
-	_ = os.Remove(filepath.Join(root, "backend", key))
+	forgetCreatedOn(key, backend)
 	_ = os.Remove(RunRecordPath(key))
 	_ = os.Remove(branchableMarker(key))
 	unpublishURLs(key)
-	removeUnheldLock(filepath.Join(root, "locks", key))
+	removeLocks(key)
+}
+
+// removeLocks removes the scope's lock files in the state directory and under the user cache
+// directory, each only if nobody holds it, and reports whether the state directory's went: a
+// lock someone holds there means another boxer is at work on the scope.
+func removeLocks(key string) bool {
+	removed := removeUnheldLock(filepath.Join(stateRoot(), "locks", key))
+	removeUnheldLock(hostLockPath(key))
+	return removed
 }
 
 // staleAfter is how long worktree state and orphaned machine state survive their sandbox.
@@ -53,6 +64,23 @@ const staleAfter = 7 * 24 * time.Hour
 func SweepState(live map[string]bool, now time.Time) int {
 	root := stateRoot()
 	removed := 0
+	// The scope locks under the user cache directory are shared by every state directory, so no
+	// one state directory's records say which are still wanted. One that is unheld, an hour old and
+	// names no live sandbox is a scope that was removed some other way: its state directory deleted,
+	// as the eval and smoke suites delete theirs.
+	if dir, err := hostLockDir(); err == nil {
+		entries, _ := os.ReadDir(dir)
+		for _, ent := range entries {
+			key := scopeKeyOf(ent.Name())
+			info, ierr := ent.Info()
+			if key == "" || live[key] || ierr != nil || now.Sub(info.ModTime()) < time.Hour {
+				continue
+			}
+			if removeUnheldLock(hostLockPath(key)) {
+				removed++
+			}
+		}
+	}
 	stale := func(key string, info os.FileInfo) bool {
 		if live[key] {
 			return false
@@ -63,7 +91,7 @@ func SweepState(live map[string]bool, now time.Time) int {
 		}
 		return now.Sub(last) > staleAfter
 	}
-	for _, dir := range []string{"last-used", "runs", "branchable", "setup", "prep", "locks", "provisioned", "backend"} {
+	for _, dir := range []string{"last-used", "runs", "branchable", "setup", "prep", "locks", "provisioned", "backend", "builds"} {
 		entries, err := os.ReadDir(filepath.Join(root, dir))
 		if err != nil {
 			continue
@@ -82,6 +110,7 @@ func SweepState(live map[string]bool, now time.Time) int {
 				if removeUnheldLock(p) {
 					removed++
 				}
+				removeUnheldLock(hostLockPath(key)) // the same scope's lock under the user cache
 				continue
 			}
 			if os.Remove(p) == nil {
@@ -153,16 +182,52 @@ func HostBackend(cwd string) string {
 }
 
 // provisioned is how the scope's sandbox's last provisioning ended: "ok", "failed" (setup ran and
-// failed), or "" when it never finished, which the next command treats as not provisioned.
+// failed), "unready" (its services did not start or pass `ready`), or "" when it never finished, which the next command treats as not provisioned.
 func provisioned(key string) string {
 	b, err := os.ReadFile(filepath.Join(stateRoot(), "provisioned", key))
 	if err != nil {
 		return ""
 	}
-	if s := strings.TrimSpace(string(b)); s != "" {
-		return s
+	if f := strings.Fields(string(b)); len(f) > 0 {
+		return f[0]
 	}
 	return "ok" // an empty file is the form before the outcome was recorded
+}
+
+// provisionedSetup reports whether the scope's last provisioning ran the setup list whose hash is
+// setup. A running sandbox is otherwise taken as ready without looking at setup at all, so a list
+// changed under it never ran. A record from before the hash was kept is taken as matching.
+func provisionedSetup(key, setup string) bool {
+	b, _ := os.ReadFile(filepath.Join(stateRoot(), "provisioned", key))
+	f := strings.Fields(string(b))
+	return len(f) < 2 || f[1] == setup
+}
+
+// provisionedField is field n of the scope's provisioning record — outcome, setup hash, and the
+// hash of the `start` list its services run — or "".
+func provisionedField(key string, n int) string {
+	b, _ := os.ReadFile(filepath.Join(stateRoot(), "provisioned", key))
+	if f := strings.Fields(string(b)); len(f) > n {
+		return f[n]
+	}
+	return ""
+}
+
+// restamp rewrites a provisioning record that has a setup hash: its outcome, unless outcome is
+// empty, and the `start` list its services run, unless start is.
+func restamp(key, outcome, start string) {
+	b, _ := os.ReadFile(filepath.Join(stateRoot(), "provisioned", key))
+	f := strings.Fields(string(b))
+	if len(f) < 2 {
+		return
+	}
+	if outcome != "" {
+		f[0] = outcome
+	}
+	if start != "" {
+		f = append(f[:2], start)
+	}
+	setProvisioned(key, strings.Join(f, " "))
 }
 
 func setProvisioned(key, outcome string) {
@@ -176,15 +241,36 @@ func setProvisioned(key, outcome string) {
 	}
 }
 
-// createdOn is the backend that created the scope's sandbox, or "" when boxer did not record one.
-func createdOn(key string) string {
+// createdOn lists the backends that created the scope's sandbox and have not deleted it, one per
+// line of the record. A change of `backend` leaves the old sandbox running where nothing on the new
+// one sees it; the record held one name, which the new backend's create overwrote, so once the new
+// sandbox was down nothing warned of the old one any more.
+func createdOn(key string) []string {
 	b, _ := os.ReadFile(filepath.Join(stateRoot(), "backend", key))
-	return strings.TrimSpace(string(b))
+	return strings.Fields(string(b))
 }
 
 func setCreatedOn(key, backend string) {
+	writeCreatedOn(key, append(slices.DeleteFunc(createdOn(key), func(b string) bool { return b == backend }), backend))
+}
+
+// forgetCreatedOn takes backend out of the scope's record, after its sandbox was deleted there. An
+// empty backend, for a caller that cannot say which, takes the whole record.
+func forgetCreatedOn(key, backend string) {
+	left := slices.DeleteFunc(createdOn(key), func(b string) bool { return b == backend })
+	if backend == "" {
+		left = nil
+	}
+	writeCreatedOn(key, left)
+}
+
+func writeCreatedOn(key string, backends []string) {
 	p := filepath.Join(stateRoot(), "backend", key)
+	if len(backends) == 0 {
+		_ = os.Remove(p)
+		return
+	}
 	if os.MkdirAll(filepath.Dir(p), 0o755) == nil {
-		_ = os.WriteFile(p, []byte(backend+"\n"), 0o644)
+		_ = os.WriteFile(p, []byte(strings.Join(backends, "\n")+"\n"), 0o644)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -43,6 +44,23 @@ func TestDetect(t *testing.T) {
 	defer f.Close()
 	if Detect(f, env()) != Agent {
 		t.Error("a file is not a person")
+	}
+}
+
+// A misspelt BOXER_OUTPUT falls back to the guess, so it has to say so, and only once.
+func TestDetectWarnsOnceAboutBadOutput(t *testing.T) {
+	var warned bytes.Buffer
+	warnTo = &warned
+	// The warning is once per process, so a second run of this test (-count=2) saw none.
+	badOutput = sync.Once{}
+	defer func() { warnTo = os.Stderr }()
+	for range 3 {
+		if Detect(&bytes.Buffer{}, env("BOXER_OUTPUT", "bogus")) != Agent {
+			t.Fatal("an unknown value must fall back to the detected mode")
+		}
+	}
+	if n := strings.Count(warned.String(), "BOXER_OUTPUT=\"bogus\""); n != 1 {
+		t.Errorf("warned %d times, want once: %q", n, warned.String())
 	}
 }
 

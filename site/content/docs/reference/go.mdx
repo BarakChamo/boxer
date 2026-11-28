@@ -50,8 +50,9 @@ func Open(cwd string, o Options) (*Box, error)
 
 Resolves the sandbox for `cwd`, or for the process working directory when `cwd` is empty. It reads
 configuration and does not create anything. The error is a `*Error` when boxer refused, with cause
-`NO_REPOSITORY`, `WORKTREE_REQUIRED` or `SCOPE_UNRESOLVED`, and a plain error when `boxer.toml` is
-invalid.
+`NO_REPOSITORY`, `WORKTREE_REQUIRED`, `SCOPE_UNRESOLVED`, `CONFIG_INVALID` when `boxer.toml` or
+`devcontainer.json` does not load, or `UNTRUSTED_CONFIG` when a held-back `backend` leaves none
+installed. Other errors, such as git failing, are plain errors.
 
 ## Options
 
@@ -227,7 +228,8 @@ type RunOpts struct {
 ```
 
 The fields set the streams, whether to request a terminal, a timeout (zero for none), and the
-`[tasks]` name to record in the run record. Pass the same writer as `Stdout` and `Stderr` to get one interleaved
+`[tasks]` name to record in the run record. A run its timeout ends exits 124 and writes
+`boxer: timed out after <timeout>` to `Stderr`, naming the task when `Task` is set. Pass the same writer as `Stdout` and `Stderr` to get one interleaved
 stream.
 
 ## Machine
@@ -295,9 +297,11 @@ type Error struct {
 }
 
 func (e *Error) Error() string
+func (e *Error) Unwrap() error
 ```
 
 The error boxer returns when it refuses. `Error()` returns the same multi-line text the CLI prints.
+`Unwrap()` is nil except for cause `INTERRUPTED`, a run or `up` that was sent SIGINT or SIGTERM.
 
 ```go
 var be *boxer.Error

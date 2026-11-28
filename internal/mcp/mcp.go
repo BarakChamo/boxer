@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BarakChamo/boxer/internal/box"
@@ -53,6 +54,10 @@ type Server struct {
 	Harness string
 	Resolve func(cwd, harness string, id scope.Identity) (*box.Env, error)
 	Version string
+	// heldShown is set once a tool result has carried the held-back keys warning. The CLI prints
+	// it on stderr, which an MCP client never shows the model, so it goes in a result, once a
+	// session rather than on every call.
+	heldShown atomic.Bool
 }
 
 // briefURI serves the same brief the hooks inject and `boxer brief` prints, so published content
@@ -66,6 +71,9 @@ var resources = []map[string]any{{
 	"mimeType":    "text/markdown",
 }}
 
+var cwdSchema = map[string]any{"type": "string", "description": "Directory to run in: a host path in this repository " +
+	"(relative to its worktree) or a path under the guest mount. Defaults to the server's working directory"}
+
 var tools = []map[string]any{
 	{
 		"name":        "boxer_run",
@@ -75,22 +83,21 @@ var tools = []map[string]any{
 			"properties": map[string]any{
 				"command": map[string]any{"type": "string", "description": "POSIX shell command line, executed with sh -c"},
 				"task":    map[string]any{"type": "string", "description": "Name of a task boxer.toml declares, run instead of a command line; the brief lists them"},
-				"cwd":     map[string]any{"type": "string", "description": "Host directory to run in; defaults to the repository root"},
+				"cwd":     cwdSchema,
 			},
 		},
 	},
 	{
 		"name":        "boxer_status",
 		"description": "Report the sandbox for the current scope: whether it exists, is running, its image, and the mount path.",
-		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"cwd": map[string]any{"type": "string"}}},
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"cwd": cwdSchema}},
 	},
 }
 
 // Serve runs until r is exhausted. EOF is the session's end.
 func (s *Server) Serve(r io.Reader, w io.Writer) error {
 	defer s.sessionEnd()
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	br := bufio.NewReaderSize(r, 1<<20)
 	enc := json.NewEncoder(w)
 	var mu sync.Mutex
 	var werr error
@@ -105,14 +112,41 @@ func (s *Server) Serve(r io.Reader, w io.Writer) error {
 	// left ping, and every other call, unanswered until it finished.
 	var calls sync.WaitGroup
 	defer calls.Wait()
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
+	for {
+		line, tooLong, rerr := readLine(br, maxRequest)
+		if tooLong {
+			// One oversized request is the client's mistake, not the end of the session: a
+			// bufio.Scanner stopped the server on it, and every later call went unanswered.
+			send(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32600, "request larger than 16 MB"}})
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				return nil
+			}
+			return rerr
+		}
+		line = bytes.TrimSpace(line)
+		if tooLong || len(line) == 0 {
 			continue
 		}
-		var req request
-		if err := json.Unmarshal(line, &req); err != nil {
+		// A batch is valid JSON this server does not take: say so, rather than call it unparseable.
+		if line[0] == '[' {
+			send(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32600, "batch requests are not supported; send one request per line"}})
+			continue
+		}
+		if !json.Valid(line) {
 			send(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32700, "parse error"}})
+			continue
+		}
+		// Valid JSON that is not a request object (`null`, `{}`, `5`) is an invalid request. Read
+		// as a notification, `null` and `{}` went unanswered and left a blocking client waiting.
+		var req request
+		if err := json.Unmarshal(line, &req); line[0] != '{' || err != nil || req.Method == "" {
+			id := req.ID
+			if id == nil {
+				id = json.RawMessage("null")
+			}
+			send(response{JSONRPC: "2.0", ID: id, Error: &rpcError{-32600, "invalid request: want a JSON-RPC object with a method"}})
 			continue
 		}
 		if req.ID == nil { // notification
@@ -131,7 +165,32 @@ func (s *Server) Serve(r io.Reader, w io.Writer) error {
 			return err
 		}
 	}
-	return sc.Err()
+}
+
+// maxRequest bounds one request line, which the server holds in memory whole.
+const maxRequest = 16 << 20
+
+// readLine reads one newline-terminated line of at most max bytes. A longer line is read to its
+// end and discarded, and tooLong says so. A last line without a newline is returned with io.EOF.
+func readLine(br *bufio.Reader, max int) (line []byte, tooLong bool, err error) {
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if !tooLong {
+			if len(line)+len(chunk) > max {
+				tooLong, line = true, nil
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		switch {
+		case err == bufio.ErrBufferFull:
+			continue
+		case err == io.EOF && len(line) > 0:
+			return line, tooLong, nil // the next read reports the EOF
+		default:
+			return line, tooLong, err
+		}
+	}
 }
 
 func (s *Server) handle(req request) response {
@@ -264,13 +323,24 @@ func (s *Server) sessionEnd() {
 // and passes that back; a path under the mount maps to the host worktree. Any other path with no
 // worktree falls back to the server's own directory, with a note in the result.
 func (s *Server) resolve(cwd string) (*box.Env, string, error) {
-	e, err := s.Resolve(cwd, s.Harness, scope.Identity{})
-	if err == nil && cwd != "" && !sameRepository(cwd) {
+	// A relative cwd is relative to the server's worktree, as the tool's schema says; resolved
+	// against the process's own directory it was not recognised as this repository and refused.
+	if cwd != "" && !filepath.IsAbs(cwd) {
+		base, err := s.Resolve("", s.Harness, scope.Identity{})
+		if err != nil {
+			return nil, "", err
+		}
+		cwd = filepath.Join(base.Scope.Root, cwd)
+	}
+	if cwd != "" && otherRepository(cwd) {
 		// The server belongs to the repository it was started in. Another repository's
 		// sandbox, mounted read-write under that repository's boxer.toml, is not this tool's to
-		// run in, and was a way past a harness's own path restrictions.
+		// run in, and was a way past a harness's own path restrictions. Checked before resolving:
+		// when that repository's configuration did not load, the call fell through to running in
+		// this one.
 		return nil, "", fmt.Errorf("cwd %q is in another repository than this server's; run boxer there instead", cwd)
 	}
+	e, err := s.Resolve(cwd, s.Harness, scope.Identity{})
 	if err == nil || cwd == "" {
 		return e, "", err
 	}
@@ -293,6 +363,15 @@ func (s *Server) resolve(cwd string) (*box.Env, string, error) {
 }
 
 func (s *Server) call(name string, args map[string]any) (text string, isErr bool) {
+	// A number where a string belongs was read as empty, and `command: 5` came back as "command
+	// (or task) is required".
+	for _, k := range []string{"cwd", "command", "task"} {
+		if v, ok := args[k]; ok && v != nil {
+			if _, isStr := v.(string); !isStr {
+				return k + " must be a string", true
+			}
+		}
+	}
 	cwd, _ := args["cwd"].(string)
 	cmd, _ := args["command"].(string)
 	start := time.Now()
@@ -307,6 +386,13 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 	e, note, err := s.resolve(cwd)
 	if err != nil {
 		return err.Error(), true
+	}
+	if e.HeldBack != "" {
+		defer func() {
+			if s.heldShown.CompareAndSwap(false, true) {
+				text = "boxer: warning: " + e.HeldBack + "\n" + text
+			}
+		}()
 	}
 	switch name {
 	case "boxer_status":
@@ -327,7 +413,7 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 			if u, ok := urls[g]; ok {
 				out += fmt.Sprintf("\nguest port %s: %s", g, u)
 			} else {
-				out += fmt.Sprintf("\nguest port %s: http://127.0.0.1:%s", g, ports[g])
+				out += fmt.Sprintf("\nguest port %s: %s", g, box.PortURL(m, e.Cfg.Network.Ports, g, ports[g]))
 			}
 		}
 		for _, g := range sortedKeys(urls) {
@@ -342,14 +428,22 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 		taskName, _ := args["task"].(string)
 		argv := []string{"sh", "-c", cmd}
 		var timeout time.Duration
+		var task config.Task
 		switch {
 		case taskName != "" && strings.TrimSpace(cmd) != "":
 			return "give command or task, not both", true
 		case taskName != "":
 			t, ok := e.Cfg.Tasks[taskName]
 			if !ok {
-				return fmt.Sprintf("no task named %q in boxer.toml; tasks: %s", taskName, strings.Join(e.Cfg.TaskNames(), ", ")), true
+				// The refusal `boxer run --task` prints, with a fix this tool can act on.
+				reason, fix := fmt.Sprintf("no task named %q in boxer.toml", taskName), "none declared; add a [tasks] table to boxer.toml"
+				if names := e.Cfg.TaskNames(); len(names) > 0 {
+					reason += "; it declares " + strings.Join(names, ", ")
+					fix = "call boxer_run with task set to one of: " + strings.Join(names, ", ")
+				}
+				return (&box.Error{Reason: reason, Cause: "NO_SUCH_TASK", Scope: e.Scope, Fix: fix}).Error(), true
 			}
+			task = t
 			argv = []string{"sh", "-c", t.Cmd}
 			if len(t.Env) > 0 {
 				pre := []string{"env"}
@@ -364,10 +458,13 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 		}
 		out := &headTail{max: outputCap}
 		e.Stderr = out
+		started := time.Now()
 		code, err := e.Run(argv, box.RunOpts{Stdin: strings.NewReader(""), Stdout: out, Stderr: out, Timeout: timeout, Task: taskName})
 		if err != nil {
 			return err.Error(), true
 		}
+		// The JUnit summary `boxer run` prints, from the task's reports or [results] auto.
+		code = e.WithTestResults(task, "", false, started, code, out)
 		return fmt.Sprintf("%s%s\n[exit %d]", note, strings.TrimRight(out.String(), "\n"), code), code != 0
 	default:
 		return "unknown tool " + name, true
@@ -415,6 +512,13 @@ func sortedKeys(m map[string]string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// otherRepository reports whether dir is inside a git repository other than the one this process
+// runs in. A path in no repository (a guest path, a plain directory) is not another repository.
+func otherRepository(dir string) bool {
+	g, err := scope.Detect(dir)
+	return err == nil && g.CommonDir != "" && !sameRepository(dir)
 }
 
 // sameRepository reports whether dir is in the repository this process runs in: the same git

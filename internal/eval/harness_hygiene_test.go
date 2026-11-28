@@ -63,6 +63,26 @@ func TestEveryHarnessRemovesItsScratchDirectory(t *testing.T) {
 	}
 }
 
+// The smoke suite and the eval runner make their own repositories with git, and a parent's
+// repository variables (`git bisect run`, a git hook, a `git -c`) sent their commits into the
+// boxer checkout: one run made it a bare repository. Both clear every one of them.
+func TestTheSuitesClearTheParentsGitVariables(t *testing.T) {
+	root := repoRootForHygiene(t)
+	for _, rel := range []string{"evals/smoke.sh", "cmd/boxer-eval/main.go"} {
+		b, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR",
+			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
+			"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} {
+			if !regexp.MustCompile(`\b` + v + `\b`).Match(b) {
+				t.Errorf("%s does not clear %s", rel, v)
+			}
+		}
+	}
+}
+
 func repoRootForHygiene(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()

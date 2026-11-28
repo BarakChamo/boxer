@@ -2,12 +2,17 @@ package box
 
 import (
 	"encoding/json"
-	"github.com/BarakChamo/boxer/internal/scope"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/BarakChamo/boxer/internal/config"
+	"github.com/BarakChamo/boxer/internal/junit"
+	"github.com/BarakChamo/boxer/internal/scope"
 	"github.com/BarakChamo/boxer/internal/sh"
 )
 
@@ -33,8 +38,8 @@ type RunRecord struct {
 	Tests *TestSummary `json:"tests,omitempty"`
 }
 
-// TestSummary is the part of a JUnit parse worth keeping in a record. It duplicates junit.Summary
-// rather than importing it, because internal/junit imports nothing and should keep it that way.
+// TestSummary is the part of a JUnit parse worth keeping in a record: junit.Summary without the
+// file lists, which are host paths and not worth keeping.
 type TestSummary struct {
 	Tests    int      `json:"tests"`
 	Failures int      `json:"failures"`
@@ -118,12 +123,18 @@ func AmendRunTests(key string, s *TestSummary) {
 // without buffering the whole stream and without delaying a single byte of it.
 //
 // ponytail: byte ring, not line-aware — a multi-byte rune can be cut at the boundary.
+//
+// It is locked: a run whose exec has not returned after a timeout's kill is given up on, and the
+// exec's copy can still be writing while the record reads it.
 type tail struct {
-	b []byte
-	n int
+	mu sync.Mutex
+	b  []byte
+	n  int
 }
 
 func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.b = append(t.b, p...)
 	if len(t.b) > t.n {
 		t.b = t.b[len(t.b)-t.n:]
@@ -131,7 +142,11 @@ func (t *tail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (t *tail) String() string { return string(t.b) }
+func (t *tail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.b)
+}
 
 // CommandLine renders argv as one shell line that means the same thing when run again. A record
 // that stored the joined argv of `sh -c "exit 4"` would replay as `sh -c sh -c exit 4`, which is
@@ -166,4 +181,62 @@ func gitState(root string) (head string, dirty bool) {
 type gitInfo struct {
 	head  string
 	dirty bool
+}
+
+// TestPatterns is where a run should look for reports: the flag, then the task's own list, then
+// the repository's [results] table. The first that names anything wins, because a caller that
+// passed --junit means that one.
+func TestPatterns(cfg config.Config, t config.Task, flagValue string) []string {
+	if flagValue != "" {
+		return strings.Split(flagValue, ",")
+	}
+	if len(t.JUnit) > 0 {
+		return t.JUnit
+	}
+	return cfg.Results.Auto
+}
+
+// WithTestResults summarises the run's JUnit reports on stderr, attaches them to the run record,
+// and decides the exit code. Parsing happens on the host: the worktree is mounted, so a report the
+// guest wrote under it is already a file here. `boxer run --task` and the MCP task run both use it,
+// so an agent gets the same summary through either.
+func (e *Env) WithTestResults(t config.Task, flagValue string, failFlag bool, started time.Time, code int, stderr io.Writer) int {
+	pats := TestPatterns(e.Cfg, t, flagValue)
+	if len(pats) == 0 {
+		return code
+	}
+	s, err := junit.Collect(e.Scope.Root, pats, started)
+	if err != nil {
+		fmt.Fprintf(stderr, "boxer: %v\n", err)
+		return code
+	}
+	for _, p := range s.Outside {
+		fmt.Fprintf(stderr, "boxer: warning: not reading test reports for pattern %q: it reaches outside the worktree; name a path inside it\n", p)
+	}
+	for _, f := range s.NotRegular {
+		fmt.Fprintf(stderr, "boxer: warning: skipped the test report %s: it is not a regular file\n", rel(e.Scope.Root, f))
+	}
+	for _, f := range s.TooLarge {
+		fmt.Fprintf(stderr, "boxer: warning: skipped the test report %s: it is larger than %d bytes\n", rel(e.Scope.Root, f), junit.MaxReportBytes)
+	}
+	if len(s.Files) == 0 {
+		return code
+	}
+	fmt.Fprintf(stderr, "boxer: %s\n", s.Line())
+	for i, name := range s.Failed {
+		if i == 10 {
+			fmt.Fprintf(stderr, "boxer:   … %d more\n", len(s.Failed)-10)
+			break
+		}
+		fmt.Fprintf(stderr, "boxer:   FAIL %s\n", name)
+	}
+	AmendRunTests(e.Scope.Key, &TestSummary{
+		Tests: s.Tests, Failures: s.Failures, Errors: s.Errors, Skipped: s.Skipped, Failed: s.Failed,
+	})
+	// Never replace a non-zero code with a different one: the command's own exit status is the
+	// more specific answer, and a caller keying off it would be misled.
+	if code == 0 && s.Bad() && (failFlag || e.Cfg.Results.FailOnTestFailures) {
+		return 1
+	}
+	return code
 }

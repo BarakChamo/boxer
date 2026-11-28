@@ -11,11 +11,17 @@ package install
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"syscall"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/BarakChamo/boxer/internal/bundle"
 	"github.com/BarakChamo/boxer/internal/config"
@@ -46,15 +52,284 @@ func mainRepo(root string) string {
 	return main
 }
 
-// Result reports what Install did. A write failure is kept here rather than returned at every
-// call site: the file writers are a long list of one-liners, and threading an error through each
-// of them buried the shape of the installer. The first failure stops the later writes and is
-// returned by Install, which is what matters — `boxer install` used to report success having
-// written nothing at all.
+// Result reports what Install did. A failure is kept here rather than returned at every call
+// site: the file writers are a long list of one-liners, and threading an error through each of
+// them buried the shape of the installer. The first failure stops the later steps and is returned
+// by Install, which is what matters — `boxer install` used to report success having written
+// nothing at all.
+//
+// The writers of an install only plan: commit writes once every file has been read and accepted.
+// A refusal part-way through (a malformed .mcp.json after .claude/settings.json was merged) used
+// to leave the files before it written, half an install the user then had to find and undo.
+//
+// Every change also records the file as it was, so a write that fails part-way (a read-only
+// directory, a full disk) puts back the ones before it, and `boxer install a b` can put back a's
+// files when b is refused. Uninstall changes files as it goes and rolls back the same way.
 type Result struct {
 	Written []string
 	Notes   []string
 	err     error
+	pending []write
+	undo    []saved
+	again   string // the command that retries this one, for a fix line
+}
+
+type write struct {
+	path string
+	data []byte
+	mode os.FileMode
+}
+
+// saved is a file as it was before this Result first changed it, and the directories that change
+// created. link is where path pointed when it was a symlink: data and mode are then the target's.
+// A directory uninstall removed is saved with dir set, so it comes back with its own mode.
+type saved struct {
+	path    string
+	data    []byte
+	mode    os.FileMode
+	existed bool
+	link    string
+	dir     bool
+	dirs    []string
+}
+
+func (r *Result) plan(path string, data []byte, mode os.FileMode) {
+	r.pending = append(r.pending, write{path, data, mode})
+}
+
+// commit writes what was planned, unless a step has failed. Every target is looked at before the
+// first write: opening a FIFO for writing waits for a reader that never comes, and a refusal found
+// half-way left the files before it written until rollback.
+func (r *Result) commit() error {
+	for _, w := range r.pending {
+		if r.err == nil {
+			r.keep(writable(w.path, r.retry()))
+		}
+	}
+	for _, w := range r.pending {
+		if r.err != nil {
+			break
+		}
+		if r.writeFile(w.path, w.data, w.mode) {
+			r.Written = append(r.Written, w.path)
+		}
+	}
+	r.pending = nil
+	return r.finish()
+}
+
+// finish puts back what this Result changed when a step failed, and returns that failure.
+func (r *Result) finish() error {
+	if r.err != nil {
+		r.Rollback()
+		r.Written = nil
+	}
+	return r.err
+}
+
+// save records path as it is now, the first time this Result is about to change it.
+func (r *Result) save(path string) {
+	for _, s := range r.undo {
+		if s.path == path {
+			return
+		}
+	}
+	s := saved{path: path}
+	// The mode of the file a symlink names, not the link's own: rollback chmods through the link,
+	// and gave a linked AGENTS.md's target the link's 0755.
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		s.link, _ = os.Readlink(path)
+	}
+	if fi, err := os.Stat(path); err == nil {
+		s.existed, s.mode = true, fi.Mode().Perm()
+		s.data, _ = config.ReadGuestFile(path, "", maxRead)
+	}
+	s.dirs = missingDirs(path)
+	r.undo = append(r.undo, s)
+}
+
+// missingDirs lists path's parent directories that do not exist yet, deepest first.
+func missingDirs(path string) []string {
+	var dirs []string
+	for d := filepath.Dir(path); d != filepath.Dir(d); d = filepath.Dir(d) {
+		if _, err := os.Lstat(d); err == nil {
+			break
+		}
+		dirs = append(dirs, d)
+	}
+	return dirs
+}
+
+// maxRead is the most boxer reads of any file it edits; a settings file or AGENTS.md larger than
+// this is not one.
+const maxRead = 32 << 20
+
+// readFile reads a file boxer is about to edit. A missing file is an error os.IsNotExist
+// recognises. Anything that is not a readable regular file is refused with the reason and a fix:
+// a FIFO hung install, uninstall and `integrations --json` until they were killed, and a symlink
+// loop or a directory came back as a bare system error.
+func readFile(path, again string) ([]byte, error) {
+	b, err := config.ReadGuestFile(path, "", maxRead)
+	if err == nil || os.IsNotExist(err) {
+		return b, err
+	}
+	if derr := dirInTheWay(path, again); derr != nil {
+		return nil, derr
+	}
+	if errors.Is(err, config.ErrNotRegular) {
+		return nil, notRegular(path, again)
+	}
+	if errors.Is(err, config.ErrTooLarge) {
+		return nil, fmt.Errorf("%s is larger than any file boxer edits (%d MB); not touching it\nfix: check that %s is the file you meant, move it aside if not, then run `%s` again", path, maxRead>>20, path, again)
+	}
+	return nil, fmt.Errorf("cannot read %s (%v); not touching it\nfix: make %s a readable file, or remove it (a symlink that points at itself is the usual cause of \"too many levels of symbolic links\"), then run `%s` again", path, err, path, again)
+}
+
+func notRegular(path, again string) error {
+	return fmt.Errorf("%s is not a regular file (a FIFO, socket or device); not touching it\nfix: remove or rename %s, then run `%s` again", path, path, again)
+}
+
+// peek reads a file for a check that only looks, such as `integrations`: nil when it cannot be
+// read, and never blocking on a FIFO.
+func peek(path string) []byte {
+	b, _ := config.ReadGuestFile(path, "", maxRead)
+	return b
+}
+
+// writable is nil when path can be written as a regular file: it is absent, a regular file, or a
+// symlink to one. A symlink to nothing is refused: writing through it created the file it names,
+// which uninstall could not tell from the user's, so it deleted the user's link and left boxer's
+// file.
+func writable(path, again string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil // absent; a parent in the way is reported by the write
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		if fi, err = os.Stat(path); os.IsNotExist(err) {
+			link, _ := os.Readlink(path)
+			return fmt.Errorf("%s is a symlink to %s, which does not exist; not writing through it\nfix: create the file it names, or remove the link, then run `%s` again", path, link, again)
+		} else if err != nil {
+			return fmt.Errorf("cannot follow the symlink at %s (%v); not touching it\nfix: point %s at a real file, or remove it, then run `%s` again", path, err, path, again)
+		}
+	}
+	if derr := dirInTheWay(path, again); derr != nil {
+		return derr
+	}
+	if !fi.Mode().IsRegular() {
+		return notRegular(path, again)
+	}
+	return nil
+}
+
+// render writes harness's published view into a new temporary directory, and returns it with the
+// function that removes it. An interrupt removes it as well: a deferred RemoveAll does not run when
+// SIGINT ends the process, and every interrupted install left a boxer-install-* directory behind.
+func render(harness, version, prefix string) (string, func(), error) {
+	tmp, err := os.MkdirTemp("", prefix)
+	if err != nil {
+		return "", nil, err
+	}
+	sigs, done := make(chan os.Signal, 1), make(chan struct{})
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		select {
+		case s := <-sigs:
+			_ = os.RemoveAll(tmp)
+			// With nothing listening any more, the signal's default action ends the process as it
+			// would have.
+			signal.Stop(sigs)
+			_ = syscall.Kill(os.Getpid(), s.(syscall.Signal))
+		case <-done:
+		}
+	}()
+	cleanup := func() {
+		signal.Stop(sigs)
+		close(done)
+		_ = os.RemoveAll(tmp)
+	}
+	if _, err := bundle.Render(harness, version, tmp); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return tmp, cleanup, nil
+}
+
+// writeFile writes path, having recorded what it was.
+func (r *Result) writeFile(path string, data []byte, mode os.FileMode) bool {
+	r.save(path)
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err == nil {
+		err = os.WriteFile(path, data, mode)
+	}
+	return r.changed(path, err)
+}
+
+// removeOne deletes path, having recorded what it was.
+func (r *Result) removeOne(path string) bool {
+	r.save(path)
+	return r.changed(path, os.Remove(path))
+}
+
+// changed keeps a failed change as the error, with the fix: a bare "permission denied" left the
+// reader with half an install and no next command.
+func (r *Result) changed(path string, err error) bool {
+	if err == nil {
+		return true
+	}
+	if derr := dirInTheWay(path, r.retry()); derr != nil {
+		r.keep(derr)
+	} else {
+		r.keep(fmt.Errorf("cannot change %s (%v); every file was put back as it was\nfix: make %s and its directory writable, then run `%s` again", path, err, path, r.retry()))
+	}
+	return false
+}
+
+// dirInTheWay is the refusal for a directory where boxer reads or writes a file, or nil: "make it
+// writable", the fix for every other failure, does nothing for a directory.
+func dirInTheWay(path, again string) error {
+	if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
+		return nil
+	}
+	return fmt.Errorf("%s is a directory where boxer expects a file; every file was put back as it was\nfix: remove or rename the directory at %s, then run `%s` again", path, path, again)
+}
+
+func (r *Result) retry() string {
+	if r.again == "" {
+		return "the command"
+	}
+	return r.again
+}
+
+// Rollback puts back every file this Result changed, newest first, and removes the directories
+// its changes created.
+func (r *Result) Rollback() {
+	for i := len(r.undo) - 1; i >= 0; i-- {
+		s := r.undo[i]
+		if s.dir {
+			// Chmod as well: Mkdir applies the umask, and a 0700 .claude/agents came back 0755.
+			_ = os.MkdirAll(s.path, s.mode)
+			_ = os.Chmod(s.path, s.mode)
+			continue
+		}
+		// A removed link comes back as the link, not as a copy of its target in its place.
+		if fi, err := os.Lstat(s.path); s.link != "" && (err != nil || fi.Mode()&os.ModeSymlink == 0) {
+			_ = os.Remove(s.path)
+			_ = os.MkdirAll(filepath.Dir(s.path), 0o755)
+			_ = os.Symlink(s.link, s.path)
+		}
+		if s.existed {
+			_ = os.MkdirAll(filepath.Dir(s.path), 0o755)
+			_ = os.WriteFile(s.path, s.data, s.mode)
+			_ = os.Chmod(s.path, s.mode) // WriteFile keeps the mode of a file that is there
+		} else if s.link == "" {
+			_ = os.Remove(s.path)
+		}
+		for _, d := range s.dirs {
+			_ = os.Remove(d) // only an empty one goes
+		}
+	}
+	r.undo = nil
 }
 
 // keep records the first failure.
@@ -66,26 +341,23 @@ func (r *Result) keep(err error) {
 
 // Install writes harness's project-level configuration under root.
 func Install(harness string, cfg config.Config, version, root string) (Result, error) {
-	tmp, err := os.MkdirTemp("", "boxer-install-")
+	tmp, cleanup, err := render(harness, version, "boxer-install-")
 	if err != nil {
 		return Result{}, err
 	}
-	defer os.RemoveAll(tmp) //nolint:errcheck // cleanup of a temporary; nothing can act on the failure
-	if _, err := bundle.Render(harness, version, tmp); err != nil {
-		return Result{}, err
-	}
-	r := &Result{}
+	defer cleanup()
+	r := &Result{again: "boxer install " + harness}
 	toolMode := cfg.Mode == "tool"
 	ns, _, hooks, skill, agents, server := parts(tmp, harness)
 	switch harness {
 	case "claude-code":
-		if err := r.mergeJSON(filepath.Join(root, ".claude", "settings.json"), func(m map[string]any) {
-			mergeHooks(m, hooks["hooks"])
+		if err := r.mergeJSON(filepath.Join(root, ".claude", "settings.json"), func(m map[string]any) error {
+			return mergeHooks(m, hooks["hooks"])
 		}); err != nil {
 			return *r, err
 		}
-		if err := r.mergeJSON(filepath.Join(root, ".mcp.json"), func(m map[string]any) {
-			setIn(m, "mcpServers", "boxer", server)
+		if err := r.mergeJSON(filepath.Join(root, ".mcp.json"), func(m map[string]any) error {
+			return setIn(m, "mcpServers", "boxer", server)
 		}); err != nil {
 			return *r, err
 		}
@@ -111,19 +383,31 @@ func Install(harness string, cfg config.Config, version, root string) (Result, e
 			"Add the run tool to .codex/config.toml:\n  [mcp_servers.boxer]\n  command = \"boxer\"\n  args = [\"mcp\", \"--harness\", \"codex\"]")
 	case "gemini-cli":
 		ext := readJSON(filepath.Join(tmp, "gemini-extension.json"))
-		if err := r.mergeJSON(filepath.Join(root, ".gemini", "settings.json"), func(m map[string]any) {
-			mergeHooks(m, hooks["hooks"])
+		if err := r.mergeJSON(filepath.Join(root, ".gemini", "settings.json"), func(m map[string]any) error {
+			if err := mergeHooks(m, hooks["hooks"]); err != nil {
+				return err
+			}
 			if servers, ok := ext["mcpServers"].(map[string]any); ok {
-				setIn(m, "mcpServers", "boxer", servers["boxer"])
+				if err := setIn(m, "mcpServers", "boxer", servers["boxer"]); err != nil {
+					return err
+				}
 			}
 			if toolMode {
-				tools, _ := m["tools"].(map[string]any)
-				if tools == nil {
-					tools = map[string]any{}
+				tools, err := object(m, "tools", "tools")
+				if err != nil {
+					return err
+				}
+				// A list of names, or absent: anything else was dropped when boxer wrote its own
+				// list over it.
+				if ex, ok := tools["exclude"]; ok {
+					if list, isList := ex.([]any); !isList || len(toStrings(ex)) != len(list) {
+						return fmt.Errorf("%q is %s, where boxer expects a list of tool names", "tools.exclude", kind(ex))
+					}
 				}
 				tools["exclude"] = appendOnce(toStrings(tools["exclude"]), "run_shell_command")
 				m["tools"] = tools
 			}
+			return nil
 		}); err != nil {
 			return *r, err
 		}
@@ -131,25 +415,29 @@ func Install(harness string, cfg config.Config, version, root string) (Result, e
 	case "opencode":
 		r.copy(filepath.Join(ns, "plugins", "boxer.ts"), filepath.Join(root, ".opencode", "plugins", "boxer.ts"))
 		oc := readJSON(filepath.Join(ns, "opencode.json"))
-		if err := r.mergeJSON(filepath.Join(root, "opencode.json"), func(m map[string]any) {
-			if _, ok := m["$schema"]; !ok {
+		_, statErr := os.Stat(opencodeConfig(root))
+		if err := r.mergeJSON(opencodeConfig(root), func(m map[string]any) error {
+			// The schema line only in a file boxer starts: added to the user's own file, even an
+			// empty `{}`, it was the one line uninstall could not take back out.
+			if os.IsNotExist(statErr) {
 				m["$schema"] = oc["$schema"]
 			}
 			if mcp, ok := oc["mcp"].(map[string]any); ok {
-				setIn(m, "mcp", "boxer", mcp["boxer"])
+				return setIn(m, "mcp", "boxer", mcp["boxer"])
 			}
+			return nil
 		}); err != nil {
 			return *r, err
 		}
 		r.appendSection(filepath.Join(root, "AGENTS.md"), agents)
 	case "grok":
-		if err := r.mergeJSON(filepath.Join(root, ".grok", "hooks", "boxer.json"), func(m map[string]any) {
-			mergeHooks(m, hooks["hooks"])
+		if err := r.mergeJSON(filepath.Join(root, ".grok", "hooks", "boxer.json"), func(m map[string]any) error {
+			return mergeHooks(m, hooks["hooks"])
 		}); err != nil {
 			return *r, err
 		}
-		if err := r.mergeJSON(filepath.Join(root, ".mcp.json"), func(m map[string]any) {
-			setIn(m, "mcpServers", "boxer", server)
+		if err := r.mergeJSON(filepath.Join(root, ".mcp.json"), func(m map[string]any) error {
+			return setIn(m, "mcpServers", "boxer", server)
 		}); err != nil {
 			return *r, err
 		}
@@ -160,8 +448,8 @@ func Install(harness string, cfg config.Config, version, root string) (Result, e
 		r.appendSection(filepath.Join(root, "AGENTS.md"), agents)
 		r.Notes = append(r.Notes, "pi loads project extensions after the project is trusted; for a one-off run use `pi -e .pi/extensions/boxer.ts`.")
 	case "kimi":
-		if err := r.mergeJSON(filepath.Join(root, ".kimi-code", "mcp.json"), func(m map[string]any) {
-			setIn(m, "mcpServers", "boxer", server)
+		if err := r.mergeJSON(filepath.Join(root, ".kimi-code", "mcp.json"), func(m map[string]any) error {
+			return setIn(m, "mcpServers", "boxer", server)
 		}); err != nil {
 			return *r, err
 		}
@@ -182,7 +470,8 @@ func Install(harness string, cfg config.Config, version, root string) (Result, e
 	default:
 		return *r, fmt.Errorf("no project-level install for %q; use `boxer package %s` and follow its README", harness, harness)
 	}
-	return *r, r.err
+	err = r.commit()
+	return *r, err
 }
 
 // User writes the user-level configuration files that orchestrators seed their managed harness
@@ -192,20 +481,17 @@ func User(harness string, cfg config.Config, version string) (Result, error) {
 	if err := userDirFor(harness); err != nil {
 		return Result{}, err
 	}
-	tmp, err := os.MkdirTemp("", "boxer-install-")
+	tmp, cleanup, err := render(harness, version, "boxer-install-")
 	if err != nil {
 		return Result{}, err
 	}
-	defer os.RemoveAll(tmp) //nolint:errcheck // cleanup of a temporary; nothing can act on the failure
-	if _, err := bundle.Render(harness, version, tmp); err != nil {
-		return Result{}, err
-	}
-	r := &Result{}
+	defer cleanup()
+	r := &Result{again: "boxer install " + harness + " --user"}
 	_, _, hooks, skill, _, server := parts(tmp, harness)
 	switch harness {
 	case "claude-code":
-		if err := r.mergeJSON(filepath.Join(claudeHome(), "settings.json"), func(m map[string]any) {
-			mergeHooks(m, hooks["hooks"])
+		if err := r.mergeJSON(filepath.Join(claudeHome(), "settings.json"), func(m map[string]any) error {
+			return mergeHooks(m, hooks["hooks"])
 		}); err != nil {
 			return *r, err
 		}
@@ -215,8 +501,26 @@ func User(harness string, cfg config.Config, version string) (Result, error) {
 		if err != nil {
 			return *r, err
 		}
-		if err := r.replaceBlock(filepath.Join(codexHome(), "config.toml"), blockStart, blockEnd, block); err != nil {
+		path := filepath.Join(codexHome(), "config.toml")
+		if err := r.replaceBlock(path, blockStart, blockEnd, block); err != nil {
 			return *r, err
+		}
+		// boxer's [[hooks.<Event>]] tables cannot join a user's own [hooks.PreToolUse] or an
+		// inline `hooks = {}`, and Codex refuses a config.toml that does not parse. The parser
+		// lets an inline table be extended, which TOML forbids, so that case is looked for in
+		// the top-level keys, above the first table.
+		out := string(r.pending[len(r.pending)-1].data)
+		top := stripBlock(out, blockStart, blockEnd)
+		if loc := regexp.MustCompile(`(?m)^\s*\[`).FindStringIndex(top); loc != nil {
+			top = top[:loc[0]]
+		}
+		var probe map[string]any
+		_, err = toml.Decode(out, &probe)
+		if err == nil && regexp.MustCompile(`(?m)^\s*hooks\s*=`).MatchString(top) {
+			err = fmt.Errorf("hooks is an inline table, which cannot be extended")
+		}
+		if err != nil {
+			return Result{}, fmt.Errorf("%s: adding boxer's hooks would not be valid TOML (%v); not touching it\nfix: merge these into your own hooks tables by hand:\n%s", path, err, block)
 		}
 		r.Notes = append(r.Notes, "User-level hooks need no project trust and ride along when an orchestrator copies config.toml into a managed CODEX_HOME (Paperclip).")
 	case "copilot":
@@ -224,13 +528,13 @@ func User(harness string, cfg config.Config, version string) (Result, error) {
 		// directory, which `-p` mode does not grant, so boxer's row is the user layer:
 		// ${COPILOT_HOME:-~/.copilot}/hooks/boxer.json, the skill, and the MCP entry.
 		home := copilotHome()
-		if err := r.mergeJSON(filepath.Join(home, "hooks", "boxer.json"), func(m map[string]any) {
-			mergeHooks(m, hooks["hooks"])
+		if err := r.mergeJSON(filepath.Join(home, "hooks", "boxer.json"), func(m map[string]any) error {
+			return mergeHooks(m, hooks["hooks"])
 		}); err != nil {
 			return *r, err
 		}
-		if err := r.mergeJSON(filepath.Join(home, "mcp-config.json"), func(m map[string]any) {
-			setIn(m, "mcpServers", "boxer", server)
+		if err := r.mergeJSON(filepath.Join(home, "mcp-config.json"), func(m map[string]any) error {
+			return setIn(m, "mcpServers", "boxer", server)
 		}); err != nil {
 			return *r, err
 		}
@@ -241,7 +545,8 @@ func User(harness string, cfg config.Config, version string) (Result, error) {
 	default:
 		return *r, fmt.Errorf("no user-level install for %q; user-level layers exist for claude-code, codex and copilot", harness)
 	}
-	return *r, r.err
+	err = r.commit()
+	return *r, err
 }
 
 // parts locates one harness's pieces in its rendered view: the extension directory, its hooks
@@ -338,81 +643,122 @@ func codexHooksTOML(hooks any) (string, error) {
 // replaceBlock writes block into path, replacing the text between a previous start and end
 // marker or appending.
 func (r *Result) replaceBlock(path, blockStart, blockEnd, block string) error {
-	cur, _ := os.ReadFile(path)
+	cur, err := readFile(path, r.retry())
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	s := string(cur)
+	// The block takes the file's line endings: a CRLF config.toml got an LF block.
+	nl := lineEnding(cur)
+	block = strings.ReplaceAll(block, "\n", nl)
 	if i := strings.Index(s, blockStart); i >= 0 {
 		if j := strings.Index(s[i:], blockEnd); j >= 0 {
 			// The end marker and its newline; a file whose marker is its last byte (an editor
 			// that strips the final newline) has no newline to skip, and slicing past it panicked.
 			end := i + j + len(blockEnd)
-			if end < len(s) && s[end] == '\n' {
-				end++
+			if strings.HasPrefix(s[end:], nl) {
+				end += len(nl)
+			} else if end == len(s) {
+				block = strings.TrimSuffix(block, nl) // and keeps none
 			}
 			s = s[:i] + block + s[end:]
 		} else {
 			// Everything after the start marker would go, and what follows it is someone's.
-			return fmt.Errorf("%s has boxer's start marker but not its end marker (%q); restore the end marker or remove boxer's block by hand", path, strings.TrimSpace(blockEnd))
+			return fmt.Errorf("%s has boxer's start marker but not its end marker (%q); not touching it\nfix: restore the end marker, or remove boxer's block from %s by hand", path, strings.TrimSpace(blockEnd), path)
 		}
+	} else if strings.Contains(s, blockEnd) {
+		// The start marker was deleted by hand: appending would leave the old block's body in
+		// place and add a second one after it.
+		return fmt.Errorf("%s has boxer's end marker but not its start marker (%q); not touching it\nfix: remove what is left of boxer's block from %s by hand, then run `%s` again", path, strings.TrimSpace(blockStart), path, r.retry())
 	} else {
 		if len(s) > 0 && !strings.HasSuffix(s, "\n") {
-			s += "\n"
+			// A file without a final newline keeps none: the block goes on lines of its own and
+			// leaves off its last newline, so uninstall can give back the same bytes.
+			s += nl
+			block = strings.TrimSuffix(block, nl)
 		}
 		if len(s) > 0 {
-			s += "\n"
+			s += nl
 		}
 		s += block
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
-		return err
-	}
-	r.Written = append(r.Written, path)
+	r.plan(path, []byte(s), 0o644)
 	return nil
-}
-
-// marshalJSON indents like the files people write and leaves &, < and > as they are. Go's default
-// escapes them as \u0026 and friends, which is valid JSON and a noisy diff on every committed
-// settings file boxer touches.
-func marshalJSON(v any) []byte {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(v)
-	return bytes.TrimRight(buf.Bytes(), "\n")
 }
 
 // --- helpers --------------------------------------------------------------------------------
 
+// lineEnding is the line ending boxer writes into b: CRLF when every line of b ends in one, and LF
+// otherwise. A file with mixed endings gets LF on boxer's lines, rather than CRLF on every line
+// boxer lays out, and its own lines keep theirs.
+func lineEnding(b []byte) string {
+	if n := bytes.Count(b, []byte("\r\n")); n > 0 && n == bytes.Count(b, []byte("\n")) {
+		return "\r\n"
+	}
+	return "\n"
+}
+
 func readJSON(path string) map[string]any {
 	m := map[string]any{}
-	if b, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(b, &m)
-	}
+	_ = json.Unmarshal(peek(path), &m)
 	return m
 }
 
-func (r *Result) mergeJSON(path string, edit func(map[string]any)) error {
-	m := map[string]any{}
-	if b, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(b))) > 0 {
-		// Whether it parsed, not whether it had keys: `{}` is an object, and refusing it as "not
-		// JSON" made `boxer install` fail on a settings file a tool had just created.
-		if err := json.Unmarshal(b, &m); err != nil || m == nil {
-			return fmt.Errorf("%s exists but is not a JSON object; not touching it", path)
+// mergeJSON plans path rewritten with edit applied, keeping the file as written everywhere edit
+// did not change it (jsonedit.go).
+func (r *Result) mergeJSON(path string, edit func(map[string]any) error) error {
+	path = realPath(path)
+	f, m, err := readJSONFile(path, r.retry())
+	if err != nil {
+		return err
+	}
+	if err := edit(m); err != nil {
+		return fmt.Errorf("%s: %v; boxer will not replace a value it does not own\nfix: change that value in %s to the type boxer expects, or move it out of the way, then run `%s` again", path, err, path, r.retry())
+	}
+	r.plan(path, f.bytes(m), 0o644)
+	return nil
+}
+
+// object returns m[key] when it is an object, a new one when key is absent, and an error naming
+// what is there otherwise. boxer adds its entries to an object, and replacing a list, a string or
+// null there with one, as install did, deleted the user's value without a word.
+func object(m map[string]any, key, where string) (map[string]any, error) {
+	v, ok := m[key]
+	if !ok {
+		return map[string]any{}, nil
+	}
+	if o, ok := v.(map[string]any); ok {
+		return o, nil
+	}
+	return nil, fmt.Errorf("%q is %s, where boxer expects an object", where, kind(v))
+}
+
+// kind names a JSON value's type for a refusal.
+func kind(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case []any:
+		return "a list"
+	case string:
+		return "a string"
+	case bool:
+		return "true or false"
+	case map[string]any:
+		return "an object"
+	}
+	return "a number"
+}
+
+// opencodeConfig is the OpenCode config file to merge into: opencode.jsonc when that is the one
+// the repository has, so a second opencode.json does not appear beside it.
+func opencodeConfig(root string) string {
+	if _, err := os.Stat(filepath.Join(root, "opencode.json")); os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(root, "opencode.jsonc")); err == nil {
+			return filepath.Join(root, "opencode.jsonc")
 		}
 	}
-	edit(m)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	b := marshalJSON(m)
-	if err := os.WriteFile(path, append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	r.Written = append(r.Written, path)
-	return nil
+	return filepath.Join(root, "opencode.json")
 }
 
 // mergeHooksFile adds boxer's hooks to a harness's hooks file and keeps whatever the user already
@@ -422,41 +768,45 @@ func (r *Result) mergeHooksFile(path string, hooks map[string]any) {
 	if r.err != nil {
 		return
 	}
-	if err := r.mergeJSON(path, func(m map[string]any) { mergeHooks(m, hooks["hooks"]) }); err != nil {
+	if err := r.mergeJSON(path, func(m map[string]any) error { return mergeHooks(m, hooks["hooks"]) }); err != nil {
 		r.keep(err)
 	}
 }
 
-// mergeHooks puts boxer's hook groups in m["hooks"], event by event, in place of whatever boxer
-// installed there before: its entries are taken out of every group, the user's are kept, and this
-// release's groups are added. A second install changes nothing, and an upgrade whose matcher
-// changed ("Bash" to "Bash|Monitor") replaces the old group instead of adding a second one that
-// ran the hook twice for every Bash command.
-func mergeHooks(m map[string]any, ours any) {
-	existing, _ := m["hooks"].(map[string]any)
-	if existing == nil {
-		existing = map[string]any{}
+// mergeHooks puts boxer's hook groups in m["hooks"] in place of whatever boxer installed there
+// before: its entries are taken out of every group of every event, the user's are kept, and this
+// release's groups are added. A second install changes nothing, an upgrade whose matcher changed
+// ("Bash" to "Bash|Monitor") replaces the old group instead of adding a second one that ran the
+// hook twice for every Bash command, and an event an older release hooked and this one does not
+// (DSH's SessionStart) loses boxer's group instead of keeping it.
+func mergeHooks(m map[string]any, ours any) error {
+	existing, err := object(m, "hooks", "hooks")
+	if err != nil {
+		return err
 	}
-	for event, groups := range ours.(map[string]any) {
-		var cur []any
-		for _, g := range asSlice(existing[event]) {
-			if g = withoutBoxerHooks(g); g != nil {
-				cur = append(cur, g)
+	for event := range ours.(map[string]any) {
+		if v, ok := existing[event]; ok {
+			if _, ok := v.([]any); !ok {
+				return fmt.Errorf("%q is %s, where boxer expects a list of hook groups", "hooks."+event, kind(v))
 			}
 		}
-		cur = append(cur, groups.([]any)...)
-		existing[event] = cur
+	}
+	stripBoxerHooks(existing)
+	for event, groups := range ours.(map[string]any) {
+		existing[event] = append(asSlice(existing[event]), groups.([]any)...)
 	}
 	m["hooks"] = existing
+	return nil
 }
 
-func setIn(m map[string]any, section, key string, v any) {
-	s, _ := m[section].(map[string]any)
-	if s == nil {
-		s = map[string]any{}
+func setIn(m map[string]any, section, key string, v any) error {
+	s, err := object(m, section, section)
+	if err != nil {
+		return err
 	}
 	s[key] = v
 	m[section] = s
+	return nil
 }
 
 // copyTree copies a published directory verbatim, executable bits included: the skill's scripts
@@ -485,19 +835,17 @@ func (r *Result) copy(src, dst string) {
 		if st, serr := os.Stat(src); serr == nil && st.Mode()&0o111 != 0 {
 			mode = 0o755
 		}
-		err = os.MkdirAll(filepath.Dir(dst), 0o755)
-	}
-	if err == nil {
-		err = os.WriteFile(dst, b, mode)
 	}
 	if err != nil {
 		r.keep(err)
 		return
 	}
-	r.Written = append(r.Written, dst)
+	r.plan(dst, b, mode)
 }
 
-const sectionMarker = "# boxer sandbox"
+// sectionMarker is the release line under the heading of boxer's instruction section. The heading
+// alone matched a user's own "## boxer sandbox tips", and install then skipped the section.
+const sectionMarker = "<!-- boxer_version: "
 
 // appendSection appends the rendered instruction file to dst unless dst already carries it.
 func (r *Result) appendSection(dst, src string) {
@@ -509,21 +857,36 @@ func (r *Result) appendSection(dst, src string) {
 		r.keep(err)
 		return
 	}
-	cur, _ := os.ReadFile(dst)
-	if strings.Contains(string(cur), sectionMarker) {
-		// Installed content is never edited in place: `doctor` reports drift and a re-install by
-		// hand is the fix, because this file belongs to the repository, not to boxer.
-		return
-	}
-	sep := ""
-	if len(cur) > 0 && !strings.HasSuffix(string(cur), "\n\n") {
-		sep = "\n\n"
-	}
-	if err := os.WriteFile(dst, append(append(cur, []byte(sep)...), body...), 0o644); err != nil {
+	cur, err := readFile(dst, r.retry())
+	if err != nil && !os.IsNotExist(err) {
 		r.keep(err)
 		return
 	}
-	r.Written = append(r.Written, dst)
+	// The section takes the file's line endings, so a CRLF file stays one and uninstall finds it.
+	if bytes.Contains(cur, []byte("\r\n")) {
+		body = bytes.ReplaceAll(body, []byte("\n"), []byte("\r\n"))
+	}
+	if s := string(cur); strings.Contains(s, sectionMarker) {
+		// boxer's section, from this release or another, is replaced where it is: an install that
+		// skipped it left a stale section that `integrations` told the user to fix with this very
+		// command. The rest of the file is the repository's and is not touched.
+		i, end := findSection(s)
+		if i < 0 {
+			r.Notes = append(r.Notes, fmt.Sprintf("%s has a boxer section whose heading, release line or last line (%q) was edited, so it was left as it is; remove it by hand and run `%s` again.", dst, strings.TrimSpace(sectionLast), r.retry()))
+		} else if s[i:end] != string(body) {
+			r.plan(dst, []byte(s[:i]+string(body)+s[end:]), 0o644)
+		}
+		return
+	}
+	// Always the same separator, so removeSection takes back exactly what was added: skipping it
+	// for a file that already ended in a blank line made uninstall eat that blank line.
+	sep := ""
+	if bytes.Contains(cur, []byte("\r\n")) {
+		sep = "\r\n\r\n"
+	} else if len(cur) > 0 {
+		sep = "\n\n"
+	}
+	r.plan(dst, append(append(cur, []byte(sep)...), body...), 0o644)
 }
 
 // Drift lists the installed files under root whose bytes differ from what this binary would
@@ -531,14 +894,11 @@ func (r *Result) appendSection(dst, src string) {
 // installed file in place, and a mismatch means the repository was configured by another release
 // (R-PKG-9).
 func Drift(root, version string) []string {
-	tmp, err := os.MkdirTemp("", "boxer-drift-")
+	tmp, cleanup, err := render(bundle.Package, version, "boxer-drift-")
 	if err != nil {
 		return nil
 	}
-	defer os.RemoveAll(tmp) //nolint:errcheck // cleanup of a temporary; nothing can act on the failure
-	if _, err := bundle.Render(bundle.Package, version, tmp); err != nil {
-		return nil
-	}
+	defer cleanup()
 	var stale []string
 	for _, dir := range []string{".claude/skills/boxer", ".agents/skills/boxer"} {
 		stale = append(stale, treeDrift(filepath.Join(tmp, "skills", "boxer"), root, dir)...)
@@ -548,7 +908,7 @@ func Drift(root, version string) []string {
 		{"GEMINI.md", "AGENTS.md"},
 		{"AGENTS.md", "AGENTS.md"},
 	} {
-		cur, err := os.ReadFile(filepath.Join(root, f[0]))
+		cur, err := config.ReadGuestFile(filepath.Join(root, f[0]), "", maxRead)
 		if err != nil {
 			continue
 		}
@@ -561,6 +921,7 @@ func Drift(root, version string) []string {
 		if f[1] == "AGENTS.md" && !strings.Contains(string(cur), sectionMarker) {
 			continue
 		}
+		cur = bytes.ReplaceAll(cur, []byte("\r\n"), []byte("\n")) // a CRLF file's section is the same section
 		if !bytes.Contains(cur, bytes.TrimSpace(want)) {
 			stale = append(stale, f[0])
 		}
@@ -582,7 +943,7 @@ func treeDrift(src, root, dir string) []string {
 		}
 		rel, _ := filepath.Rel(src, p)
 		want, _ := os.ReadFile(p)
-		got, gerr := os.ReadFile(filepath.Join(root, dir, rel))
+		got, gerr := config.ReadGuestFile(filepath.Join(root, dir, rel), "", maxRead)
 		if gerr != nil || !bytes.Equal(want, got) {
 			stale = append(stale, filepath.Join(dir, rel))
 		}

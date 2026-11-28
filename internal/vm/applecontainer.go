@@ -1,9 +1,11 @@
 package vm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -34,6 +36,7 @@ func NewApple() Apple { return Apple{Bin: "container"} }
 var (
 	_ Backend  = Apple{}
 	_ Declarer = Apple{}
+	_ Puller   = Apple{}
 )
 
 func (a Apple) Name() string { return "container" }
@@ -178,6 +181,9 @@ func (a Apple) Create(s CreateSpec) error {
 	// The same sleeping shell docker gets, and for the same reason: boxer runs the `start` list
 	// itself, so the image's own entrypoint must not also run.
 	args = append(args, s.Image, "sh", "-c", "while :; do sleep 3600; done")
+	if err := portsInUse(s.Ports); err != nil {
+		return err
+	}
 	_, err := a.output(args...)
 	return err
 }
@@ -211,6 +217,15 @@ func (a Apple) Stop(name string) error {
 	return err
 }
 
+// Pull makes image present, asking the registry only when it is not here already.
+func (a Apple) Pull(image string) error {
+	if _, err := a.output("image", "inspect", image); err == nil {
+		return nil
+	}
+	_, err := a.output("image", "pull", image)
+	return err
+}
+
 func (a Apple) Delete(name string) error {
 	_, err := a.output("delete", "--force", name)
 	if IsNotFound(err) {
@@ -223,7 +238,7 @@ func (a Apple) Exec(o ExecOpts, argv ...string) (int, error) {
 	// -i for the same reason docker gets it: without it stdin is closed, and `boxer run -- wc -l`
 	// reads nothing from a pipe.
 	args := []string{"exec", "-i", "-e", InsideEnv + "=1"}
-	if o.TTY {
+	if o.TTY && stdinIsTerminal(o.Stdin) {
 		args = append(args, "-t")
 	}
 	if o.User != "" {
@@ -244,6 +259,9 @@ func (a Apple) Exec(o ExecOpts, argv ...string) (int, error) {
 	}
 	args = append(args, secretArgs...)
 	args = append(args, o.Name)
+	if o.TTY && !stdinIsTerminal(o.Stdin) { // container refuses -t then too (ENOTTY): see guestPTY
+		argv = guestPTY(argv)
+	}
 	// Not with a terminal: `timeout` runs the command in a process group of its own, out of the
 	// terminal's foreground, and an interactive program stops on its first read.
 	if o.Timeout > 0 && !o.TTY {
@@ -265,37 +283,67 @@ func (a Apple) Exec(o ExecOpts, argv ...string) (int, error) {
 	// A timeout kills the CLI, but a process it left holding stdout would keep Wait blocked until
 	// that process exited; WaitDelay bounds the wait so the timeout actually returns.
 	cmd.WaitDelay = 2 * time.Second
-	stdout, head := streams(o.Stdout, o.Stderr)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.Stdin, stdout, head
-	if err := cmd.Start(); err != nil {
-		return 127, err
-	}
+	// Listening before the CLI starts: a signal in between would otherwise be missed, and Apple's
+	// CLI would then wait on the command for good.
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigs)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	for {
-		select {
-		case s := <-sigs:
-			_ = cmd.Process.Signal(s)
-		case err := <-done:
-			var ee *exec.ExitError
-			if asExitError(err, &ee) && ee.ExitCode() < 0 {
-				return 1, killedCLI(cmd.Path, ee)
-			}
-			if asExitError(err, &ee) {
-				if rerr := runtimeFailure(a, ee.ExitCode(), head, map[int][]string{1: appleOwnErrors}, classifyApple); rerr != nil {
-					return ee.ExitCode(), rerr
-				}
-				return ee.ExitCode(), nil
-			}
-			if err != nil {
-				return 1, err
-			}
-			return 0, nil
+	var stderr io.Writer
+	if o.Stderr != nil {
+		stderr = xpcFilter{o.Stderr}
+	}
+	stdout, head := streams(o.Stdout, stderr)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.Stdin, stdout, head
+	// boxer never passes the signal to this CLI, but a Ctrl-C at a terminal reaches it anyway, with
+	// the rest of the foreground process group. It cannot pass the signal on: it prints "failed to
+	// send signal: ... missing signal in xpc message", which xpcFilter drops since boxer stops the
+	// command itself, and keeps waiting on the guest command, which kept boxer waiting with it.
+	// With no Interrupt to stop the command, the CLI is ended after the grace instead.
+	interrupt := o.Interrupt
+	if interrupt == nil {
+		interrupt = func(os.Signal) {}
+	}
+	if err := cmd.Start(); err != nil {
+		return 127, err
+	}
+	err = waitCLI(cmd, sigs, interrupt)
+	var ee *exec.ExitError
+	if asExitError(err, &ee) && ee.ExitCode() < 0 {
+		return 1, killedCLI(cmd.Path, ee)
+	}
+	if asExitError(err, &ee) {
+		if rerr := runtimeFailure(a, ee.ExitCode(), head, map[int][]string{1: appleOwnErrors}, classifyApple); rerr != nil {
+			return ee.ExitCode(), rerr
+		}
+		return ee.ExitCode(), nil
+	}
+	if err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
+// xpcFilter drops the line Apple's CLI prints when a terminal's signal reaches it and it cannot
+// pass it on. The line is about the CLI's plumbing, not the command, and boxer has stopped the
+// command another way.
+type xpcFilter struct{ w io.Writer }
+
+func (f xpcFilter) Write(p []byte) (int, error) {
+	if !bytes.Contains(p, []byte("missing signal in xpc message")) {
+		return f.w.Write(p)
+	}
+	var kept []byte
+	for _, line := range bytes.SplitAfter(p, []byte("\n")) {
+		if !bytes.HasPrefix(line, []byte("failed to send signal:")) || !bytes.Contains(line, []byte("missing signal in xpc message")) {
+			kept = append(kept, line...)
 		}
 	}
+	if len(kept) > 0 {
+		if _, err := f.w.Write(kept); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
 }
 
 // appleOwnErrors are the starts of the container CLI's own error lines: "Error: get failed: ..."

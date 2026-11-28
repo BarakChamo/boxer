@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,5 +62,19 @@ func TestDoctorStaysQuietWhenShimsAreNotInPlay(t *testing.T) {
 	}
 	if w := loginShellDemotesShims(nil); w != "" {
 		t.Errorf("warned with no environment at all: %s", w)
+	}
+}
+
+// A configuration that does not load is reported in --json with the cause the docs name, through
+// box.Resolve's wrapper, so an agent can tell it apart from a missing runtime.
+func TestErrorRowCarriesConfigInvalid(t *testing.T) {
+	err := &box.ConfigError{Err: &config.Error{Reason: "boxer.toml: memory = \"4BIG\"", Fix: "correct memory"}}
+	row := errorRow(err)["error"]
+	if row.Cause != "CONFIG_INVALID" || row.Fix != "correct memory" || strings.HasPrefix(row.Reason, "boxer:") {
+		t.Errorf("got %+v", row)
+	}
+	// scope is on every refusal, empty when there is none; 1.4.2 printed it here too.
+	if b, _ := json.Marshal(errorRow(err)); !strings.Contains(string(b), `"scope":{"key":""`) {
+		t.Errorf("CONFIG_INVALID refusal has no scope: %s", b)
 	}
 }

@@ -30,6 +30,8 @@ type devcontainer struct {
 	// secrets are env names whose value is the host's own variable of that name, taken out of
 	// env: env is baked into the environment pack and passed as KEY=VALUE.
 	secrets []string
+	// localEnv names every other host variable a ${localEnv:...} read, for the trust step.
+	localEnv []string
 
 	Image                string `json:"image"`
 	InitializeCommand    any    `json:"initializeCommand"`
@@ -76,11 +78,13 @@ type devcontainer struct {
 // DevcontainerFiles are the two standard locations, in the order the specification gives them.
 var DevcontainerFiles = []string{".devcontainer/devcontainer.json", ".devcontainer.json"}
 
-// findDevcontainer returns the first devcontainer file under root, or "".
-func findDevcontainer(root string) string {
+// findDevcontainer returns the first devcontainer file under root, or "". Anything at the path
+// counts, so a directory or a FIFO there is refused when it is read, as one at boxer.toml is,
+// rather than skipped without a word.
+func findDevcontainer(root string, read reader) string {
 	for _, rel := range DevcontainerFiles {
 		p := filepath.Join(root, rel)
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+		if _, err := read(p, root); !os.IsNotExist(err) {
 			return p
 		}
 	}
@@ -90,14 +94,14 @@ func findDevcontainer(root string) string {
 // mergeDevcontainer reads path and fills in anything boxer.toml has not already set. It is the
 // lowest layer on purpose: a repository that says both means the boxer file, which is the only
 // way to override a devcontainer value you disagree with.
-func (c *Config) mergeDevcontainer(path, workspace string) error {
-	raw, err := os.ReadFile(path)
+func (c *Config) mergeDevcontainer(path, root, workspace string, hostEnv func(string) (string, bool), read reader) error {
+	raw, err := read(path, root)
 	if err != nil {
 		return err
 	}
 	// Editors on Windows save a byte-order mark, which JSON does not allow and VS Code accepts.
 	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
-	d, unresolved, err := decodeDevcontainer(stripJSONComments(raw), workspace, c.MountAt)
+	d, unresolved, err := decodeDevcontainer(stripJSONComments(raw), workspace, c.MountAt, hostEnv)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
@@ -153,7 +157,13 @@ func (c *Config) mergeDevcontainer(path, workspace string) error {
 	// only one there is. Comparing against Defaults() is the honest test for that; an empty string
 	// is not, because these keys have non-empty defaults.
 	set("mount_at", c.MountAt != Defaults().MountAt, func() {
-		if d.WorkspaceFolder != "" {
+		// A folder name with a space in it is ordinary on the host and not a path boxer can mount
+		// at, so it falls back to the default rather than refusing the whole file.
+		switch prev := c.MountAt; {
+		case d.WorkspaceFolder == "":
+		case !mountable(d.WorkspaceFolder):
+			c.Warnings = append(c.Warnings, fmt.Sprintf("%s: workspaceFolder %q is not a path boxer mounts at; using %s (set mount_at in boxer.toml to choose)", path, d.WorkspaceFolder, prev))
+		default:
 			c.MountAt = d.WorkspaceFolder
 		}
 	})
@@ -176,6 +186,7 @@ func (c *Config) mergeDevcontainer(path, workspace string) error {
 			c.Secrets = append(c.Secrets, n)
 		}
 	}
+	c.LocalEnv = d.localEnv
 	set("network", len(c.Network.Ports) > 0, func() { c.Network.Ports = d.ports() })
 	// A label is the name a person gave the port, which is exactly what its URL should be called.
 	set("urls", len(c.URLs.Names) > 0, func() {
@@ -503,37 +514,21 @@ func firstNonEmptyString(vals ...string) string {
 // What boxer cannot know on the host — ${containerEnv:X} outside remoteEnv, ${devcontainerId} — is
 // reported by name, and an env value or mount that still depends on one is dropped rather than
 // passed on half-substituted: a missing variable is a clearer failure than a wrong one.
-func decodeDevcontainer(raw []byte, workspace, defaultMountAt string) (devcontainer, []string, error) {
+//
+// Every other host variable read is recorded by name. Code in the sandbox can write this file,
+// and a value read from the host here reaches the guest (env, setup, an image name), so the names
+// are part of what `boxer trust` approves; until it does, the trust step reads the file again
+// with hostEnv reporting every variable unset.
+func decodeDevcontainer(raw []byte, workspace, defaultMountAt string, hostEnv func(string) (string, bool)) (devcontainer, []string, error) {
 	var tree map[string]any
 	if err := json.Unmarshal(raw, &tree); err != nil {
 		return devcontainer{}, nil, err
 	}
-	local := map[string]string{
-		"localWorkspaceFolder":         workspace,
-		"localWorkspaceFolderBasename": filepath.Base(workspace),
-	}
-	// containerWorkspaceFolder is workspaceFolder, which may itself use the local variables.
-	cwf := defaultMountAt
-	if wf, ok := tree["workspaceFolder"].(string); ok && wf != "" {
-		cwf, _ = substitute(wf, local, nil)
-	}
-	vars := map[string]string{"containerWorkspaceFolder": cwf, "containerWorkspaceFolderBasename": path.Base(cwf)}
-	for k, v := range local {
-		vars[k] = v
-	}
-	// containerEnv is resolved first, so remoteEnv can refer to it — the one place the
-	// specification allows ${containerEnv:...}, and the only one boxer can answer from the file.
-	containerEnv := map[string]string{}
-	if ce, ok := tree["containerEnv"].(map[string]any); ok {
-		for k, v := range ce {
-			if s, ok := v.(string); ok {
-				containerEnv[k], _ = substitute(s, vars, nil)
-			}
-		}
-	}
 	// "GITHUB_TOKEN": "${localEnv:GITHUB_TOKEN}" is how a devcontainer passes a host secret. As
 	// env it went into the environment pack and onto the command line; as a secret it is read
-	// from the host when a command runs, by name. Other host values are reported, not moved.
+	// from the host when a command runs, by name, and `secrets` has its own place in the trust
+	// step. It is taken out before anything is resolved, so it is not also a value read here.
+	// Other host values are reported, not moved.
 	var secrets, hostValues []string
 	for _, key := range []string{"containerEnv", "remoteEnv"} {
 		m, _ := tree[key].(map[string]any)
@@ -551,6 +546,34 @@ func decodeDevcontainer(raw []byte, workspace, defaultMountAt string) (devcontai
 		}
 	}
 	sort.Strings(secrets)
+	read := map[string]bool{}
+	lookup := func(name string) (string, bool) {
+		read[name] = true
+		return hostEnv(name)
+	}
+	local := map[string]string{
+		"localWorkspaceFolder":         workspace,
+		"localWorkspaceFolderBasename": filepath.Base(workspace),
+	}
+	// containerWorkspaceFolder is workspaceFolder, which may itself use the local variables.
+	cwf := defaultMountAt
+	if wf, ok := tree["workspaceFolder"].(string); ok && wf != "" {
+		cwf, _ = substitute(wf, local, nil, lookup)
+	}
+	vars := map[string]string{"containerWorkspaceFolder": cwf, "containerWorkspaceFolderBasename": path.Base(cwf)}
+	for k, v := range local {
+		vars[k] = v
+	}
+	// containerEnv is resolved first, so remoteEnv can refer to it — the one place the
+	// specification allows ${containerEnv:...}, and the only one boxer can answer from the file.
+	containerEnv := map[string]string{}
+	if ce, ok := tree["containerEnv"].(map[string]any); ok {
+		for k, v := range ce {
+			if s, ok := v.(string); ok {
+				containerEnv[k], _ = substitute(s, vars, nil, lookup)
+			}
+		}
+	}
 	missing := map[string]map[string]bool{}
 	for key, v := range tree {
 		var inGuest map[string]string
@@ -558,7 +581,7 @@ func decodeDevcontainer(raw []byte, workspace, defaultMountAt string) (devcontai
 			inGuest = containerEnv
 		}
 		tree[key] = walkStrings(v, func(s string) string {
-			out, bad := substitute(s, vars, inGuest)
+			out, bad := substitute(s, vars, inGuest, lookup)
 			for _, b := range bad {
 				if missing[key] == nil {
 					missing[key] = map[string]bool{}
@@ -618,6 +641,10 @@ func decodeDevcontainer(raw []byte, workspace, defaultMountAt string) (devcontai
 	var d devcontainer
 	err = json.Unmarshal(b, &d)
 	d.secrets = secrets
+	for n := range read {
+		d.localEnv = append(d.localEnv, n)
+	}
+	sort.Strings(d.localEnv)
 	return d, notes, err
 }
 
@@ -643,17 +670,17 @@ var (
 	unresolvedVar = regexp.MustCompile(`\$\{(containerEnv:[^}]*|devcontainerId)\}`)
 )
 
-// substitute resolves one string. localEnv (and its older spelling env) reads the host
-// environment, with the specification's optional default; containerEnv reads guestEnv when there
+// substitute resolves one string. localEnv (and its older spelling env) reads hostEnv, with the
+// specification's optional default; containerEnv reads guestEnv when there
 // is one. Anything else it does not know is returned in bad and left in place.
-func substitute(s string, vars, guestEnv map[string]string) (string, []string) {
+func substitute(s string, vars, guestEnv map[string]string, hostEnv func(string) (string, bool)) (string, []string) {
 	var bad []string
 	out := varRef.ReplaceAllStringFunc(s, func(ref string) string {
 		m := varRef.FindStringSubmatch(ref)
 		kind, name, def := m[1], m[2], m[3]
 		switch kind {
 		case "localEnv", "env":
-			if v, ok := os.LookupEnv(name); ok {
+			if v, ok := hostEnv(name); ok {
 				return v
 			}
 			return def

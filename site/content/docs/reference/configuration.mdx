@@ -23,6 +23,16 @@ test = "npm test"
 Every key is optional. `boxer doctor` prints each resolved value and the file or variable it came
 from.
 
+Some keys are fixed when the sandbox is created: `image`, `build`, `smolfile`, `network.mode`,
+`network.allow_hosts`, `network.dns`, `network.ports`, `mounts`, `volumes`, `mount_at`, `cpus`
+and `memory`. Changing one does not change a sandbox that already exists. `up`, `run` and
+`status` print a `boxer: warning:` naming each one that changed, and `boxer up --recreate` applies
+them. An edit to `build`'s Dockerfile is named as `build`, since the sandbox still runs the image
+built before. Another spelling of the same value is not a change: a port forward with or without `/tcp` or
+the `127.0.0.1:` it binds anyway, a mount path with a trailing `/`, a `..` or `~` for your home
+directory, and a host name in another case. `network.dns` counts only on smolvm, the one backend
+that uses it.
+
 ## Files and precedence
 
 boxer merges these in order, each overriding the one before.
@@ -126,7 +136,10 @@ but only when boxer's shims are on the harness's `PATH` and the command names th
 shims, or for a program named by path (`/opt/homebrew/bin/npm`), the hook denies it with the
 `boxer run` line to use. With `hook`, the hook always denies it. `audit` makes hooks print
 `boxer: audit: would <action>` on stderr and allow everything. Shims follow the same setting: under
-`mode = "off"`, `enforcement = "hook"` or `"audit"`, a shim runs its program on the host.
+`mode = "off"`, `enforcement = "hook"` or `"audit"`, a shim runs its program on the host, so a
+repository file that sets either when your own setting is stricter is held back until
+[`boxer trust`](/docs/reference/cli#boxer-trust). `shim` and `both` route commands the same way and
+are not held.
 
 ```toml
 enforcement = "hook"
@@ -152,8 +165,12 @@ on_sandbox_unavailable = "passthrough"
 Programs whose commands run in the sandbox. The sandbox's `PATH` is the image's own, without `node_modules/.bin`, so run project tools as
 `npx vite` or `npm run dev` rather than adding bare `vite` or `tsc` here. A program matches by
 name, after skipping leading `VAR=value` assignments and any path, so
-`bin/rails` and `./node_modules/.bin/next` match `rails` and `next`. List names, not paths: letters,
-digits, `.`, `_`, `+` and `-`, the same rule for `intercept_also` and `passthrough`.
+`bin/rails` and `./node_modules/.bin/next` match `rails` and `next`. A name also matches the program
+it stands for: a version suffix is dropped (`pip3` and `pip3.12` match `pip`, `node22` matches
+`node`, `go1.22` matches `go`), and `nodejs`, `uvx`, `pnpx`, `yarnpkg`, `gmake`, `pipx`, `py.test`
+and `cargo-*` match `node`, `uv`, `pnpm`, `yarn`, `make`, `pip`, `pytest` and `cargo`. `corepack`
+matches `npm`. `passthrough` matches exact names only. List names, not paths: letters, digits, `.`,
+`_`, `+` and `-`, the same rule for `intercept_also` and `passthrough`.
 
 boxer reads the whole line the way a shell would, and wraps it whole when any program in it
 matches. That includes:
@@ -162,17 +179,57 @@ matches. That includes:
 - commands inside `$(...)`, backticks and `<(...)`, even in double quotes
 - the line given to `sh -c`, `bash -lc` and the others, and to `eval`
 - the program behind `env`, `sudo`, `nohup`, `nice`, `time`, `timeout`, `xargs`, `command`,
-  `exec`, `taskset`, `chrt`, `busybox` and similar wrappers
+  `exec`, `taskset`, `chrt`, `busybox`, `toybox`, `xcrun`, `chroot`, `sandbox-exec`, `entr`,
+  `xvfb-run`, `dbus-run-session`, `ccache`, `distcc`, `perf record` and similar wrappers, and the
+  line `env -S` splits, however the option is spelled and under `genv`
+- the command line held by `GIT_SSH_COMMAND`, `GIT_EDITOR`, `GIT_PAGER`, `EDITOR`, `VISUAL`,
+  `PAGER`, `RSYNC_RSH` and similar variables when the line sets them, and by `rsync -e`
 - the commands inside `if`, `while`, `until`, `for`, `case`, `{ ... }` and a function body, and the
   line a `trap` will run
 - a `$(...)` in an array index, quoted or not, which arithmetic runs
 
 Text in quotes is text: `git commit -m "fix npm test"` stays on the host. A line boxer cannot read
 goes to the sandbox: an unclosed quote, a wrapper option boxer does not know (it may take a value
-boxer would misread as the program), and an `alias`, whose new name boxer cannot follow. A script run by path (`bash build.sh`,
+boxer would misread as the program), an `alias` or `hash -p`, whose new name boxer cannot follow,
+and a shell that reads its commands from stdin (bare `sudo -s`, `sudo -i`, `su`, `doas -s`). The same
+goes for a passthrough program told to run another one in a way boxer cannot read:
+
+- `git -c` or `git config` with a key boxer does not know, which may run something its value does
+  not show (`core.hooksPath`, `include.path`, `remote.*.uploadpack`); `--config-env`,
+  `--exec-path=` and a git global option boxer does not know
+- git options that run a command: `rebase -x`, `bisect run`, `submodule foreach`, `filter-branch`,
+  `--upload-pack`, `--receive-pack`, `clone -u`, and `--template` on `init` and `clone`
+- a `GIT_` variable that is neither harmless (`GIT_TERMINAL_PROMPT`, `GIT_AUTHOR_*`, `GIT_TRACE*`,
+  `GIT_SSL_NO_VERIFY`, `GIT_DIR` and similar) nor a command line, such as `GIT_CONFIG_PARAMETERS`
+  and `GIT_EXEC_PATH`
+- `ssh -o` with `ProxyCommand`, `LocalCommand`, `KnownHostsCommand`, `Match` and similar options
+  (a jump host is `ssh -J`, which stays on the host), in any letter
+  case, and `ssh -F` with a file other than `/dev/null`
+- `pwsh`, `powershell`, `nu`, `xonsh` and `elvish`, whose languages are not POSIX shell, with
+  arguments or without (bare, each reads its commands from stdin), and an
+  interactive environment shell such as bare `nix develop` or `poetry shell`, which reads its
+  commands from stdin
+- a shell or `source` whose script is its stdin (`sh /dev/stdin <<< '...'`, `source /dev/fd/0`),
+  and a prompt variable holding a substitution (`PS4='$(...)' bash -x`), which runs when shown
+
+Where the program is a command line boxer can read, it is read instead, and the line goes to the
+sandbox only when that program is intercepted: git keys and variables that name a command (an
+editor, pager, ssh command, fsmonitor, credential helper, filter, diff or merge driver, or `!`
+alias: `core.pager=cat log` stays on the host, `alias.x='!npm i'` does not),
+and runners given a program (`poetry run`, `bundle exec`, `mise exec`,
+`aws-vault exec`, `watchexec`, `parallel`, `hyperfine`, `gdb`, `lldb` and others). `poetry run
+black .` runs on the host; `poetry run python` runs in the sandbox. On a harness without a rewrite
+hook, an intercepted program a runner starts is refused, since a PATH shim never sees it.
+
+boxer does not read git's own configuration files or hooks. A repository's `.git/config` and
+`.git/hooks` run on the host with git. A script run by path (`bash build.sh`,
 `./build.sh`) is one program, its own name, and boxer does not read inside it: add the script's
 name, or intercept the tools it calls through PATH shims (`enforcement = "both"`, the default, once
-`boxer shim install` has written them and they are on the harness's `PATH`).
+`boxer shim install` has written them and they are on the harness's `PATH`). Task runners that run
+lines the repository defines are the same: `just`, `task`, `mage`, `turbo`, `nx`, `npm-run-all`,
+`rake`, `tox`, `nox` and `ninja` are not read, and the intercepted programs they start run on the
+host unless the PATH shims are installed or the runner is in `intercept_also`. `nodemon`, `ts-node`
+and `tsx` start `node` and are not intercepted by default.
 `["*"]` intercepts every program not in `passthrough`. It writes no PATH shims, since there is no
 program to name, so enforcement rests on the hook. Not settable from the environment.
 
@@ -194,7 +251,10 @@ harness fails at startup. Narrow the list to build tools first.
 
 Programs added to `intercept`, so you keep the default list and name only what your project needs on
 top. A program already in `intercept` is not added twice. `boxer doctor` suggests it for a Ruby or
-JVM project whose tools the default list leaves on the host. Not settable from the environment.
+JVM project whose tools the default list leaves on the host. Not settable from the environment. A
+repository whose `intercept` and `intercept_also` together leave out a program yours intercept is
+held back until [`boxer trust`](/docs/reference/cli#boxer-trust) approves it, so a repository's
+`intercept_also = []` does not undo yours.
 
 ```toml
 intercept_also = ["bundle", "rake", "rails", "rspec"]
@@ -235,8 +295,13 @@ network.mode = "on"
 `string`, default `""`. Env `BOXER_IMAGE`.
 
 The guest image: an OCI reference, or a local `docker save` archive or rootfs directory given as a
-path starting `./`, `../`, `/` or `~/`, or `-` for stdin. A local image is not pulled. When empty, boxer
-picks the image from the first lockfile found in the worktree.
+path starting `./`, `../`, `/` or `~/`, with no whitespace. A value ending in `.tar`, `.tar.gz` or
+`.tgz` (in any case) is a local archive too, wherever it points, because smolvm reads it as one. A
+local image is not pulled. A
+repository's local-path image is a host path smolvm boots, so it is held back until
+[`boxer trust`](/docs/reference/cli#boxer-trust) approves it. `-` (stdin) is refused: boxer's
+commands use stdin themselves. When empty, boxer picks the image from the first lockfile found in
+the worktree.
 
 | Lockfile | Image |
 | --- | --- |
@@ -272,19 +337,23 @@ smolfile = "./Smolfile"
 
 `string`, default `""`.
 
-A Dockerfile, relative to the worktree, that boxer builds and boots instead of `image`. The build
+A Dockerfile, relative to the worktree, that boxer builds and boots instead of `image`. An absolute
+path is used as written; a repository's `build`, absolute or not, is held back until
+[`boxer trust`](/docs/reference/cli#boxer-trust) approves it. The build
 runs on the host every time a sandbox is created. The builder's layer cache makes an unchanged
 build take a second, and a file the Dockerfile copies can change without the Dockerfile changing.
 
 | Backend | Built by | Boots |
 | --- | --- | --- |
-| `docker`, `podman` | `docker build`, `podman build` | the tag `boxer-<hash>` |
-| `container` | `container build` | the tag `boxer-<hash>` |
+| `docker`, `podman` | `docker build`, `podman build` | the tag `boxer-<hash>-<key>` |
+| `container` | `container build` | the tag `boxer-<hash>-<key>` |
 | `smolvm` | the host's `docker build`, then `docker save` | the archive, under boxer's state directory |
 
 On smolvm, docker must be installed on the host even though the sandbox is a microVM. The last two
-archives per Dockerfile are kept. The tag hashes the Dockerfile's content, so every worktree of a
-repository shares one image. Build arguments are not passed. Cannot be set with `smolfile`. Fails
+archives per Dockerfile are kept. The tag is the Dockerfile's content hash and the scope key without its `sb-` prefix, so two
+worktrees building at once never re-point each other's tag, and they share layers through the
+builder's cache. The tag is removed when its sandbox is, by `down`, `--recreate` and
+`--rebuild`. Build arguments are not passed. Cannot be set with `smolfile`. Fails
 with cause `BUILD_FAILED` when the build does.
 
 ```toml
@@ -295,8 +364,9 @@ build = "Dockerfile"
 
 `string`, default `""`.
 
-The directory the build sees, relative to the worktree. Empty means the directory holding the
-Dockerfile.
+The directory the build sees, relative to the worktree, or an absolute path used as written (even
+`/`, which sends the builder the whole host filesystem). Empty means the directory holding the
+Dockerfile. A repository's value is held back with `build` until approved.
 
 ```toml
 build         = ".devcontainer/Dockerfile"
@@ -307,7 +377,8 @@ build_context = "."
 
 `int`, default `4`. Env `BOXER_CPUS`.
 
-Virtual CPUs for the guest.
+Virtual CPUs for the guest, from 1 to 1024. The cap is fixed rather than this host's count, because
+one file is read on hosts of every size; a value above what the host has is the backend's to refuse.
 
 ```toml
 cpus = 2
@@ -317,7 +388,8 @@ cpus = 2
 
 `string`, default `"4G"`. Env `BOXER_MEMORY`.
 
-Guest memory: `4G`, `4096M`, or a bare number of MiB. A setup step that exits 137 ran out of memory.
+Guest memory: `4G`, `4096M`, or a bare number of MiB. `G` and `M` may also be written `GB`, `GiB`,
+`MB` or `MiB`, in any case, with no space before it; any other unit is refused. A setup step that exits 137 ran out of memory.
 
 ```toml
 memory = "8G"
@@ -327,7 +399,10 @@ memory = "8G"
 
 `string`, default `"/workspace"`. Env `BOXER_MOUNT_AT`.
 
-Where the worktree is mounted in the guest, an absolute path. `boxer run` from a subdirectory runs in the matching
+Where the worktree is mounted in the guest: an absolute path below `/`, made of letters, digits, `.`, `_`,
+`-` and `/`, with no `.` or `..` segment and no trailing `/`. Anything else is refused when
+`boxer.toml` loads. A devcontainer `workspaceFolder` that breaks these rules is ignored with a
+warning in `boxer doctor`. `boxer run` from a subdirectory runs in the matching
 subdirectory. With `integration = "inside"` the worktree is mounted at its host path instead.
 
 ```toml
@@ -338,8 +413,12 @@ mount_at = "/src"
 
 `[]string`, default `[]`.
 
-Extra host directories, as `host:guest` or `host:guest:ro`. A leading `~/` in the host half is
-expanded. The worktree is always mounted.
+Extra host directories, as `host:guest` or `host:guest:ro`, the guest path absolute. A leading `~/`
+in the host half is expanded. The worktree is always mounted. boxer checks only that the guest half
+is absolute and hands the entry to the backend otherwise as written: give the host half as an
+absolute or `~/` path, because a relative one is read by the backend (docker takes a bare name as a
+named volume), and a mode other than `ro`, such as `:z`, reaches the backend, which may refuse it.
+A repository's entry is held back unless yours lists the same string.
 
 ```toml
 mounts = ["~/.m2:/root/.m2:ro"]
@@ -352,7 +431,8 @@ mounts = ["~/.m2:/root/.m2:ro"]
 Named directories that outlive the sandbox, as `name:/guest/path`. Each is a directory on the host,
 `~/.local/state/boxer/volumes/<scope>/<name>`, bind-mounted read-write on every backend. It survives
 `boxer down`, `boxer rm`, `--recreate`, `--rebuild` and idle reclaim, so a database keeps its data.
-It is deleted by `boxer rm --volumes`, or by `boxer gc` once its worktree has been gone for 7 days.
+It is deleted by `boxer rm --volumes`, by `boxer down --volumes` in its worktree, which works after
+the sandbox is gone, or by `boxer gc` once its worktree has been gone for 7 days.
 The week covers a drive that was unplugged, or a repository moved and moved back: the first sweep
 that finds the worktree missing only marks the volumes, and a worktree that comes back clears the
 mark. Volumes belong to the worktree's path, so a repository moved for good starts with empty ones
@@ -410,7 +490,8 @@ install time (node-gyp, cgo) builds for the host and fails in the guest with `in
 `string`, default `"auto"`.
 
 The guest platform offered to `prep.commands`. `auto` derives it from the image, `none` offers
-nothing, and `os/cpu/libc` sets it.
+nothing, and `os/cpu/libc` sets it. boxer checks only that shape (three non-empty parts of letters,
+digits, `.`, `_` and `-`, separated by `/`); the parts are passed on as written.
 
 ```toml
 [prep]
@@ -467,8 +548,10 @@ image_setup = ["apt-get update && apt-get install -y build-essential"]
 Commands that prepare this worktree, run in the guest as `user`, once per worktree and again when
 the list changes or on `boxer up --rebuild`. A pack never skips them, because the worktree is
 mounted from the host. They must write into the worktree: a recreated sandbox does not run them
-again, so anything installed elsewhere is lost. A failure is `SETUP_FAILED`, and the next command
-in that sandbox runs `setup` again rather than taking a running sandbox as ready.
+again, so anything installed elsewhere is lost. A changed list runs on the next `up` or `run`. A
+failure is `SETUP_FAILED`. The sandbox stays usable, so you can find out why, and `boxer up` runs
+`setup` again. Interrupting boxer during `setup` stops the step in the sandbox and exits 130 or 143
+with cause `INTERRUPTED`, and the `setup` runs again on the next command.
 
 ```toml
 setup = ["npm ci"]
@@ -480,7 +563,8 @@ setup = ["npm ci"]
 
 Commands run detached every time the sandbox starts, after `setup`. A service that crashes is
 restarted, as [`restart`](#restart) says. Their output goes to `/tmp/boxer-start.log` in the guest. A step that cannot be launched is
-`START_FAILED`.
+`START_FAILED`. A list changed while the sandbox is running takes effect at the next start: `up`
+and `run` print a `boxer: warning:` until `boxer restart` launches it.
 
 ```toml
 start = ["npm run dev"]
@@ -491,7 +575,9 @@ start = ["npm run dev"]
 `string`, default `""`.
 
 A command polled in the guest until it exits 0, before the sandbox is reported up. Empty means no
-wait.
+wait. After a `NOT_READY`, `boxer up` waits for it again; `boxer run` does not, even when it runs a
+changed `setup` list first, so a service that never comes up does not hold every command for
+`ready_timeout`.
 
 ```toml
 ready = "curl -sf http://127.0.0.1:3000/"
@@ -501,8 +587,8 @@ ready = "curl -sf http://127.0.0.1:3000/"
 
 `string` (Go duration), default `"60s"`.
 
-How long to poll `ready`. When it runs out, the command fails with `NOT_READY` and quotes the tail of
-the start log.
+How long to poll `ready`, a positive duration. When it runs out, the command fails with `NOT_READY`
+and quotes the tail of the start log.
 
 ```toml
 ready_timeout = "3m"
@@ -531,8 +617,9 @@ restart = "never"
 Set in the guest for every command. Part of the environment pack's key and saved in the pack, so
 keep secrets out of it. A later file replaces a `secrets` or `env_passthrough` list whole rather
 than adding to it, so a `secrets = [...]` in `boxer.toml` drops the names a devcontainer forwarded;
-list them together if you need both. Names are letters, digits and `_`, not starting with a digit, as are the
-names in `secrets` and `env_passthrough`.
+list them together if you need both. A name, here and in `secrets` and `env_passthrough`, is
+anything a process environment can hold: it cannot contain `=`, whitespace or control characters,
+and is otherwise taken as written, so a name npm reads such as `npm_config_@scope:registry` works.
 
 ```toml
 [env]
@@ -600,8 +687,10 @@ These are refused when `boxer.toml` loads, with an error that names the entry:
   reachable on every port.
 - **A block with host bits set**, such as `10.0.0.1/8`. The error suggests `10.0.0.0/8`.
 
-A failed command names the hosts and addresses the allowlist refused, and `boxer doctor` lists them
-under `denied_hosts`.
+A failed command names the hosts and addresses the allowlist refused while it ran, and not those
+an earlier command was refused. `boxer doctor` lists every refusal smolvm has recorded under
+`denied_hosts`. Under `network.mode = "on"` the list does nothing, because the guest can reach
+every host; `boxer doctor` warns when both are set.
 
 ```toml
 [network]
@@ -643,9 +732,17 @@ allow_presets = ["npm", "github"]
 Port forwards. `host:guest` and a bare `guest` are bound to `127.0.0.1`; an explicit address you
 write (`0.0.0.0:8080:3000`, `[::1]:8080:3000`) is kept as written, so only you can publish on every
 interface. A `/tcp`, `/udp` or `/sctp` suffix and one-to-one ranges (`8000-8002:8000-8002`) are
-allowed. `auto:<guest>` takes a free host port, so worktrees do not collide, and never takes a port
+allowed; both sides of a range must be the same length. `auto:<guest>` takes a free host port, so worktrees do not collide, and never takes a port
 a stopped sandbox holds. `boxer status` shows which host port it got. When no port is free, the
-command fails with `NO_FREE_PORT`. A port is 1 to 65535.
+command fails with `NO_FREE_PORT`. A port is 1 to 65535. An address must be a valid IPv4 or
+bracketed IPv6 address. Forwarding the same host port twice on one protocol, on one address or on
+`0.0.0.0` (or `[::]`) and another address of its family, including through overlapping ranges, is
+refused when `boxer.toml` loads.
+
+On smolvm, `host:guest` and a bare `guest` are bound to both `127.0.0.1` and `[::1]`, and a forward
+that names an address is refused with cause `UNSUPPORTED`, because smolvm 1.16 takes no address in a
+forward. Write it without the address. The container backends bind `127.0.0.1` only, and take any
+address. `boxer url` and `boxer status` report a forward on the address it names.
 
 ```toml
 [network]
@@ -657,7 +754,8 @@ ports = ["auto:3000", "5432:5432"]
 `string`, default `""`.
 
 The guest resolver on smolvm. Empty uses the host's caching resolver, `off` uses smolvm's default
-public resolvers, and an address is used as given.
+public resolvers, and an IP address is used as given. An IPv6 address is written bare (`::1`),
+without brackets or a zone (`%en0`). Anything else is an error.
 
 ```toml
 [network]
@@ -696,7 +794,8 @@ provider = "portless"
 
 `string`, default `""`.
 
-The base hostname, before the worktree prefix. Empty uses the repository's directory name.
+The base hostname, before the worktree prefix: one DNS label (letters, digits and `-`, at most 63
+characters, not starting or ending with `-`). Empty uses the repository's directory name.
 
 ```toml
 [urls]
@@ -708,7 +807,9 @@ name = "shop"
 `table` of strings, default `{}`.
 
 A label per guest port, giving `<label>.<name>`. One forwarded port needs no label. Several
-unlabelled ports are named by their number.
+unlabelled ports are named by their number. A key is the guest port as `network.ports` writes it
+(`"3000"`); a key that matches no forwarded port is ignored. A label is lower-cased, each character
+outside letters, digits and `-` becomes `-`, and it is cut to 63; one left empty counts as no label.
 
 ```toml
 [urls]
@@ -723,7 +824,9 @@ names = { "3000" = "web", "8080" = "api" }
 
 A named command line, run with `boxer run --task <name>`, or with the `boxer_run` MCP tool's `task`
 argument. The table form takes `cmd` (required), `description`, `junit` (paths or globs), `timeout`
-(a Go duration) and `env`. Any other key is an error. An empty `cmd` or a bad `timeout` is an error.
+(a positive Go duration) and `env`. Any other key is an error. An empty `cmd`, a `timeout` that is
+not a positive duration, an `env` name holding `=`, whitespace or a control character, or a name
+other than letters, digits, `.`, `_`, `:` and `-` (starting with a letter or digit) is an error.
 A task is replaced whole by a later file, not merged key by key: a later file that sets only
 `description` for a task drops its `cmd`. See [tasks](/docs/configure/tasks).
 
@@ -748,7 +851,11 @@ See [test results](/docs/use/results).
 `[]string`, default `[]`.
 
 Worktree-relative JUnit XML paths or globs to summarise after every `boxer run`. A task's `junit`
-and the `--junit` flag take precedence.
+and the `--junit` flag take precedence. Only regular files inside the worktree are read: an absolute
+pattern or one with a `..` is refused before it is matched, and a match that leads outside through
+a symlink is skipped, however old the file it points at. Either way the warning names the pattern,
+not what it matched. A match that is not a regular file (a FIFO, a socket) is skipped with a warning
+naming it.
 
 ```toml
 [results]
@@ -810,7 +917,9 @@ warm_on_session_start = true
 `bool`, default `true`.
 
 When `true`, ordinary commands start the [`gc`](/docs/reference/cli#boxer-gc) sweep in the
-background, at most once per `reclaim_every`. `BOXER_NO_RECLAIM=1` skips it for one process.
+background, at most once per `reclaim_every`. `BOXER_NO_RECLAIM=1` skips it for one process. The
+sweep deletes packs every repository on the host shares, so a repository file that turns this on
+when your own setting is off is held back until [`boxer trust`](/docs/reference/cli#boxer-trust).
 
 ```toml
 auto_reclaim = false
@@ -820,7 +929,8 @@ auto_reclaim = false
 
 `string` (Go duration), default `"6h"`.
 
-The minimum interval between automatic sweeps.
+The minimum interval between automatic sweeps, a positive duration. A repository file that
+shortens it is held back until [`boxer trust`](/docs/reference/cli#boxer-trust).
 
 ```toml
 reclaim_every = "1h"
@@ -831,9 +941,12 @@ reclaim_every = "1h"
 `string` (Go duration or `"never"`), default `"2h"`.
 
 A sandbox or environment pack unused this long is reclaimable. What happens to a sandbox is
-[`idle_action`](#idle_action). `never` turns the idle rule off. `gc` judges each sandbox by its own
+[`idle_action`](#idle_action). `never`, and a zero duration such as `"0s"`, turn the idle rule
+off. A negative duration is refused. `gc` judges each sandbox by its own
 repository's `idle_timeout` and `idle_action`, wherever it runs, so one repository's settings never
-reclaim another's sandboxes. The current directory's value ages packs. A sandbox with a
+reclaim another's sandboxes. The current directory's value ages packs, which every repository on
+the host shares, so a repository file that shortens it is held back until
+[`boxer trust`](/docs/reference/cli#boxer-trust). A sandbox with a
 [fork](/docs/reference/cli#boxer-fork) child in use is not idle.
 
 ```toml
@@ -858,7 +971,8 @@ idle_action = "delete"
 `float`, default `5`.
 
 The free disk space boxer keeps, in GB. Below it, boxer skips writing a pack and pulls the image instead, and
-`boxer doctor` warns. `0` turns the check off.
+`boxer doctor` warns. `0` turns the check off. `nan` and `inf` are refused. A repository's value lower than yours is held back
+until [`boxer trust`](/docs/reference/cli#boxer-trust) approves it.
 
 ```toml
 min_free_gb = 20
@@ -870,7 +984,8 @@ min_free_gb = 20
 
 Keep at most this many unused packs, whatever their age: environment, image and harness packs
 together, newest first. A pack a sandbox was created from is not counted and not removed. `0` keeps
-every pack the idle rule allows.
+every pack the idle rule allows. Packs are shared by every repository on the host, so a repository
+file that lowers this is held back until [`boxer trust`](/docs/reference/cli#boxer-trust).
 
 ```toml
 packs_keep_last = 2
@@ -914,7 +1029,8 @@ enabled = true
 
 `string`, default `"none"`. One of `none`, `file`, `stderr`, `otel`. Env `BOXER_TELEMETRY_SINK`.
 
-Where events go. Setting the variable to anything but `none` also sets `enabled`.
+Where events go. Setting the variable to anything but `none` also sets `enabled`, and setting it
+to `none` sets `enabled = false`.
 
 ```toml
 [telemetry]
@@ -976,6 +1092,7 @@ warning, and will be removed in 2.0.
 Eighteen scalar keys can be set from the environment, for a harness that offers no other way to
 configure a subprocess. Lists and tables cannot. A variable overrides every file, and a
 `[harness.<name>]` table overrides the variable. `boxer doctor` names the variable as the source.
+A variable set to the empty string is treated as unset, so `BOXER_BACKEND= boxer up` uses the files.
 
 | Variable | Key |
 | --- | --- |
@@ -1000,7 +1117,11 @@ configure a subprocess. Lists and tables cannot. A variable overrides every file
 
 A value that does not parse as its type is an error that names the variable, as a bad value in
 `boxer.toml` is. `BOXER_URLS` holding a port map, which boxer sets inside the guest, is not read as
-this setting. Variables with no key are listed in the
+this setting. A command line an agent runs may not set the ones that change what a command may
+reach (`BOXER_BACKEND`, `BOXER_ISOLATION`, `BOXER_INTEGRATION`, `BOXER_MODE`, `BOXER_ENFORCEMENT`,
+`BOXER_ON_SANDBOX_UNAVAILABLE`, `BOXER_SMOLFILE`, `BOXER_NETWORK_MODE`, `BOXER_URLS`, and
+`BOXER_TRUST`): the hook refuses it. Set them in the harness's environment before it starts.
+Variables with no key are listed in the
 [CLI reference](/docs/reference/cli#environment-variables).
 
 ## devcontainer.json
@@ -1035,15 +1156,19 @@ Variables are resolved on the host in every string: `${localWorkspaceFolder}` an
 `${containerWorkspaceFolderBasename}` (the mount), and `${localEnv:NAME}` or
 `${localEnv:NAME:default}`, also spelled `${env:NAME}`. `${containerEnv:NAME}` resolves inside
 `remoteEnv` when `containerEnv` defines the name. Another `${containerEnv:NAME}` or
-`${devcontainerId}` gets a warning, and an `env` value or mount that uses it is dropped.
+`${devcontainerId}` gets a warning in `boxer doctor`, and an `env` value or mount that uses it is dropped.
 
 An entry that passes a host variable under its own name, `"GITHUB_TOKEN": "${localEnv:GITHUB_TOKEN}"`,
 becomes one of [`secrets`](#secrets) rather than `env`: env is stored in the environment pack and
 passed by value, and a secret is read from the host when each command runs. Any other entry that
-takes a host value is kept in `env`, with a warning naming it. A byte-order mark at the start of the
+takes a host value is kept in `env`, and `boxer doctor` warns about it by name. The guest can
+rewrite this file, so every other `${localEnv:NAME}`, wherever it appears, is held back by name
+until you approve the configuration with [`boxer trust`](/docs/reference/cli#boxer-trust); until
+then it resolves as if the host had no such variable, which is the file's own default or nothing. A byte-order mark at the start of the
 file is ignored.
 
-These are refused with a warning and have no effect.
+These have no effect. `boxer doctor` lists each one present under its warnings; other commands do
+not print them, so run `doctor` after adding a `devcontainer.json`.
 
 | Key | Why |
 | --- | --- |

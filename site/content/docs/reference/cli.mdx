@@ -11,9 +11,10 @@ A command with no sandbox name acts on the current [scope](/docs/concepts/scopes
 is the git worktree you are in by default. `boxer`, `boxer help`, `-h` and `--help` print the usage
 text. `boxer` with no arguments prints it to stderr and exits 2.
 
-`stop`, `rm`, `backends`, `integrations add`, `install` and `package` accept flags anywhere among
-their arguments. `capsule inspect`, `capsule replay`, `fork rm` and `pack` take the name first or
-last. Every other command wants its flags before any positional argument or `--`.
+`stop`, `rm`, `backends`, `integrations add`, `install`, `uninstall`, `shim install` and `package`
+accept flags anywhere among their arguments. `capsule inspect`, `capsule replay`, `fork rm` and
+`pack` take the name first or last. Every other command wants its flags before any positional
+argument or `--`.
 
 ## Commands
 
@@ -69,7 +70,16 @@ boxer up [--detach | --recreate | --rebuild]
 ```
 
 Creates this scope's sandbox if it does not exist, starts it, runs `setup` and `start`, and waits
-for `ready`. It prints the name, the image and why it was chosen, and the mount.
+for `ready`. It prints the name, the image and why it was chosen, and the mount. On a running
+sandbox whose `setup` failed or whose `ready` did not pass last time, it tries again rather than
+reporting it up. `--recreate` and `--rebuild` get the new image (pull, build or cache it) and
+check that the fixed host ports in `network.ports` are free before deleting anything, so an image
+that cannot be had, or a port another process holds (`START_FAILED`, naming the port), leaves the
+old sandbox as it was. Interrupted (`SIGINT`, `SIGTERM`) while it creates or starts the sandbox,
+launches its `start` services or waits for `ready`, it exits 130 or 143 with cause `INTERRUPTED`.
+Only a sandbox this `up` created is deleted; one that was already there is left, with services an
+interrupted `start` step had launched stopped and ones already running left running, and the next
+`up` tries again. Interrupted during a `build`, it passes the signal to the builder and removes the tag that build made. A second signal ends boxer at once, without cleaning up.
 
 | Flag | Default | |
 | --- | --- | --- |
@@ -107,7 +117,7 @@ repository declared, regardless of what [`intercept`](/docs/reference/configurat
 ## `boxer down`
 
 ```sh
-boxer down [--all | --scope NAME] [--json]
+boxer down [--volumes | --all | --scope NAME] [--json]
 ```
 
 Deletes this scope's sandbox. A scope with no sandbox is not an error. A `--scope` name that matches
@@ -116,9 +126,13 @@ it cannot delete, reports it with an `error`, and exits 1.
 
 | Flag | Default | |
 | --- | --- | --- |
+| `--volumes` | `false` | Also delete this worktree's named [`volumes`](/docs/reference/configuration#volumes). Works when the sandbox is already gone |
 | `--all` | `false` | Every boxer sandbox on the configured backend |
 | `--scope NAME` | | One sandbox by key or two-word name, without resolving a worktree. Works after the worktree is gone |
-| `--json` | `false` | Print what was removed |
+| `--json` | `false` | Print what was removed. With `--volumes`, `volumes_removed` counts the volumes deleted, `0` included |
+
+With `--volumes` and no sandbox left, `down` says `had no sandbox; deleted 1 volume`, and the JSON
+has `removed: false` with `volumes_removed: 1`.
 
 ## `boxer status`
 
@@ -203,8 +217,9 @@ two-word name (`swift-crab`).
 | `--json` | `false` | Print what was done |
 
 With no name and no filter, an agent or a pipe gets exit 2 and the command to run instead. A name
-that matches nothing exits 1. So does a backend that does not answer, even with `--all`, which
-would otherwise look like a host with nothing to act on. A sandbox that fails is reported and the
+that matches nothing exits 1. So does a backend that does not answer, by name or with `--all`,
+`--gone` or `--stopped`, which would otherwise look like a host with nothing to act on: it is a
+`BACKEND_UNAVAILABLE` refusal whose fix starts the backend, and an `error` object under `--json` whose `reason` carries what the backend said. A sandbox that fails is reported and the
 rest are still acted on. When `rm --volumes` deletes a sandbox but not its volumes, the sandbox's
 row says `removed: true` with an `error`, and the command exits 1.
 
@@ -223,6 +238,14 @@ its own repository's `idle_timeout` is stopped, or deleted with
 is provisioning, a parent whose fork child is in use, and a pack a create is using. It never
 deletes a [named pack](#boxer-pack). It looks only at the configured backend; a sandbox left on
 another one after `backend` changed is named the next time this worktree's sandbox is created.
+On smolvm it also stops and removes the machine a killed `pack create` booted, which smolvm does
+not list, and ends a smolvm `_boot-vm` process left running after its machine's directory was
+deleted. It removes a boxer machine's directory that smolvm has not listed for an hour, which a
+create ended partway leaves, with any boot process still running from it, and smolvm's
+`pack-staging-*` directories over an hour old, with any half-pulled image in them, while no `pack create` is running. boxer cleans up
+the same way itself when it is interrupted while caching an image or creating a sandbox, and `down`
+removes such a directory for its own sandbox and ends a boot process still running from it, whether
+or not smolvm still lists the machine. Only smolvm's own processes are ended. It removes a per-worktree build tag (`boxer-<hash>-<key>`) whose sandbox and worktree are both gone, which an interrupted build or a failed create leaves. With nothing to take, it prints `nothing to reclaim`.
 
 | Flag | Default | |
 | --- | --- | --- |
@@ -240,7 +263,8 @@ boxer open --all
 ```
 
 Prints the address of this worktree's server, which is its [`[urls]`](/docs/configure/urls) name or else
-`http://127.0.0.1:<host port>`. `PORT` is the guest port. The default is the first forwarded port, sorted as text.
+`http://127.0.0.1:<host port>`, or the address the forward names, such as `http://[::1]:<host port>`.
+A fork child forwards no ports of its own. `PORT` is the guest port. The default is the first forwarded port, sorted as text.
 `open` also opens the address in a browser when a person is at the terminal. The command exits 4
 when this scope has no sandbox. It exits 1 when the sandbox forwards no ports, or not the one you
 named.
@@ -279,7 +303,13 @@ Alias `boxer harnesses`. It lists:
 - the orchestrators `conductor` and `git-hook`
 - the tools `portless`, `gh` and `npx`
 
-Files written by another boxer release are marked stale.
+A harness whose installed files came from another boxer release is marked stale, and
+`boxer install <harness>` refreshes them. The skill column is per harness: the skill where that
+harness reads skills, in the repository or for the user. It only reads: a harness counts as
+installed by its own entries, in this worktree, not by a file it shares with another harness.
+Codex is the exception to "this worktree": in a linked worktree it reads the main repository's
+hooks, so those are the ones its row counts. `conductor` is installed when its settings carry
+boxer's block and every harness shim they name is there, and partial when one is missing.
 
 `add` installs one integration. A harness name, `all`, `git` or `conductor` runs
 [`boxer install`](#boxer-install). `skill` runs `npx skills add <source> --skill boxer`, and
@@ -350,20 +380,42 @@ boxer trust --show
 ```
 
 Approves this worktree's host-affecting configuration. The worktree is mounted read-write, so code
-in the sandbox can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. The
-keys that reach the host — `prep`, `mounts`, `build`, `mode`, `enforcement`, `passthrough`,
-`intercept`, `secrets`, `env_passthrough`, `network`, `on_sandbox_unavailable`, `telemetry.path`
-and `[harness.*]` overrides — are held back until a person who has seen the configuration runs this.
-Until then the sandbox still runs, with boxer's defaults for those keys; everything else (`image`,
-`cpus`, `tasks`, `ready`) takes effect without approval.
+in the sandbox can rewrite `boxer.toml` or `devcontainer.json`, which boxer reads on the host. A
+repository file's value for the keys that reach the host or loosen the sandbox is held back until a
+person who has seen the configuration runs this. Each key is held under its own condition:
 
-`--show` lists the host-affecting keys and exits without approving. Trust is per worktree, and a
-changed set of those keys has to be approved again. `BOXER_TRUST=1` approves every configuration
-without a prompt, for CI and other places the repository is yours to begin with.
+| Held back when the repository's value | Keys |
+| --- | --- |
+| differs from yours at all | `prep` (`commands` or `target`), `build`, `smolfile`, `network.dns`, `telemetry.path`, `telemetry.endpoint`, `[harness.*]`, and `[urls]` while it is on |
+| adds an entry yours does not have | `mounts`, `secrets`, `env_passthrough`, `network.ports`, `passthrough`, `network.allow_hosts` and `network.allow_presets` (only when the network is `allowlist`; with it `on` or `off` they do nothing), and each `devcontainer.json` `${localEnv:NAME}` |
+| is a local path that differs from yours | `image` (starting `./`, `../`, `/` or `~/`, or ending in `.tar`, `.tar.gz` or `.tgz`: smolvm boots a host directory or archive) |
+| turns it on where yours is off, or has managers other than yours | `cache` |
+| loosens yours | `mode = "off"`, a lower `min_free_gb`, an `enforcement` of `hook` or `audit` when yours is stricter, `on_sandbox_unavailable = "passthrough"`, a container `backend`, `isolation = "repo"`, `integration = "inside"`, an `intercept` and `intercept_also` that together miss one of the programs yours intercept, a wider `network.mode`, a shorter `idle_timeout` or `reclaim_every`, a smaller `packs_keep_last`, and `auto_reclaim = true` when yours is off |
+
+That includes the first configuration in a fresh clone. Until then the sandbox still runs, with
+your own values for those keys (boxer's defaults, `~/.config/boxer/boxer.toml`, `BOXER_*`
+variables), which are never held back. A value outside those conditions, such as a longer
+`idle_timeout` or a dropped mount, and every other key (a registry `image`, `cpus`, `memory`,
+`tasks`, `ready`), takes effect without approval. `cpus` and `memory`, and a devcontainer's
+`hostRequirements` that set them, only size the sandbox: they reach no host path, command or
+shared name, so they are not held.
+[Security](/docs/concepts/security#repository-configuration-is-executable-input) says what each key
+reaches.
+
+`--show` lists the keys that need approval with the value the repository gives each, says whether
+this configuration is already approved, and exits without approving. A `${localEnv:NAME}` is listed
+by the host variable's name, and its value is never printed: a held value that uses one is shown
+with `${localEnv:NAME}` where the host's value goes once approved (the file's own default when the
+host has no such variable), so a mount of `${localEnv:HOME}/.ssh` reads that way rather than as
+`/.ssh`. `--show` exits 0 when the configuration is approved or has nothing to approve, and
+1 while approval is pending. Trust is per worktree, whatever the isolation, and a changed set of
+those keys has to be approved again. `up` and `run` print a warning naming the keys while they are
+held back, and the MCP server puts it at the top of the first tool result of a session. `BOXER_TRUST=1` approves every configuration without a prompt, for CI and other places
+the repository is yours to begin with.
 
 | Flag | Default | |
 | --- | --- | --- |
-| `--show` | `false` | List the host-affecting keys without approving them |
+| `--show` | `false` | List the keys that need approval, their values and whether they have approval, without approving. Exit 1 while approval is pending |
 
 ## `boxer pack`
 
@@ -457,11 +509,58 @@ the harness takes them, an MCP entry, an instruction file and the skill. Each ha
 | `copilot` | Refused at project level: Copilot reads no project file. Use `--user` |
 | `all` | Every harness above except `copilot` |
 | `git` | A `post-checkout` hook running `boxer up --detach` in each new worktree. Not part of `all` |
-| `conductor` | `.conductor/settings.toml` with harness shims and a setup script that warms the sandbox |
+| `conductor` | `.conductor/settings.toml`, pointing Conductor at harness shims, with a setup script that warms the sandbox; and the `claude`, `codex` and `opencode` shims it names, in the [`shim install`](#boxer-shim-install) directory |
 
 | Flag | Default | |
 | --- | --- | --- |
-| `--user` | `false` | Write the user files instead: `~/.claude/settings.json`, `~/.codex/config.toml`, or `~/.copilot`. `claude-code`, `codex` and `copilot` only. `all --user` is those three |
+| `--user` | `false` | Write the user files instead: `~/.claude/settings.json`, `~/.codex/config.toml`, or `~/.copilot` (hooks, skill and MCP entry). `claude-code`, `codex` and `copilot` only. `all --user` is those three |
+
+A JSON file boxer merges into keeps its content and its order: every value, number and key order
+stays as written and only boxer's entries change. A formatted file, one value per line, also keeps
+its indent style (read from its member lines, so a space before the opening brace is not taken for
+the indent), line endings and final newline, so `boxer uninstall` gives the same bytes back.
+A `config.toml`, `.conductor/settings.toml`, git hook, `AGENTS.md` or `GEMINI.md` keeps every byte
+outside boxer's block or section, including its line endings and whether it ends in a newline, and
+uninstall gives the same bytes back. boxer's own lines are CRLF when every line of the file is,
+and LF otherwise. The exceptions, each by design:
+
+- A compact (minified) JSON file keeps its content and key order, but the objects boxer changed may
+  be laid out again, one value per line. So is an object or list written on one line inside a
+  formatted file, such as `"hooks": {"Stop": []}`, once boxer adds to it or removes from it, and it
+  stays laid out that way after uninstall.
+- In a JSON file with mixed line endings, the lines between the members of an object boxer changed
+  get LF; the values it did not change keep theirs.
+- A `hooks` table, hook event or `mcpServers` table that was empty before install, such as `{}`,
+  is removed with boxer's entries on uninstall (see [`boxer uninstall`](#boxer-uninstall)).
+- An `opencode.json` that boxer created keeps its `$schema` line after uninstall.
+
+boxer never replaces a value it does not own. Where it adds to an object (`hooks`, a hook event's
+list, `mcpServers`, `mcp`, `tools.exclude`) and finds a value of another type there, such as
+`"hooks": []`, `"hooks": null` or `"mcpServers": ["legacy"]`, install is refused, naming the key
+and what it holds. So is a file with comments or trailing commas (JSONC), rather than rewritten
+without them; a `config.toml` that boxer's hooks tables would make invalid; and anything at a path
+boxer reads or writes that is not a readable regular file (a FIFO, a socket, a directory, a
+symlink loop), or a symlink to a file that does not exist: writing through it would create a file
+that uninstall could not tell from yours. Every file is checked before any is written, and a write
+that fails puts back the files already written and removes the ones it created, so a refused or
+failed install leaves every file as it was. That holds across
+harnesses: when one of `all`, or of `claude-code codex`, is refused, none is installed. The error
+names the file and the command to run again.
+
+boxer's section in `AGENTS.md` or `GEMINI.md` is found by its heading and release line, so an
+install replaces one an older release wrote, in place. boxer's hook is recognised by the exact
+command it writes, `boxer hook` followed by one of the harness names boxer's hook speaks
+(`boxer hook claude-code`, `boxer hook gemini-cli`), so a hook of yours that mentions boxer, or a
+`boxer hook audit` wrapper of your own, is left alone.
+
+`git` honours `core.hooksPath`. When that names something other than a directory, such as
+`/dev/null`, git runs no hooks at all, so `git` is refused with the command that turns them back
+on.
+
+Under husky 9, `git` writes to `.husky/post-checkout`, the file husky runs with `sh`, so it needs no
+executable bit and its mode is left as it is. Anywhere else, a `post-checkout` that is not
+executable is one git skips, so `git` refuses it rather than enable your hook along with boxer's
+block: make it executable or remove it, then run the install again.
 
 <Callout>
 `boxer install` takes the integration's name (`claude-code`, `gemini-cli`). `boxer shell` takes the
@@ -480,7 +579,25 @@ boxer uninstall conductor
 Removes what the same `boxer install` wrote, and only that. Files boxer created go. In files it
 merged into (`.claude/settings.json`, `.mcp.json`, `AGENTS.md`, `opencode.json`), only boxer's
 entries go and the rest of the file is kept, including your own hooks in a group boxer's hook
-shares. Directories left empty are removed. Running it twice is harmless.
+shares, and a group or event you left empty. A merged file left empty is deleted, unless git
+tracks it: then it is kept, and named in the output. Directories left empty are removed. A
+boxer section in `AGENTS.md` or `GEMINI.md` from any release comes out. Conductor's settings come
+back byte for byte. Running it twice is harmless, and a refusal part-way, such as a malformed
+`.mcp.json`, puts back everything it had already removed.
+
+boxer keeps no record of what a file held before install, so a few things cannot be told apart
+and are not restored exactly:
+
+- A `hooks` table, hook event or `mcpServers` table that was empty before boxer added to it is
+  removed with boxer's entries, and so is the file when nothing else is in it and git does not
+  track it.
+- A `config.toml`, `.conductor/settings.toml` or `post-checkout` that was empty before install
+  (for `post-checkout`, holding only `#!/bin/sh`) is removed with boxer's block, unless git
+  tracks it.
+- A directory that existed before install and is empty after uninstall is removed with the
+  directories boxer created, except the user directories themselves (`~/.claude`, `~/.codex`,
+  `~/.copilot`, or the directory their variable names), which stay even when `install --user`
+  created them. A `core.hooksPath` directory outside the repository that install created stays.
 
 Some files serve several harnesses: `.mcp.json`'s `boxer` server (Claude Code, Grok), the skill in
 `.agents/skills/boxer` (Codex, Grok, Kimi, DSH) and the `AGENTS.md` section (OpenCode, pi). Each
@@ -511,6 +628,34 @@ Writes files on `PATH` that forward to boxer. See [PATH shims](/docs/setup/integ
 | `--shell` | `false` | `boxer-bash`, a bash whose every command runs in the sandbox, for a harness with a configurable shell path |
 | `dir` | `$XDG_DATA_HOME/boxer/shims`, else `~/.local/share/boxer/shims` | Where to write |
 
+`--harness` takes the program names (`claude`, `gemini`) or the install names (`claude-code`,
+`gemini-cli`). `--shell` and `--harness` write different files, so together they are refused: run
+them as two commands.
+
+Each shim is an executable script whose second line marks it as boxer's (it starts
+`# boxer shim:`, `# boxer harness shim:` or `# boxer shell wrapper:`), and the directory carries a
+marker file, `.boxer-shims` or `.boxer-harness-shims`. boxer writes a name, the marker's included,
+only when nothing is there or what is there is one of its own files; it replaces a symlink to one
+of its files with the file and never writes through a symlink. Anything else, such as a harness
+installer's symlink to the real binary, a script of yours named `npm`, or a FIFO or directory at
+the marker's name, is refused before any shim is written, with the fix: give the shims a directory
+of their own, the default one or another empty directory, and put it first on `PATH`. A write
+that fails part-way, such as on a read-only directory or an immutable file, puts back every file
+it wrote and removes the directories it made, so the directory is left as it was, and the error
+says what to fix. Without flags, shims for programs no longer in `intercept` are removed: only a
+file that is exactly the program shim this or an earlier release wrote for its name, so a shim you
+have edited stays. An `intercept = ["*"]` names no program, so it writes no program shims and says
+so.
+
+`boxer-bash` forces a terminal in the guest only for an interactive shell, one started without
+`-c` or a script, which is how a harness that reads the prompt drives it over pipes.
+`boxer-bash -c '<line>'` gets a terminal only when its own stdin and stdout are terminals. On
+docker, podman and Apple `container`, whose `exec -t` refuses or hangs on a stdin that is not a
+terminal, the guest opens the terminal with `script(1)`; an image without one that keeps the exit
+status (Alpine has none, and busybox's has no `-e`) runs the shell without a terminal and prints a
+`boxer: warning:`. When boxer's own stdin is a terminal, the runtime attaches it directly. An
+image without bash runs the same arguments in `sh`, with a `boxer: warning:` saying so.
+
 boxer removes its own shim directories from `PATH` when it starts, so it never calls itself
 through a shim.
 
@@ -539,8 +684,13 @@ boxer hook <harness>
 ```
 
 The command a harness hook runs. It reads the hook's JSON on stdin and answers on stdout. Harnesses
-are the `install` names above plus `copilot`. An unknown harness exits 1. Input that is not JSON
-exits 0, so a parse failure in boxer never breaks a session. Inside a guest it does nothing.
+are the `install` names: `claude-code`, `codex`, `copilot`, `dsh`, `gemini-cli`, `grok`, `kimi`,
+`opencode` and `pi` (not the shorter `shell` names such as `claude`). An unknown harness exits 1. A tool call boxer cannot
+read is refused in the harness's own deny form, with exit 0. That covers input that is not JSON or
+is cut short, and a command, tool name, event name or `cwd` of the wrong type. A wrong type in a
+field the decision does not use, such as a numeric session id, is read as text. A payload with no
+event name that calls the shell tool is handled as a tool call. `BOXER_MODE=off` turns the refusal
+off. Inside a guest the hook does nothing.
 
 ## `boxer mcp`
 
@@ -598,11 +748,13 @@ recorded, else `dev`.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success. For `status`, running. For `capsule replay`, the failure reproduced |
-| `1` | Refused or failed |
+| `1` | Refused or failed. For `trust --show`, approval is pending |
 | `2` | Usage error, such as an unknown command, a bad flag, a flag the command does not take (`restart --scope`) or a missing argument |
-| `3` | For `status`, the sandbox exists and is stopped |
+| `3` | For `status`, `url` and `open`, the sandbox exists and is stopped |
 | `4` | For `status`, `url` and `open`, this scope has no sandbox |
 | *n* | For `run`, the command's own exit code |
+| `124` | For `run --task`, the task's `timeout` ended the command; boxer killed it and everything it started in the sandbox |
+| `130`, `143` | For `run`, boxer was interrupted (`SIGINT`, `SIGTERM`). It sends the same signal to the command and everything it started in the sandbox, and kills what is left two seconds later. It waits up to 10 seconds for that, and a second signal ends it at once. The same for `run` and `up` interrupted during `setup` or `image_setup`, with cause `INTERRUPTED`; the step runs again on the next command. Interrupted while it creates or starts a sandbox, launches its services or waits for `ready`, boxer deletes the sandbox only if this command created it, also with cause `INTERRUPTED`; `restart` interrupted the same way keeps the sandbox |
 
 A refusal prints `boxer: <reason>` on stderr with `scope`, `worktree`, `cause` and `fix` lines. The
 causes are listed under [errors](/docs/reference/json#errors). With
@@ -642,9 +794,11 @@ Variables that set a `boxer.toml` key, such as `BOXER_BACKEND`, are listed in th
 | `BOXER_PACKS` | Directory for environment packs. Default `$XDG_STATE_HOME/boxer/packs`, else `~/.local/state/boxer/packs` |
 | `BOXER_TRACE` | A path. Turns the event file sink on there, whatever `[telemetry]` says. See [events](/docs/reference/events) |
 | `BOXER_NO_RECLAIM` | `1` skips the background sweep [`auto_reclaim`](/docs/reference/configuration#auto_reclaim) starts |
+| `BOXER_TRUST` | `1` approves every repository configuration without [`boxer trust`](#boxer-trust), for CI and other places the repository is yours. Any other value (`true`, `yes`) approves nothing, and every command that reads the configuration warns once that it does not |
 | `XDG_CONFIG_HOME` | Holds the user `boxer/boxer.toml`. Default `~/.config` |
 | `XDG_STATE_HOME` | Holds boxer's state, packs and event log. Default `~/.local/state` |
 | `XDG_DATA_HOME` | Holds the default shim directory. Default `~/.local/share` |
+| `XDG_CACHE_HOME` | On Linux, holds the per-user scope locks (`boxer/locks`), shared by every boxer of the user whatever its `XDG_STATE_HOME`. Default `~/.cache`; on macOS the locks are under `~/Library/Caches` |
 
 boxer sets these for the processes it starts.
 

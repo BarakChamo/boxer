@@ -66,7 +66,8 @@ address, which on the host is somewhere else.
 
 Any line beginning `boxer:` on stderr is an instruction, not a transient error. Its `fix:` line is
 the exact command to run next. Do not retry the original command unchanged, and do not work around
-the sandbox by running the command on the host.
+the sandbox by running the command on the host. Configuration that boxer holds back is approved by
+the person running boxer with `boxer trust`, never by you: when a fix says to ask them, ask.
 
 `references/BRIEF.md` explains what the sandbox is, what is shared with the host, and what to do
 when something is not visible inside it.

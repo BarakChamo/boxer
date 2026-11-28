@@ -135,10 +135,54 @@ func ReachableURLs(m vm.Machine) map[string]string {
 			if urls == nil {
 				urls = map[string]string{}
 			}
-			urls[guest] = "http://127.0.0.1:" + host
+			urls[guest] = PortURL(m, nil, guest, host)
 		}
 	}
 	return urls
+}
+
+// addrLabel prefixes the labels recording the host address a forward names, when it names one
+// other than 127.0.0.1 ("[::1]:18090:8090").
+const addrLabel = vm.LabelPrefix + "addr."
+
+// PortURL is the address a browser opens for guest port guest of m, forwarded to host port host:
+// on the address its forward names, read from the machine or else from specs, the configuration's
+// forwards, and on 127.0.0.1 otherwise. `url` and `status` printed 127.0.0.1 for a forward bound
+// to [::1] alone, where nothing answers. A wildcard address is reached on its loopback.
+func PortURL(m vm.Machine, specs []string, guest, host string) string {
+	addr := m.Labels[addrLabel+guest]
+	if addr == "" {
+		addr = forwardAddrs(specs)[guest]
+	}
+	switch addr {
+	case "", "0.0.0.0":
+		addr = "127.0.0.1"
+	case "::":
+		addr = "::1"
+	}
+	return "http://" + net.JoinHostPort(addr, host)
+}
+
+// forwardAddrs maps each guest port of a fixed TCP forward that names a host address to that
+// address, unbracketed.
+func forwardAddrs(specs []string) map[string]string {
+	out := map[string]string{}
+	for _, p := range specs {
+		spec, _, _ := strings.Cut(p, "/")
+		addr := ""
+		if rest, ok := strings.CutPrefix(spec, "["); ok {
+			addr, _, _ = strings.Cut(rest, "]:")
+		} else if strings.Count(spec, ":") == 2 {
+			addr, _, _ = strings.Cut(spec, ":")
+		}
+		if addr == "" {
+			continue
+		}
+		for guest := range fixedForwards(p) {
+			out[guest] = addr
+		}
+	}
+	return out
 }
 
 func urlsFor(key string, ports map[string]string) map[string]string {
@@ -228,11 +272,15 @@ func (e *Env) ServerEnv(m vm.Machine) []string {
 }
 
 // hostPorts is every guest port this sandbox forwards and where it landed: the allocated ones
-// from the machine's labels, the fixed ones from the configuration.
+// from the machine's labels, the fixed ones from the configuration. A fork child forwards none:
+// the configuration's ports, like the labels it copied, are its parent's.
 func (e *Env) hostPorts(m vm.Machine) map[string]string {
 	out := map[string]string{}
+	if ParentOf(m.Name) != "" {
+		return out
+	}
 	for _, p := range e.Cfg.Network.Ports {
-		if host, guest, ok := strings.Cut(p, ":"); ok && host != "auto" {
+		for guest, host := range fixedForwards(p) {
 			out[guest] = host
 		}
 	}

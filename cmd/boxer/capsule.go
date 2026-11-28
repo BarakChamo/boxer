@@ -123,6 +123,15 @@ func capsuleNew(args []string, stdout, stderr io.Writer) int {
 	// dropped the uncommitted half would replay something that never failed.
 	if rec.Dirty {
 		patch, err := scope.GitCommand(e.Scope.Root, "diff", "HEAD").Output()
+		if err != nil {
+			// The capsule is still worth writing, but it must not look complete: a replay of it
+			// runs the committed tree only.
+			why := err.Error()
+			if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+				why = strings.TrimSpace(string(ee.Stderr))
+			}
+			fmt.Fprintf(stderr, "boxer: warning: the capsule has no patch: git diff failed: %s\n", why)
+		}
 		if err == nil && len(patch) > 0 {
 			p := patchPath(*out)
 			if err := os.WriteFile(p, patch, 0o644); err != nil {
@@ -290,7 +299,7 @@ func capsuleVerdict(e *box.Env, c capsule, code int, started time.Time, stdout i
 		return 1
 	}
 	if len(c.Expect.FailingTests) > 0 {
-		s, err := junit.Collect(e.Scope.Root, junitPatterns(e.Cfg, config.Task{}, ""), started)
+		s, err := junit.Collect(e.Scope.Root, box.TestPatterns(e.Cfg, config.Task{}, ""), started)
 		if err == nil && len(s.Files) > 0 && !slices.Equal(s.Failed, c.Expect.FailingTests) {
 			fmt.Fprintf(stdout, "boxer: did NOT reproduce — expected failures %s, got %s\n",
 				strings.Join(c.Expect.FailingTests, ", "), strings.Join(s.Failed, ", "))
@@ -335,11 +344,19 @@ func applyCapsuleConfig(cfg *config.Config, c capsuleConfig) (notes []string) {
 		cfg.Network.Mode = c.NetworkMode
 	}
 	if len(c.AllowHosts) > 0 {
+		// The capsule records the hosts with the presets expanded, so it is compared with this
+		// repository's hosts expanded the same way: a capsule from this repository allows nothing
+		// it does not.
+		allowed := cfg.Network.AllowedHosts()
+		var extra []string
 		for _, h := range c.AllowHosts {
-			if !slices.Contains(cfg.Network.AllowHosts, h) {
-				notes = append(notes, "the capsule's allow_hosts name hosts this repository does not allow, and are not applied")
-				return notes
+			if !slices.Contains(allowed, h) {
+				extra = append(extra, h)
 			}
+		}
+		if len(extra) > 0 {
+			notes = append(notes, "the capsule's allow_hosts name hosts this repository does not allow, and are not applied: "+strings.Join(extra, ", "))
+			return notes
 		}
 		cfg.Network.AllowHosts = c.AllowHosts
 	}

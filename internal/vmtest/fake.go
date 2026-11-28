@@ -25,6 +25,8 @@ import (
 // Each machine file holds four lines: state, worktree root, image, pack reference.
 const Script = `#!/bin/sh
 echo "$@" >> "$FAKE_LOG"
+# A CLI that does not end on SIGINT or SIGTERM, for the code that has to end it some other way.
+[ -n "$FAKE_IGNORE_SIGNALS" ] && trap '' INT TERM
 dir="$FAKE_STATE.d"; mkdir -p "$dir"
 image="${FAKE_IMAGE:-alpine}"
 verb="$1 $2"
@@ -35,6 +37,8 @@ if [ -f "$fail" ]; then
   # smolvm writes a pack in place, so one that fails partway leaves a truncated file behind.
   if [ "$verb" = "pack create" ]; then
     prev=""; for a in "$@"; do [ "$prev" = "-o" ] && printf 'fake-pa' > "$a.smolmachine"; prev="$a"; done
+    # And its staging directory, empty, beside the machines.
+    [ -n "$FAKE_PACK_VMS" ] && mkdir -p "$(dirname "$FAKE_PACK_VMS")/pack-staging-$$"
   fi
   echo "Error: $(cat "$fail")" >&2; exit 1
 fi
@@ -93,6 +97,17 @@ case "$verb" in
       esac; shift
     done
     [ -f "$dir/$name" ] && { echo "Error: config operation failed: create machine: machine '$name' already exists or is being created" >&2; exit 1; }
+    # smolvm makes the machine's directory before it records the machine, so a create ended
+    # partway leaves one nothing lists. FAKE_PACK_VMS is where it goes; FAKE_CREATE_SLEEP holds
+    # the create open to interrupt.
+    if [ -n "$FAKE_PACK_VMS" ]; then
+      mkdir -p "$FAKE_PACK_VMS/m-$name"; echo "$name" > "$FAKE_PACK_VMS/m-$name/name"
+    fi
+    [ -n "$FAKE_CREATE_SLEEP" ] && sleep "$FAKE_CREATE_SLEEP" >/dev/null 2>&1
+    # A Ctrl-C reaches smolvm through the terminal as well as boxer, and smolvm can end first.
+    # FAKE_CREATE_SIGNAL_PARENT stands for that: the create fails at once, and its caller is
+    # signalled a moment after it has ended.
+    [ -n "$FAKE_CREATE_SIGNAL_PARENT" ] && { (sleep 0.05; kill -TERM $PPID) >/dev/null 2>&1 & echo "Error: interrupted" >&2; exit 130; }
     # smolvm reads the pack's footer, so a file that is not a whole pack fails here and nowhere
     # earlier: the same shape as a truncated pack on a real host.
     if [ -n "$pack" ] && [ -f "$pack" ] && [ "$(head -n 1 "$pack")" != "fake-pack" ]; then
@@ -120,6 +135,12 @@ case "$verb" in
     # pack create leaves behind, and refuses to build a machine from it.
     # The second line names the guest state this pack carries, kept in the fake's own state: the
     # pack is written somewhere temporary and moved, so nothing may live beside it.
+    # smolvm boots a throwaway machine, pack-<its pid>-<time>, whose directory is all that marks
+    # it; FAKE_PACK_VMS is where it goes, and FAKE_PACK_SLEEP holds the pack open to interrupt.
+    if [ -n "$FAKE_PACK_VMS" ]; then
+      mkdir -p "$FAKE_PACK_VMS/p$$"; echo "pack-$$-1" > "$FAKE_PACK_VMS/p$$/name"
+    fi
+    [ -n "$FAKE_PACK_SLEEP" ] && sleep "$FAKE_PACK_SLEEP" >/dev/null 2>&1
     id=$(printf '%s' "$out" | cksum | cut -d' ' -f1)
     printf 'fake-pack\n' > "$out"; printf 'fake-pack\n%s\n' "$id" > "$out.smolmachine"
     # A pack of a machine carries that machine's guest state. The markers are what decide whether
@@ -140,6 +161,8 @@ case "$verb" in
       case "$1" in -n|--name) name="$2"; shift;; --branchable) branchable=1;; esac; shift
     done
     [ -f "$dir/$name" ] || { echo "Error: machine not found" >&2; exit 1; }
+    # FAKE_START_SLEEP holds a start open, before the machine runs, to interrupt.
+    [ "$state" = running ] && [ -n "$FAKE_START_SLEEP" ] && sleep "$FAKE_START_SLEEP" >/dev/null 2>&1
     # Branchability is a property of the current boot: a stop takes it away, exactly as the memfd
     # and the control socket go away with the process.
     [ "$state" = stopped ] && rm -f "$dir/$name.started" "$dir/$name.branchable"
@@ -149,6 +172,9 @@ case "$verb" in
     name=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in -n|--name) name="$2"; shift;; esac; shift; done
     # --cascade takes the children branched from it, as the real one does.
+    # Its directory goes only with a machine smolvm recorded: one a killed create left is not
+    # smolvm's to find.
+    [ -f "$dir/$name" ] && [ -n "$FAKE_PACK_VMS" ] && rm -rf "$FAKE_PACK_VMS/m-$name"
     rm -f "$dir/$name" "$dir/$name".* ;;
   "machine branch")
     shift 2; from=""; child=""; batch=""
@@ -235,6 +261,9 @@ case "$verb" in
           h=${*##*harness-}; touch "$dir/$name.harness-${h%% *}"; exit 0;;
       esac
     fi
+    # FAKE_STOP_SLEEP holds boxer's stop of an interrupted command open, as a sandbox that has
+    # stopped answering would.
+    case "$*" in *boxer-stop*) [ -n "$FAKE_STOP_SLEEP" ] && sleep "$FAKE_STOP_SLEEP" >/dev/null 2>&1;; esac
     # The mount-readiness probe. The fake ignores -w and runs in boxer's own directory, so it
     # answers for the guest instead: its mount is always the live worktree.
     case "$*" in *"boxer-mount-probe"*) exit 0;; esac
@@ -352,6 +381,14 @@ func Install(t *testing.T) (vm.Client, string) {
 	// the real pack directory, where a real create would later find it. A test that already
 	// pointed these at its own temporary directory keeps it.
 	for _, name := range []string{"XDG_STATE_HOME", "BOXER_PACKS"} {
+		if v := os.Getenv(name); v == "" || !strings.HasPrefix(v, os.TempDir()) {
+			t.Setenv(name, t.TempDir())
+		}
+	}
+	// Nor touch the developer's real smolvm machines: a pack reclaims orphaned `pack-*` machines
+	// from the user cache directory, which is $HOME/Library/Caches on macOS and $XDG_CACHE_HOME on
+	// Linux, and a test that packed swept the real one.
+	for _, name := range []string{"HOME", "XDG_CACHE_HOME"} {
 		if v := os.Getenv(name); v == "" || !strings.HasPrefix(v, os.TempDir()) {
 			t.Setenv(name, t.TempDir())
 		}

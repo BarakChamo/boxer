@@ -2,9 +2,11 @@ package box
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,10 +91,16 @@ func (e *Env) deleteVM() error {
 	// The ports, read before the machine is gone: a route to one of them is this sandbox's even
 	// when this process cannot see the registry entry that recorded it.
 	var ports map[string]string
-	if e.Cfg.URLs.Enabled {
-		if m, ok, err := e.Exists(); err == nil && ok {
+	// The image it was made from too: after the Dockerfile changed, the tag this configuration
+	// would build is a different one, and the old tag was left behind by every rebuild.
+	image := ""
+	var held []string
+	if m, ok := e.seenMachine(); ok {
+		image = m.Image
+		if e.Cfg.URLs.Enabled {
 			ports = e.hostPorts(m)
 		}
+		held = e.heldAddrs(m)
 	}
 	e.seen = nil
 	setBranchable(e.Scope.Key, false)
@@ -100,15 +108,69 @@ func (e *Env) deleteVM() error {
 	if err == nil && len(ports) > 0 {
 		removeRoutesTo(ports)
 	}
+	if err == nil {
+		awaitFreed(held, 5*time.Second)
+	}
 	// After the delete, and regardless of whether it succeeded: Delete tolerates an already-gone
 	// machine, so a failure here means something else, and keeping a mark for a machine that may
 	// not exist only delays a prune.
 	vm.ForgetOwned(e.VM, e.Scope.Key)
 	if err == nil {
-		ForgetScope(e.Scope.Key)
-		e.forgetBuildTag()
+		ForgetScope(e.Scope.Key, e.VM.Name())
+		e.forgetBuildTag(image)
 	}
 	return err
+}
+
+// heldAddrs are the host addresses the sandbox m publishes, by its port labels, on the address its
+// forward names, or 127.0.0.1 where no forward in the configuration names one.
+func (e *Env) heldAddrs(m vm.Machine) []string {
+	var out []string
+	for _, host := range PortsOf(m) {
+		at := net.JoinHostPort("127.0.0.1", host)
+		for _, p := range e.Cfg.Network.Ports {
+			for _, a := range vm.HostAddrs(p) {
+				if _, port, _ := net.SplitHostPort(a); port == host {
+					at = a
+				}
+			}
+		}
+		if !slices.Contains(out, at) {
+			out = append(out, at)
+		}
+	}
+	return out
+}
+
+// awaitFreed waits, up to limit, for the host addresses a deleted sandbox published to be free.
+// docker under OrbStack keeps listening on a removed container's forwards for half a second and
+// more, so `up --recreate` with the same ports, or `down` followed at once by `up`, found its own
+// former ports in use about half the time and failed the create.
+func awaitFreed(addrs []string, limit time.Duration) {
+	for deadline := time.Now().Add(limit); ; time.Sleep(100 * time.Millisecond) {
+		busy := false
+		for _, at := range addrs {
+			if !vm.HostPortFree(at) {
+				busy = true
+				break
+			}
+		}
+		if !busy || time.Now().After(deadline) {
+			return
+		}
+	}
+}
+
+// discardCreated deletes the sandbox an interrupted provisioning created, and asks again while the
+// backend still lists it: one delete whose error was dropped left a half-made machine behind.
+func (e *Env) discardCreated() {
+	for i := 0; i < 3; i++ {
+		err := e.deleteVM()
+		if _, ok, serr := e.VM.Status(e.Scope.Key); err == nil && serr == nil && !ok {
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 }
 
 func (e *Env) forkPrefix() string { return e.Scope.Key + "-f" }
@@ -132,6 +194,10 @@ func (e *Env) PrepareFork() error {
 		return err
 	}
 	setBranchable(e.Scope.Key, true)
+	// The restart ended the `start` services, and `up` then reported the sandbox running without
+	// them: its provisioned stamp said ready. They are launched again, and the children branched
+	// from it start with them.
+	e.resumeServices("preparing the fork")
 	e.event(obs.Provision, obs.OK, 0, map[string]any{"kind": "fork-prepare"})
 	return nil
 }
@@ -162,6 +228,13 @@ func (e *Env) Fork(count int) ([]string, error) {
 	// command provisioned it again and launched the services a second time.
 	for _, n := range names {
 		setProvisioned(n, "ok")
+		// A child whose copy did not carry the services running, a fresh boot, launches them;
+		// one that did is left alone (startServices checks the boot).
+		if c, cerr := e.At(n); cerr == nil {
+			if serr := c.startServices(); serr != nil {
+				fmt.Fprintf(e.Stderr, "boxer: starting the services of %s: %v\n", n, serr)
+			}
+		}
 	}
 	// The children made before a failure are returned with it: they are running, and a caller
 	// that is not told about them cannot remove them.

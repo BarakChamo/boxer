@@ -38,9 +38,13 @@ picked up at the next `boxer up --recreate`.
 
 | Backend | Built with | Boots |
 | --- | --- | --- |
-| docker, podman | `docker build`, `podman build` | the tag `boxer-<hash>` |
-| container | `container build` | the tag `boxer-<hash>` |
+| docker, podman | `docker build`, `podman build` | the tag `boxer-<hash>-<key>` |
+| container | `container build` | the tag `boxer-<hash>-<key>` |
 | smolvm | your host's `docker build`, then `docker save` | the saved archive |
+
+`<hash>` is the Dockerfile's content hash, and `<key>` is the sandbox's scope key, the SCOPE column
+of `boxer ls`, without its `sb-` prefix. podman lists the tag as `localhost/boxer-…:latest`. The tag
+is removed with its sandbox, by `down`, `--recreate` and `--rebuild`.
 
 On smolvm you need docker on the host to build, even though the sandbox is a microVM. The build
 context is the Dockerfile's directory. Set [`build_context`](/docs/reference/configuration#build_context)
@@ -69,7 +73,8 @@ and `build.dockerfile` (or `dockerFile`) becomes [`build`](#build-your-dockerfil
 `onCreateCommand` to `image_setup`, `postCreateCommand` to `setup` and `postStartCommand` to
 `start`, and reads ports, environment, mounts and `remoteUser`.
 
-It ignores these, with a warning that names them:
+It ignores these. `boxer doctor` names each one under its warnings; other commands run without
+mentioning them:
 
 | devcontainer key | Do this instead |
 | --- | --- |

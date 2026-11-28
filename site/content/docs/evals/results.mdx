@@ -44,32 +44,33 @@ harness whose terminal shell is configurable.
 
 ## On each backend
 
-The smoke suite ran with no model on the final build on 2026-09-27. Each backend ran alone on its
-host. No backend failed a test.
+The smoke suite ran with no model, each backend alone on its host. The macOS rows are the 1.5.0
+build on 2026-10-08; the Linux rows are an earlier build on 2026-09-27, before the suite grew to
+its current size, and have not been run again since. No backend failed a test.
 
 | backend | passed | skipped, by capability |
 | --- | ---: | ---: |
-| smolvm | 88 of 88 | 0 |
-| docker | 79 | 9 |
-| podman | 79 | 9 |
-| Apple `container` | 79 | 9 |
+| smolvm | 106 of 106 | 0 |
+| docker | 95 | 11 |
+| podman | 95 | 11 |
+| Apple `container` | 95 | 11 |
 | smolvm on Linux | 88 of 88 | 0 |
 | docker on Linux | 79 | 9 |
 | podman on Linux | 79 | 9 |
 
-- The skips are forks, named packs and the egress log, which only smolvm has
-  ([backends](/docs/backends)).
+- The skips are forks, named packs, the egress log and the network allowlist (presets and address
+  ranges), which only smolvm has ([backends](/docs/backends)).
 - The macOS rows ran on an M4 Mac. The Linux rows ran on Ubuntu LTS in a Lima VM on the same Mac,
   with docker and rootless podman installed natively and smolvm on nested KVM. `scripts/linux-smoke.sh`
   ran them.
-- The table's macOS smolvm run used smolvm 1.16.1. smolvm also passed 88 of 88 on macOS with smolvm
-  1.19.2, the current release. Linux used 1.19.2.
+- The macOS smolvm row used smolvm 1.16.1. The Linux rows used 1.19.2.
 - A test checks these rows against the recorded runs in `docs/smoke-results.jsonl`.
 
-The scripted-model tier (t1) ran 69 cells three times on 2026-09-25. It passed all 68 runnable
-cells on two of the runs. The third run missed one cell, a herdr pane that inherited the environment
-of the session running the evaluation. That failure did not recur. The one skipped cell is Multica,
-which needs a server configured on the host.
+The scripted-model tier (t1) ran 69 cells on the 1.5.0 build on 2026-10-08, twice in a row on an
+otherwise idle host, and passed all 68 runnable cells both times with the same verdict per cell. The
+one skipped cell is Multica, which needs a server configured on the host. An earlier run, while
+other test processes shared the host, lost four cells to DNS timeouts and smolvm contention; each
+passed when run again alone.
 
 ## When boxer only asks
 

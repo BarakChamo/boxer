@@ -17,9 +17,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/BarakChamo/boxer/internal/box"
+	"github.com/BarakChamo/boxer/internal/config"
 	"github.com/BarakChamo/boxer/internal/hook"
 	"github.com/BarakChamo/boxer/internal/install"
 	"github.com/BarakChamo/boxer/internal/scope"
@@ -30,10 +30,13 @@ import (
 // doctorReport is everything `doctor` knows; the human form prints it in the order it was
 // always printed, --json emits it whole.
 type doctorReport struct {
-	Version      string          `json:"version"`
-	Inside       bool            `json:"inside"`
-	Smolvm       string          `json:"smolvm"`
-	SmolvmError  string          `json:"smolvm_error,omitempty"`
+	Version     string `json:"version"`
+	Inside      bool   `json:"inside"`
+	Smolvm      string `json:"smolvm"`
+	SmolvmError string `json:"smolvm_error,omitempty"`
+	// installed is whether the backend's program is on PATH, so a runtime that is there but does
+	// not answer, a stopped docker daemon, is not printed as missing.
+	installed    bool
 	Backend      *vm.Caps        `json:"backend,omitempty"`
 	BoxerPath    string          `json:"boxer_path"`
 	Git          *doctorGit      `json:"git,omitempty"`
@@ -83,7 +86,14 @@ type errorJSON struct {
 func errorRow(err error) map[string]errorJSON {
 	var be *box.Error
 	if errors.As(err, &be) {
+		// scope is always present, empty when none was resolved: 1.4 printed it on every refusal,
+		// and the JSON contract never removes a field.
 		return map[string]errorJSON{"error": {Reason: be.Reason, Cause: be.Cause, Fix: be.Fix, Scope: scopeRow(be.Scope)}}
+	}
+	var ce *config.Error
+	if errors.As(err, &ce) {
+		// The same contract: a configuration that does not load has no scope, and says so.
+		return map[string]errorJSON{"error": {Reason: ce.Reason, Cause: "CONFIG_INVALID", Fix: ce.Fix, Scope: scopeRow(scope.Scope{})}}
 	}
 	return map[string]errorJSON{"error": {Reason: err.Error()}}
 }
@@ -173,6 +183,7 @@ func collectDoctor(e *box.Env, resolveErr error) *doctorReport {
 	}
 	if v, err := client.Version(); err != nil {
 		r.SmolvmError = err.Error()
+		r.installed = vm.Installed(client)
 	} else {
 		r.Smolvm = v
 	}
@@ -209,8 +220,9 @@ func collectDoctor(e *box.Env, resolveErr error) *doctorReport {
 	}
 	r.Scope = scopeRow(e.Scope)
 	r.Image, r.ImageReason = e.Image()
-	// The cache is of the image half: `setup` prepares the worktree and is never packed.
-	if len(e.Cfg.ImageSetup) > 0 && r.Image != "" {
+	// The cache is of the image half: `setup` prepares the worktree and is never packed. Only on a
+	// backend that packs: docker said "environment cache no" and then named a pack it never makes.
+	if _, packs := e.VM.(vm.Packer); packs && len(e.Cfg.ImageSetup) > 0 && r.Image != "" {
 		key := box.EnvKey(r.Image, e.Cfg)
 		pack := box.PackPath(key)
 		_, err := os.Stat(pack)
@@ -228,7 +240,7 @@ func collectDoctor(e *box.Env, resolveErr error) *doctorReport {
 		// cannot explain. Reading it must never fail doctor: a diagnostic that dies takes the
 		// whole report with it.
 		// No since: doctor is asked what is wrong here, not what went wrong in one command.
-		r.Denied = box.DeniedHosts(client, e.Scope.Key, e.Cfg, time.Time{})
+		r.Denied = box.DeniedHosts(client, e.Scope.Key, e.Cfg)
 	}
 	if e.Cfg.Enforcement == "shim" || e.Cfg.Enforcement == "both" {
 		sh := &doctorShims{OnPath: []string{}, Missing: []string{}}
@@ -280,7 +292,9 @@ func printDoctor(r *doctorReport, w io.Writer) int {
 	if r.Inside {
 		fmt.Fprintln(w, "inside:    this process is already in a boxer guest; hooks are silent and `boxer run` executes directly")
 	}
-	if r.SmolvmError != "" {
+	if r.SmolvmError != "" && r.installed {
+		fmt.Fprintln(w, "runtime:   NOT ANSWERING —", strings.Join(strings.Fields(r.SmolvmError), " "))
+	} else if r.SmolvmError != "" {
 		fmt.Fprintln(w, "runtime:   MISSING —", r.SmolvmError)
 	} else {
 		fmt.Fprintln(w, "runtime:  ", r.Smolvm)
