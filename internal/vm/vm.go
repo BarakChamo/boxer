@@ -428,7 +428,7 @@ func (c Client) interruptible(args []string) (out string, pid int, sig syscall.S
 		// when smolvm failed, since that is the one a signal explains.
 		wait := time.Duration(0)
 		if err != nil {
-			wait = 200 * time.Millisecond
+			wait = SignalGrace
 		}
 		select {
 		case s := <-sigs:
@@ -460,6 +460,11 @@ func (c Client) interruptible(args []string) (out string, pid int, sig syscall.S
 // KillAfter is how long an interrupted CLI, or a command interrupted in the sandbox, is given to
 // end on the signal before it is killed.
 const KillAfter = 2 * time.Second
+
+// SignalGrace is how long a smolvm that failed is waited on for the signal that would explain it.
+// A variable so a test can widen it: the fake signals from a process of its own, and on a loaded
+// host that took longer than this to be scheduled.
+var SignalGrace = 200 * time.Millisecond
 
 // retryWhileLocked calls f until it stops reporting smolvm's store as locked, backing off between
 // attempts. Only for operations that are safe to repeat when they failed to take effect.

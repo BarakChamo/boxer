@@ -336,6 +336,10 @@ func TestACreateEndedBeforeItsSignalIsReadIsInterrupted(t *testing.T) {
 	noProcesses(t, &ended)
 	t.Setenv("FAKE_PACK_VMS", vms)
 	t.Setenv("FAKE_CREATE_SIGNAL_PARENT", "1")
+	// The fake's signal comes from a process it starts, which a loaded host schedules late. The
+	// wait ends at the signal, so a wide grace costs nothing when the code is right.
+	defer func(d time.Duration) { vm.SignalGrace = d }(vm.SignalGrace)
+	vm.SignalGrace = 10 * time.Second
 	for i := 0; i < 10; i++ {
 		err := c.Create(vm.CreateSpec{Name: "sb-0123456789ab", Image: "alpine"})
 		var intr *vm.Interrupted
