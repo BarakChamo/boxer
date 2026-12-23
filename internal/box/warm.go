@@ -71,5 +71,5 @@ func (e *Env) refused(err error) bool {
 	e.seen = nil
 	_ = os.Remove(warmPath(e.Scope.Key))
 	m, ok, serr := e.Exists()
-	return serr == nil && !(ok && m.Running())
+	return serr == nil && (!ok || !m.Running())
 }

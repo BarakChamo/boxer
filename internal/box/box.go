@@ -3930,9 +3930,10 @@ func InstructionsFor(cfg config.Config, runTool string) string {
 	// What the sandbox is depends on the backend, and saying "microVM" of a container would tell
 	// the agent a stronger boundary than it has.
 	kind := "a microVM"
-	if cfg.Backend == "docker" || cfg.Backend == "podman" {
+	switch cfg.Backend {
+	case "docker", "podman":
 		kind = "a container"
-	} else if cfg.Backend == "unkernel" {
+	case "unkernel":
 		kind = "a small Linux VM"
 	}
 	b.WriteString("This repository runs commands inside a boxer sandbox: " + kind + " per ")

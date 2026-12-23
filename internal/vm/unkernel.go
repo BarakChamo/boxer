@@ -796,5 +796,5 @@ func rawTerminal(f *os.File) (restore func(), err error) {
 	if e := set(&raw); e != 0 {
 		return nil, e
 	}
-	return func() { set(&old) }, nil
+	return func() { _ = set(&old) }, nil
 }
