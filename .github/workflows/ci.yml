@@ -93,20 +93,33 @@ jobs:
           version: "~> v2"
           args: check
 
-  smoke-docker:
-    # The unit tests run against fakes. This runs every cell against a real daemon.
-    name: smoke (docker)
+  smoke:
+    # The unit tests run against fakes. This runs every cell against a real backend.
+    name: smoke (${{ matrix.backend }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [docker, podman, smolvm]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: go.mod
       - run: go build -o bin/boxer ./cmd/boxer
+      - name: Install smolvm
+        if: matrix.backend == 'smolvm'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/smol-machines/smolvm/releases/download/v1.45.0/smolvm-1.45.0-linux-x86_64.tar.gz
+          echo "60bd4643109cc05b4fd0dac786981dfaac569dbd435dd00103e46164b50ccce4  smolvm-1.45.0-linux-x86_64.tar.gz" | sha256sum -c
+          tar xzf smolvm-1.45.0-linux-x86_64.tar.gz
+          dirname "$(find "$PWD" -type f -name smolvm | head -1)" >> "$GITHUB_PATH"
+          sudo chmod 666 /dev/kvm
       - name: Smoke suite
         env:
-          BOXER_BACKEND: docker
+          BOXER_BACKEND: ${{ matrix.backend }}
         run: ./evals/smoke.sh
 
   smoke-unkernel:
