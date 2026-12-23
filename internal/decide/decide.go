@@ -284,7 +284,7 @@ func needsSandbox(cmd string, intercept, passthrough []string) bool {
 		if prog == "" || prog == "." || prog == "boxer" || containsFold(passthrough, prog) {
 			continue
 		}
-		if all || intercepted(intercept, prog) {
+		if all || intercepted(intercept, raw) {
 			return true
 		}
 	}
@@ -298,7 +298,13 @@ func containsFold(list []string, s string) bool {
 // aliases are other names an intercepted program is installed or run under. corepack runs npm,
 // pnpm and yarn, so it goes where npm goes.
 var aliases = map[string]string{"nodejs": "node", "uvx": "uv", "pnpx": "pnpm", "yarnpkg": "yarn", "gmake": "make",
-	"pipx": "pip", "py.test": "pytest", "corepack": "npm"}
+	"pipx": "pip", "py.test": "pytest", "corepack": "npm", "gradlew": "gradle", "mvnw": "mvn"}
+
+// toolDirs are where package managers put a project's own tools, and the interpreter each runs
+// under: `./node_modules/.bin/vitest` is `npx vitest` spelled as a path.
+var toolDirs = []struct{ dir, prog string }{
+	{"node_modules/.bin/", "node"}, {".venv/bin/", "python"}, {"venv/bin/", "python"}, {"vendor/bin/", "php"},
+}
 
 // canonical is the program a name stands for: its alias, cargo for a cargo-* subcommand, or the
 // name without a version suffix (pip3.12 and pip3 are pip, node22 is node, go1.22 is go).
@@ -312,9 +318,18 @@ func canonical(prog string) string {
 	return strings.TrimSuffix(strings.TrimRight(prog, "0123456789."), "-")
 }
 
-// intercepted reports whether prog, a basename, is in intercept by its own name or by the program
-// it stands for. pip3 is the only pip on a stock macOS, and matching names exactly ran it on the host.
-func intercepted(intercept []string, prog string) bool {
+// intercepted reports whether the program raw names is in intercept by its own name, by the program
+// it stands for, or by the interpreter of the tool directory its path is in. pip3 is the only pip
+// on a stock macOS, and matching names exactly ran it on the host.
+func intercepted(intercept []string, raw string) bool {
+	for _, t := range toolDirs {
+		if strings.HasPrefix(raw, t.dir) || strings.Contains(raw, "/"+t.dir) {
+			if containsFold(intercept, t.prog) {
+				return true
+			}
+		}
+	}
+	prog := path.Base(raw)
 	return containsFold(intercept, prog) || containsFold(intercept, canonical(strings.ToLower(prog)))
 }
 
@@ -333,7 +348,7 @@ func NamedByPath(cmd string, intercept []string) bool {
 	all := len(intercept) == 1 && intercept[0] == "*"
 	for _, raw := range progs {
 		base := path.Base(raw)
-		if strings.Contains(raw, "/") && (all || intercepted(intercept, base)) || !all && !containsFold(intercept, base) && intercepted(intercept, base) {
+		if strings.Contains(raw, "/") && (all || intercepted(intercept, raw)) || !all && !containsFold(intercept, base) && intercepted(intercept, base) {
 			return true
 		}
 	}

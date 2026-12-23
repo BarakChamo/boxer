@@ -558,3 +558,40 @@ func TestHookFailsClosedOnWhatItCannotRead(t *testing.T) {
 		t.Fatalf("unreadable toolArgs were allowed to run as they are: %q", out)
 	}
 }
+
+// hook_permission = "ask" leaves the prompt to the person on Claude Code. A harness that does not
+// take "ask" with a rewrite may drop the pair and run the command as typed, so the others keep allow.
+func TestHookPermissionAskIsClaudeCodesAlone(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"hook_permission = \"ask\"\n")
+	for h, want := range map[string]string{"claude-code": "ask", "codex": "allow", "grok": "allow"} {
+		out, _, _ := call(t, h, map[string]any{"hook_event_name": "PreToolUse", "tool_name": Dialects[h].ShellTool, "tool_input": map[string]any{"command": "bun test"}, "cwd": dir, "session_id": "s"})
+		u, _ := hso(out)["updatedInput"].(map[string]any)
+		if hso(out)["permissionDecision"] != want || u["command"] != "boxer run -c 'bun test'" {
+			t.Errorf("%s: %v", h, out)
+		}
+	}
+}
+
+// An agent is told which of the project's own tools a bare name would run on the host.
+func TestSessionStartNamesToolsLeftOnTheHost(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	if err := os.WriteFile(filepath.Join(dir, "composer.json"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := func() string {
+		out, _, _ := call(t, "claude-code", map[string]any{"hook_event_name": "SessionStart", "source": "startup", "cwd": dir, "session_id": "s"})
+		ctx, _ := hso(out)["additionalContext"].(string)
+		return ctx
+	}
+	if ctx := start(); !strings.Contains(ctx, "composer") || !strings.Contains(ctx, "intercept_also") {
+		t.Fatalf("composer is not named: %s", ctx)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "boxer.toml"), []byte(vmtest.NoWorktreeCheck+"intercept_also = [\"php\", \"composer\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ctx := start(); strings.Contains(ctx, "intercept_also") {
+		t.Fatalf("still named once intercepted: %s", ctx)
+	}
+}

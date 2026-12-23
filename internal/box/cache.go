@@ -36,14 +36,15 @@ var cacheMounts = cacheMountsFor(runtime.GOOS)
 // cacheMountsFor is the table for one host OS: pnpm and poetry keep their caches in a different
 // place on macOS than on Linux, and a macOS path on Linux mounts nothing.
 func cacheMountsFor(goos string) []cacheMount {
-	pnpm, poetry := "~/.local/share/pnpm/store", "~/.cache/pypoetry"
+	pnpm, poetry, yarn := "~/.local/share/pnpm/store", "~/.cache/pypoetry", "~/.cache/yarn"
 	if goos == "darwin" {
-		pnpm, poetry = "~/Library/pnpm/store", "~/Library/Caches/pypoetry"
+		pnpm, poetry, yarn = "~/Library/pnpm/store", "~/Library/Caches/pypoetry", "~/Library/Caches/Yarn"
 	}
 	return []cacheMount{
 		{"package-lock.json", "~/.npm", "/root/.npm"},
 		{"pnpm-lock.yaml", pnpm, "/root/.local/share/pnpm/store"},
-		{"yarn.lock", "~/.cache/yarn", "/root/.cache/yarn"},
+		{"yarn.lock", yarn, "/usr/local/share/.cache/yarn"}, // yarn 1 as root
+		{"yarn.lock", "~/.yarn/berry/cache", "/root/.yarn/berry/cache"},
 		{"bun.lock", "~/.bun/install/cache", "/root/.bun/install/cache"},
 		{"bun.lockb", "~/.bun/install/cache", "/root/.bun/install/cache"},
 		{"uv.lock", "~/.cache/uv", "/root/.cache/uv"},

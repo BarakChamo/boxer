@@ -109,6 +109,12 @@ func (c Config) HostDigest() string {
 	if c.MinFreeGB != Defaults().MinFreeGB {
 		add("min_free_gb", fmt.Sprint(c.MinFreeGB))
 	}
+	if c.HookPermission != Defaults().HookPermission {
+		add("hook_permission", c.HookPermission)
+	}
+	if c.Network.EnforceSNI {
+		add("enforce_sni", "true")
+	}
 	for _, name := range c.harnessNamesSorted() {
 		h := c.Harness[name]
 		add("harness."+name, h.Mode, h.Enforcement, h.Isolation)
@@ -234,6 +240,8 @@ func (c Config) SafeFallback(base Config) (Config, []string) {
 	// "passthrough" runs on the host when the sandbox cannot start.
 	hold("on_sandbox_unavailable", c.OnSandboxUnavailable == "passthrough" && base.OnSandboxUnavailable != "passthrough",
 		func() { out.OnSandboxUnavailable = base.OnSandboxUnavailable })
+	hold("hook_permission", c.HookPermission == "allow" && base.HookPermission == "ask", func() { out.HookPermission = base.HookPermission })
+	hold("network.enforce_sni", !c.Network.EnforceSNI && base.Network.EnforceSNI, func() { out.Network.EnforceSNI = true })
 	// smolvm gives each sandbox its own kernel; a container shares the host's.
 	hold("backend", c.Backend != base.Backend && c.Backend != "smolvm", func() { out.Backend = base.Backend })
 	// "repo" shares one sandbox between every worktree of the repository.
@@ -308,7 +316,8 @@ func (c Config) Proposed(key string) string {
 		"intercept": c.Intercepted(), "passthrough": c.Passthrough,
 		"network":     m{"mode": c.Network.Mode, "allow_hosts": c.Network.AllowHosts, "allow_presets": c.Network.AllowPresets},
 		"integration": c.Integration, "network.dns": c.Network.DNS, "harness": harness,
-		"image": c.Image, "min_free_gb": c.MinFreeGB,
+		"image": c.Image, "min_free_gb": c.MinFreeGB, "hook_permission": c.HookPermission,
+		"network.enforce_sni": c.Network.EnforceSNI,
 	}[key]
 	if !ok {
 		return ""

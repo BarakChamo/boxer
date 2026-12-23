@@ -128,6 +128,10 @@ type Caps struct {
 	// the mark on its own side instead; see owned.go. Declared rather than derived, because
 	// "has labels" is not a method.
 	ProvesOwnership bool `json:"proves_ownership"`
+	// ExecRefuses is a backend whose Exec, on a machine that is missing or stopped, fails with
+	// ErrNotFound or ErrNotRunning, has run nothing and has read none of stdin. A warm run then
+	// goes straight to the exec instead of asking about the machine first.
+	ExecRefuses bool `json:"-"`
 }
 
 // Declarer supplies the facts CapsOf cannot derive. Optional: a backend shaped like smolvm needs
@@ -138,6 +142,7 @@ type Declarer interface{ Declare() Caps }
 func CapsOf(b Backend) Caps {
 	c := Caps{Backend: b.Name(), Boundary: "kernel", HostMounts: true, Allowlist: true,
 		SecretEnv: true, ProvesOwnership: true}
+	_, c.ExecRefuses = b.(Client) // checked on smolvm 1.16.1 and 1.45.0
 	if d, ok := b.(Declarer); ok {
 		got := d.Declare()
 		got.Backend = c.Backend
@@ -275,12 +280,14 @@ func Default(name string) (Backend, error) {
 		return NewDocker(name), nil
 	case "container":
 		return NewApple(), nil
+	case "unkernel":
+		return NewUnkernel(), nil
 	}
-	return nil, fmt.Errorf("unknown backend %q; known: smolvm, docker, podman, container", name)
+	return nil, fmt.Errorf("unknown backend %q; known: %s", name, strings.Join(Names, ", "))
 }
 
 // Names are every backend boxer drives, in the order commands that look at all of them report.
-var Names = []string{"smolvm", "docker", "podman", "container"}
+var Names = []string{"smolvm", "docker", "podman", "container", "unkernel"}
 
 // Bin is the binary a backend runs.
 func Bin(b Backend) string {
@@ -290,6 +297,8 @@ func Bin(b Backend) string {
 	case Docker:
 		return t.Bin
 	case Apple:
+		return t.Bin
+	case Unkernel:
 		return t.Bin
 	}
 	return b.Name()

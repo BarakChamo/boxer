@@ -1,6 +1,7 @@
 package box
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -109,6 +111,9 @@ func (e *Env) Target() (os_, cpu, libc string) {
 		return parts[0], parts[1], parts[2]
 	}
 	cpu = runtime.GOARCH // the guest matches the host: a microVM and a container both do
+	if e.VM != nil && e.VM.Name() == "unkernel" {
+		cpu = "arm64" // the one it emulates, on every host
+	}
 	image, _ := e.Image()
 	libc = "glibc"
 	if strings.Contains(image, "alpine") || strings.Contains(image, "musl") {
@@ -154,6 +159,14 @@ func (e *Env) PrepWarnings() []string {
 	if err != nil {
 		return nil
 	}
+	// Every command reads this, and a lockfile takes far longer to parse than to search, so it is
+	// parsed only when it names one of the packages.
+	names := slices.DeleteFunc(slices.Clone(buildsFromSource), func(name string) bool {
+		return !bytes.Contains(lock, []byte(`"node_modules/`+name+`"`))
+	})
+	if len(names) == 0 {
+		return nil
+	}
 	var parsed struct {
 		Packages map[string]struct {
 			OptionalDependencies map[string]string `json:"optionalDependencies"`
@@ -161,10 +174,7 @@ func (e *Env) PrepWarnings() []string {
 	}
 	_ = json.Unmarshal(lock, &parsed) // an unreadable lock falls back to the name check alone
 	var found []string
-	for _, name := range buildsFromSource {
-		if !strings.Contains(string(lock), `"node_modules/`+name+`"`) {
-			continue
-		}
+	for _, name := range names {
 		// A package that ships its binaries as per-platform optional dependencies — sharp since
 		// 0.33, through @img/sharp-* — gets the right ones from --os/--cpu/--libc, and compiles
 		// only as a fallback that never runs. Warning about it was a false alarm, found by

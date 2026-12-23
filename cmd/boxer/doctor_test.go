@@ -27,7 +27,7 @@ func TestDoctorNoticesWhenALoginShellWouldDemoteTheShims(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeShell := filepath.Join(t.TempDir(), "login-shell")
-	script := "#!/bin/sh\nPATH=" + elsewhere + ":$PATH\nexport PATH\nexec /bin/sh \"$@\"\n"
+	script := "#!/bin/sh\nPATH=" + elsewhere + ":$PATH\nexport PATH\nshift\nexec /bin/sh -c \"$@\"\n" // not -l: the real /etc/profile resets PATH
 	if err := os.WriteFile(fakeShell, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

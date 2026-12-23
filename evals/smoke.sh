@@ -88,7 +88,7 @@ needs() { if [ "$(caps "$1")" = true ]; then return 0; fi; skip "$2" "$1"; retur
 
 case $BACKEND in
 smolvm) probe=smolvm ;;
-docker|podman|container) probe=$BACKEND ;;
+docker|podman|container|unkernel) probe=$BACKEND ;;
 *) echo "unknown backend $BACKEND"; exit 2 ;;
 esac
 if ! command -v "$probe" >/dev/null 2>&1; then
@@ -543,7 +543,10 @@ check "rm --volumes deletes it" '[ ! -e "$STATE/volumes/$VK" ]'
 
 echo "# build a Dockerfile"
 BUILDER=$BACKEND; [ "$BACKEND" = smolvm ] && BUILDER=docker
-if ! command -v "$BUILDER" >/dev/null 2>&1 || { [ "$BUILDER" = docker ] && ! docker info >/dev/null 2>&1; }; then
+if [ "$BACKEND" = unkernel ]; then
+  check "build is refused, by name" '(mkrepo "$WORK/bld" "$(printf "%s\n" "$BASE" | grep -v "^image")
+build = \"Dockerfile\""; echo "FROM alpine" > "$WORK/bld/Dockerfile"; cd "$WORK/bld" && boxer up 2>&1 || true) | grep -q "cause: *UNSUPPORTED"'
+elif ! command -v "$BUILDER" >/dev/null 2>&1 || { [ "$BUILDER" = docker ] && ! docker info >/dev/null 2>&1; }; then
   skip "build boots the built image" "$BUILDER on the host"
 else
   mkrepo "$WORK/bld" "$(printf '%s\n' "$BASE" | grep -v '^image')
@@ -581,13 +584,15 @@ fi
 
 echo "# allowlist address ranges"
 # A CIDR block, a first-last range and one address, each checked at both of its edges. Anycast
-# resolvers are used because every network routes them and none of them move.
+# resolvers are used because every network routes them and none of them move. "open" is an answer to a
+# DNS query, not a connect: unkernel completes the guest's handshake itself, before its policy decides.
+# 31 bytes is a reply with no answer in it, which is how smolvm refuses on this port.
 if needs allowlist "an address range allows exactly its addresses"; then
   mkrepo "$WORK/rng" "$BASE
 [network]
 allow_hosts = [\"1.1.1.0/30\", \"8.8.8.8-8.8.8.9\", \"9.9.9.9\"]"
   cd "$WORK/rng"
-  RNG=$(boxer run -c 'for h in 1.1.1.1 1.1.1.3 1.1.1.4 8.8.8.8 8.8.8.9 8.8.4.4 9.9.9.9 149.112.112.112; do nc -z -w3 $h 443 && printf "%s:open " $h || printf "%s:shut " $h; done' 2>/dev/null) || true
+  RNG=$(boxer run -c 'for h in 1.1.1.1 1.1.1.3 1.1.1.4 8.8.8.8 8.8.8.9 8.8.4.4 9.9.9.9 149.112.112.112; do n=$(printf "\0\035\0\1\1\0\0\1\0\0\0\0\0\0\7example\3com\0\0\1\0\1" | nc -w3 $h 53 | wc -c); [ "$n" -gt 31 ] && printf "%s:open " $h || printf "%s:shut " $h; done' 2>/dev/null) || true
   echo "  ..   $RNG"
   check "an address range allows exactly its addresses" '[ "$RNG" = "1.1.1.1:open 1.1.1.3:open 1.1.1.4:shut 8.8.8.8:open 8.8.8.9:open 8.8.4.4:shut 9.9.9.9:open 149.112.112.112:shut " ]'
   boxer down >/dev/null 2>&1 || true
@@ -606,7 +611,7 @@ check "a wildcard is refused at load, by name" '(cd "$WORK/wc" && boxer up 2>&1 
 echo "# file watching: a host edit reaches a watcher in the guest"
 # inotify is what fs.watch, chokidar and watchpack use by default. Apple container and podman's
 # macOS machine share the worktree over virtiofs without forwarding host changes as inotify events,
-# so there only polling sees them (CHOKIDAR_USEPOLLING, WATCHPACK_POLLING). This cell holds the
+# and unkernel's mount carries none on any host, so there only polling sees them (CHOKIDAR_USEPOLLING, WATCHPACK_POLLING). This cell holds the
 # documented table to the truth in both directions: if events start arriving there, it fails.
 mkrepo "$WORK/fw" "$BASE
 start = [\"inotifyd - /workspace/w.txt:c > /tmp/ev 2>&1\", \"last=; while :; do m=\$(stat -c %Y-%s /workspace/w.txt); [ \\\"\$m\\\" != \\\"\$last\\\" ] && echo \$m >> /tmp/mt; last=\$m; sleep 0.3; done\"]"
@@ -617,7 +622,7 @@ EV=$(boxer run -c 'wc -l < /tmp/ev' 2>/dev/null | tr -d ' ') || true
 MT=$(boxer run -c 'wc -l < /tmp/mt' 2>/dev/null | tr -d ' ') || true
 echo "  ..   inotify events ${EV:-?} · polled changes ${MT:-?} (two host edits)"
 check "a polling watcher sees both host edits" '[ "${MT:-0}" -ge 3 ]'
-if [ "$(uname -s)" = Darwin ] && { [ "$BACKEND" = container ] || [ "$BACKEND" = podman ]; }; then
+if [ "$(uname -s)" = Darwin ] && { [ "$BACKEND" = container ] || [ "$BACKEND" = podman ]; } || [ "$BACKEND" = unkernel ]; then
   check "host edits raise no inotify event here (known gap: use polling)" '[ "${EV:-x}" = 0 ]'
 else
   check "host edits raise inotify events" '[ "${EV:-0}" -ge 2 ]'

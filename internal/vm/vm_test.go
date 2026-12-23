@@ -605,6 +605,9 @@ func TestHeadlessBootProcessesUnderAPathWithASpace(t *testing.T) {
 // every command. The guest gets an empty pipe instead; real input still arrives as it was.
 func TestExecNeverHandsSmolvmDevNull(t *testing.T) {
 	c, _ := vmtest.Install(t)
+	if err := errors.Join(c.Create(vm.CreateSpec{Name: "sb-in", Image: "alpine"}), c.Start("sb-in")); err != nil {
+		t.Fatal(err)
+	}
 	null, err := os.Open(os.DevNull)
 	if err != nil {
 		t.Fatal(err)
@@ -634,6 +637,33 @@ func TestExecNeverHandsSmolvmDevNull(t *testing.T) {
 			"sh", "-c", "if [ -p /dev/stdin ]; then printf pipe:; elif [ -f /dev/stdin ]; then printf file:; else printf other:; fi; cat")
 		if err != nil || code != 0 || out.String() != tc.want {
 			t.Errorf("%s: %q %d %v, want %q", tc.name, out.String(), code, err, tc.want)
+		}
+	}
+}
+
+func TestUntestedSmolvm(t *testing.T) {
+	for v, want := range map[string]string{
+		"smolvm " + vm.OldestSmolvm: "", "smolvm " + vm.NewestSmolvm: "", "smolvm 1.20.0": "", "unreadable": "",
+		"smolvm 1.9.9": "older", "smolvm 2.0.0": "newer",
+	} {
+		if got := vm.UntestedSmolvm(v); (want == "") != (got == "") || !strings.Contains(got, want) {
+			t.Errorf("%s: %q, want %q", v, got, want)
+		}
+	}
+}
+
+// Without --enforce-sni the allowlist is one of addresses. The flag means nothing without hosts.
+func TestEnforceSNIReachesSmolvm(t *testing.T) {
+	c, log := vmtest.Install(t)
+	for name, hosts := range map[string][]string{"with": {"example.com"}, "without": nil} {
+		if err := c.Create(vm.CreateSpec{Name: name, Image: "alpine", Network: "allowlist", AllowHosts: hosts, EnforceSNI: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := os.ReadFile(log)
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.Contains(line, "machine create") && strings.Contains(line, "--enforce-sni") != strings.Contains(line, "-n with ") {
+			t.Errorf("%s", line)
 		}
 	}
 }

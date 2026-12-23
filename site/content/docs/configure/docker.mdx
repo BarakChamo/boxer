@@ -23,8 +23,11 @@ with the default, you give up three things:
 - **Environment packs and forks.** `image_setup` runs again in every new worktree, instead of
   once.
 
+boxer limits each container to 4096 processes and drops the `NET_RAW` capability, so tools that open
+raw sockets, such as `tcpdump`, do not work in it.
+
 To make docker your default for every repository, put `backend = "docker"` and
-`[network] mode = "on"` in `~/.config/boxer/boxer.toml`. [Backends](/docs/backends) compares all four.
+`[network] mode = "on"` in `~/.config/boxer/boxer.toml`. [Backends](/docs/backends) compares them all.
 
 ## Build your Dockerfile
 

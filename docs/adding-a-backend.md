@@ -1,6 +1,6 @@
 # Adding a backend
 
-boxer has four backends — smolvm, Apple's `container`, docker and podman — behind `vm.Backend`.
+boxer has five backends — smolvm, Apple's `container`, docker, podman and unkernel — behind `vm.Backend`.
 This page is the
 contract each of them answers, and it was written before the interface existed, deliberately: the
 interface then fell out of two real implementations rather than one imagined one.
@@ -21,9 +21,12 @@ backends refuse what they cannot honour, by name, rather than degrading:
 | egress denials reported | yes | refused | refused |
 | secrets kept out of argv | `--secret-env` | a 0600 `--env-file` | a 0600 `--env-file` |
 
-Apple's `container` is the one worth studying before adding a fifth: it has smolvm's boundary and
+Apple's `container` is the one worth studying before adding another: it has smolvm's boundary and
 docker's refusals, so it belongs to neither group the interface was first written against, and it
-needed no new concepts. A contract that survives a backend it did not anticipate is doing its job.
+needed no new concepts. unkernel (experimental) is the other: a library with no daemon and no CLI to
+drive, so `internal/vm/unkernel.mjs` is a supervisor process per sandbox that holds the machine and
+answers over a socket. It mounts the worktree and enforces the allowlist, and refuses packs, forks and
+builds. A contract that survives a backend it did not anticipate is doing its job.
 
 Real-daemon behaviour is covered by `evals/smoke.sh`, which runs the same 65 cells against any
 installed backend (`BOXER_BACKEND=docker make smoke`) and skips capability-gated cells **by name**,
@@ -103,7 +106,7 @@ ownership, whether the mount is owned by the host uid), which a backend states w
 `boxer doctor` and `boxer backends` print that table; a feature a backend lacks is refused by name
 with `vm.Unsupported`.
 
-What a new backend has to get right, learned from the four that exist:
+What a new backend has to get right, learned from the ones that exist:
 
 - **Typed errors.** Classify the runtime's own stderr once, in the driver, into `ErrNotFound`,
   `ErrNotRunning` and the rest. Call sites use `errors.Is`, never a substring.

@@ -14,8 +14,8 @@ never mentions boxer. It has its own [evaluation layer](/docs/evals/strategy).
 registry hosts its image pull needs. Only smolvm enforces it. See
 [network](/docs/reference/configuration#network).
 
-**Backend.** The runtime that runs sandboxes: `smolvm` (the default), Apple `container`, `docker` or
-`podman`. See [backends](/docs/backends).
+**Backend.** The runtime that runs sandboxes: `smolvm` (the default), Apple `container`, `docker`,
+`podman` or `unkernel`. See [backends](/docs/backends).
 
 **`boxed` agent.** The subagent that ships in the plugin package. It has no shell tool and runs
 everything through `boxer_run`. See [skills and plugins](/docs/setup/skills-and-plugins).

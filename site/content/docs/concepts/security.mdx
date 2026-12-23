@@ -60,11 +60,14 @@ needs plus the hosts in `network.allow_hosts`:
   `index.docker.io`; for `ghcr.io`, `mirror.gcr.io` and `public.ecr.aws`, the registry and its blob
   host. A local image (`./image.tar`, a `build`) adds none.
 - **In inside mode, also:** the npm registry and `deb.debian.org`, to install the harness, the AI
-  Gateway, and every harness's API and login hosts (`api.anthropic.com`, `api.openai.com` and so
-  on), because the harness itself runs in the guest. There is no setting to leave them out.
+  Gateway, and the API and login hosts of the harness you start (`api.anthropic.com` for Claude
+  Code; every harness's when `boxer up` makes the sandbox), because the harness itself runs in the guest. There is no setting to leave them out.
 - **Names and addresses:** a hostname is matched exactly and resolved once, when the sandbox
   starts. A name that is not listed does not resolve in the guest, even if its address falls in an
   allowed CIDR block; reach such a host by address, or list the name.
+- **Shared addresses:** a CDN serves many sites from one address, so allowing one host can admit
+  others beside it. [`network.enforce_sni`](/docs/reference/configuration#networkenforce_sni) checks
+  the name each connection asks for as well.
 - **For the sandbox's whole life:** there are no phases. A host `image_setup` needs, such as
   `deb.debian.org`, stays reachable while the agent works.
 
@@ -91,12 +94,17 @@ prints which one you have.
 | --- | --- | --- |
 | `smolvm` (default) | a kernel per sandbox | allowlist by default |
 | Apple `container` | a kernel per sandbox | on or off, no allowlist |
+| `unkernel` (experimental) | a kernel per sandbox, inside WebAssembly in a Node process | allowlist by default |
 | `docker`, `podman` | **one kernel shared by every sandbox on the machine** | on or off, no allowlist |
 
 - A backend that cannot enforce the allowlist **refuses** `network.mode = "allowlist"`. It does not
   run with a network boxer said it would deny.
 - A container escape on a shared-kernel backend reaches every sandbox on the machine. On a
   kernel-per-sandbox backend it reaches one guest.
+- unkernel has no hypervisor behind it. An escape from its WebAssembly engine lands in a Node process
+  running as you. boxer's mount of the worktree refuses to follow a symlinked directory out of it,
+  and one gap is left: a process on your machine that swaps a directory for a link at the instant
+  of a check is not caught.
 
 If containment is why you use boxer, keep the default backend.
 
@@ -116,7 +124,8 @@ These run on the host. A hostile agent can use any of them to reach your machine
 
 Two facts about how a rewrite reaches the harness. Claude Code gets a rewritten command back
 already approved (`permissionDecision: "allow"`), so it does not prompt for an intercepted line it
-would have prompted for. And the harness gives the hook a time limit: in the Claude Code plugin,
+would have prompted for. Set
+[`hook_permission = "ask"`](/docs/reference/configuration#hook_permission) to keep the prompt. And the harness gives the hook a time limit: in the Claude Code plugin,
 30 seconds for each command and 600 for session start, which is when boxer provisions.
 
 ## If the threat model is adversarial
@@ -132,15 +141,16 @@ boxer shell claude
 ```
 
 The agent has no shell on the host. It can still change files the host later runs: the worktree is
-mounted read-write, including a main checkout's `.git/hooks`, and so is every harness config
+mounted read-write, including a main checkout's `.git/hooks`, and so is the harness config
 directory below. The worktree is read-write in every mode, so this holds outside inside mode too:
 a command in the guest can write `.git/hooks`, `.claude/settings.json` and `boxer.toml`, and read
 `.git/config`, where `actions/checkout` keeps its token unless told not to. A hook written into `~/.claude/settings.json` or `.git/hooks` runs on the host the
 next time you use that harness, or git, outside the sandbox.
 
-Every harness config directory that exists on the host (`~/.claude`,
-`~/.codex`, and so on) is mounted read-write into the guest. The harness's credentials are inside
-the sandbox. See [Run the harness inside](/docs/use/inside).
+The config directory of the harness you start (`~/.claude` for `boxer shell claude`) is mounted
+read-write into the guest, so that harness's credentials are inside the sandbox. A sandbox that
+`boxer up` makes in inside mode does not know which harness will run, and holds every config
+directory that exists on the host. See [Run the harness inside](/docs/use/inside).
 
 ## Start-up and command cost
 
@@ -170,7 +180,8 @@ repository's files are not trusted to set the keys that reach the host or loosen
   intercepted program on the host, or `audit`; `shim` and `both` are not held),
   `on_sandbox_unavailable = "passthrough"`, a narrower
   set of intercepted programs (`intercept` and `intercept_also` together), an added `passthrough`, a wider `network` (mode, `allow_hosts`, `allow_presets`),
-  `network.dns`, `secrets`, `env_passthrough`, a container `backend`, `isolation = "repo"` and
+  `network.dns`, `network.enforce_sni = false` and `hook_permission = "allow"` when yours are stricter,
+  `secrets`, `env_passthrough`, a container `backend`, `isolation = "repo"` and
   `[harness.*]`
 - `telemetry.path`, `telemetry.endpoint` and `[urls]` while it is on (turning it on, or any change
   to its name, provider or port names), which say where boxer writes and sends, and start a proxy

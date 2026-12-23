@@ -129,12 +129,33 @@ func Names() []string {
 // from the Google mirror to stay clear of Docker Hub's anonymous pull quota.
 const DefaultImage = "mirror.gcr.io/library/node:24-bookworm-slim"
 
-// Mounts returns host:guest volume specs for every known harness config directory that exists on
-// the host, mounted at the same path so logins and sessions are shared with the host.
-func Mounts() []string {
+// only is the harness a sandbox is made for, by either of its names, or every one when it is not
+// known which will run: `boxer up` with integration = "inside".
+func only(harness string) []string {
+	if name := short(harness); slices.Contains(Names(), name) {
+		return []string{name}
+	}
+	return Names()
+}
+
+// short is the name this package has for a harness given by either of its names.
+func short(harness string) string {
+	switch harness {
+	case "claude-code":
+		return "claude"
+	case "gemini-cli":
+		return "gemini"
+	}
+	return harness
+}
+
+// Mounts returns host:guest volume specs for the config directory of the harness that will run,
+// mounted at the same path so its logins and sessions are shared with the host. Every known
+// harness's went in once, so each agent could read the logins of all the others.
+func Mounts(harness string) []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, name := range Names() {
+	for _, name := range only(harness) {
 		dir := configDir(Harnesses[name])
 		if dir == "" || seen[dir] {
 			continue
@@ -147,10 +168,10 @@ func Mounts() []string {
 	return out
 }
 
-// AllowHosts returns the model API hosts of every harness plus the npm registry.
-func AllowHosts() []string {
+// AllowHosts returns the model API hosts of the harness that will run, plus the npm registry.
+func AllowHosts(harness string) []string {
 	hosts := []string{"registry.npmjs.org", "deb.debian.org", "ai-gateway.vercel.sh"}
-	for _, name := range Names() {
+	for _, name := range only(harness) {
 		hosts = append(hosts, Harnesses[name].Hosts...)
 	}
 	return hosts
@@ -202,6 +223,13 @@ func Run(e *box.Env, name string, args []string, acp bool, o Options) (int, erro
 	created, err := e.Ensure(true, false)
 	if err != nil {
 		return 1, err
+	}
+	if m, ok, err := e.Exists(); err == nil && ok {
+		if made := m.Labels[box.InsideOnlyLabel]; made != "" && short(made) != name {
+			return 1, &box.Error{Reason: fmt.Sprintf("this worktree's sandbox was made for %s, and has neither %s's login nor its model hosts", made, name),
+				Cause: "HARNESS_NOT_MOUNTED", Scope: e.Scope,
+				Fix: "BOXER_INTEGRATION=inside boxer up --recreate (one sandbox for every harness; it replaces the running one), then: boxer shell " + name}
+		}
 	}
 	if err := install(e, name, h); err != nil {
 		return 1, err

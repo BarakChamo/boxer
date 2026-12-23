@@ -373,7 +373,7 @@ func intercept(d Dialect, e *box.Env, in Input, stdout, stderr io.Writer) int {
 			}
 			return deny(d, stdout, "this repository runs commands in a sandbox", withIdentity(dec.Command, e))
 		}
-		return rewrite(d, stdout, withIdentity(dec.Command, e), args)
+		return rewrite(d, stdout, withIdentity(dec.Command, e), args, e.Cfg.HookPermission)
 	default:
 		return deny(d, stdout, dec.Reason, withIdentity(dec.Fix, e))
 	}
@@ -416,6 +416,10 @@ func withIdentity(cmd string, e *box.Env) string {
 
 func provision(d Dialect, e *box.Env, purpose, event string, stdout, stderr io.Writer) int {
 	ctx := box.InstructionsFor(e.Cfg, d.RunToolHint)
+	if tools := box.HostTools(e.Scope.Root, e.Cfg.Intercepted()); len(tools) > 0 && e.Cfg.Mode != "off" {
+		ctx += "\nNote: this project's " + strings.Join(tools, ", ") + " are not in intercept, so by name they run on the host. " +
+			"Run them with `boxer run -c '<command>'`; the person can add them to intercept_also in boxer.toml."
+	}
 	for _, w := range e.Warnings {
 		ctx += "\nNote: " + w + "."
 	}
@@ -442,7 +446,7 @@ func provision(d Dialect, e *box.Env, purpose, event string, stdout, stderr io.W
 // rewrite replaces the command and keeps every other field of the original input: the rewritten
 // input replaces the tool's input wholesale, and a schema with other required fields (Grok's
 // run_terminal_command needs description) would otherwise reject it.
-func rewrite(d Dialect, w io.Writer, cmd string, original map[string]any) int {
+func rewrite(d Dialect, w io.Writer, cmd string, original map[string]any, permission string) int {
 	obs.Emit(obs.Event{Name: obs.Rewrite, Harness: d.Name, Outcome: obs.OK, Payload: map[string]any{"tool": d.ShellTool, "command": cmd}})
 	input := map[string]any{}
 	for k, v := range original {
@@ -459,8 +463,13 @@ func rewrite(d Dialect, w io.Writer, cmd string, original map[string]any) int {
 		return emit(w, map[string]any{"hookSpecificOutput": map[string]any{
 			"hookEventName": "BeforeTool", "tool_input": input}})
 	default:
+		// "ask" with a rewrite is Claude Code's alone. A harness that does not take the pair may
+		// drop it, and the command would run on the host as it was typed.
+		if permission != "ask" || d.Name != "claude-code" {
+			permission = "allow"
+		}
 		return emit(w, map[string]any{"hookSpecificOutput": map[string]any{
-			"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": input}})
+			"hookEventName": "PreToolUse", "permissionDecision": permission, "updatedInput": input}})
 	}
 }
 

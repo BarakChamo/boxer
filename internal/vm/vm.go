@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -176,6 +177,34 @@ func (c Client) Version() (string, error) {
 	return strings.TrimSpace(out), err
 }
 
+// The smolvm releases boxer's smoke suite has passed on. smolvm changes its command line between
+// minor releases, and one outside this range fails in ways that do not say so.
+const (
+	OldestSmolvm = "1.16.1"
+	NewestSmolvm = "1.45.0"
+)
+
+// UntestedSmolvm is a warning when version, as `smolvm --version` prints it, is outside the tested
+// range, and "" otherwise or when it cannot be read.
+func UntestedSmolvm(version string) string {
+	parse := func(s string) (v [3]int, ok bool) {
+		n, _ := fmt.Sscanf(strings.TrimPrefix(strings.TrimPrefix(s, "smolvm "), "v"), "%d.%d.%d", &v[0], &v[1], &v[2])
+		return v, n == 3
+	}
+	v, ok := parse(version)
+	oldest, _ := parse(OldestSmolvm)
+	newest, _ := parse(NewestSmolvm)
+	switch {
+	case !ok:
+		return ""
+	case slices.Compare(v[:], oldest[:]) < 0:
+		return fmt.Sprintf("%s is older than any release boxer is tested on (%s to %s); update it: curl -sSL https://smolmachines.com/install.sh | bash", version, OldestSmolvm, NewestSmolvm)
+	case slices.Compare(v[:], newest[:]) > 0:
+		return fmt.Sprintf("%s is newer than any release boxer is tested on (%s to %s); if a sandbox misbehaves, that is the first thing to report", version, OldestSmolvm, NewestSmolvm)
+	}
+	return ""
+}
+
 // List returns every machine, boxer-owned or not.
 func (c Client) List() ([]Machine, error) {
 	out, err := c.output("machine", "ls", "--json")
@@ -259,6 +288,8 @@ type CreateSpec struct {
 	// DNS is the resolver the guest should use. Empty means boxer picks the host's (see dns.go);
 	// "off" leaves smolvm's public-resolver default alone.
 	DNS string
+	// EnforceSNI also holds each connection to an allowed host name (network.enforce_sni).
+	EnforceSNI bool
 	// KeepID is "uid:gid": map the host user to that user in the guest. Only rootless podman needs
 	// it and only podman honours it (--userns=keep-id); every other backend ignores it.
 	KeepID string
@@ -305,6 +336,9 @@ func (c Client) Create(s CreateSpec) error {
 		}
 		for _, c := range s.AllowCIDRs {
 			args = append(args, "--allow-cidr", c)
+		}
+		if s.EnforceSNI && len(s.AllowHosts) > 0 {
+			args = append(args, "--enforce-sni")
 		}
 	}
 	// Point a networked guest at the host's caching resolver rather than smolvm's public default:

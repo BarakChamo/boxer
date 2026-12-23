@@ -131,6 +131,7 @@ are held back until you approve the file once with `boxer trust` (again whenever
 | smolvm (default) | own kernel per sandbox | yes |
 | Apple `container` | own kernel per sandbox | no |
 | docker, podman | one shared kernel | no |
+| unkernel (experimental) | own kernel per sandbox, in WebAssembly | yes |
 
 Set `backend = "docker"` and `network.mode = "on"` in `boxer.toml` to switch. You do not need
 smolvm then. See [Backends](https://barakchamo.github.io/boxer/docs/backends) and

@@ -185,3 +185,32 @@ func TestGitHookDoesNotEnableADisabledHook(t *testing.T) {
 		t.Fatalf("the disabled hook was changed: %q", b)
 	}
 }
+
+// Switching branches fires post-checkout with the same flag as a new worktree, and used to create a
+// sandbox for a checkout nobody was running anything in.
+func TestGitHookIgnoresABranchSwitch(t *testing.T) {
+	dir := gitRepo(t)
+	if _, err := Git(dir); err != nil {
+		t.Fatal(err)
+	}
+	hook, _, _ := hookPath(dir)
+	bin, fired := t.TempDir(), filepath.Join(t.TempDir(), "fired")
+	os.WriteFile(filepath.Join(bin, "boxer"), []byte("#!/bin/sh\necho x >> "+fired+"\n"), 0o755)
+	run := func(old string) bool {
+		os.Remove(fired)
+		// -e, as husky runs it.
+		cmd := exec.Command("sh", "-e", hook, old, "bbbb", "1")
+		cmd.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		_, err := os.Stat(fired)
+		return err == nil
+	}
+	if run("1000000000000000000000000000000000000000") {
+		t.Error("a branch switch warmed a sandbox")
+	}
+	if !run(strings.Repeat("0", 40)) || !run(strings.Repeat("0", 64)) {
+		t.Error("a new worktree must warm one, SHA-1 and SHA-256")
+	}
+}

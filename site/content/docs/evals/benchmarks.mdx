@@ -103,6 +103,21 @@ that day than on 2026-09-28, docker included, with the same app and script. The 
 state, which was not recorded. Compare rows within one run, not across the two.
 `bench/backends-2026-09-25.jsonl` has that run.
 
+### One command in a running sandbox
+
+`boxer run -- true` in a sandbox that is already up, which is what an agent does most. The two builds
+alternated, 40 runs each, on an Apple Silicon Mac in use for other work (2026-12-24):
+
+| backend | 1.5.0, median | now, median |
+| --- | ---: | ---: |
+| docker 29.8.2 | 53.3 ms | **36.0 ms** |
+| smolvm 1.45.0 | 26.8 ms | **17.8 ms** |
+| unkernel 0.3.0 | not supported | 16.9 ms |
+
+The saving is one call to the runtime: boxer no longer asks whether the sandbox is running before each
+command. If it is not, the runtime refuses the command, and boxer starts the sandbox and runs it then.
+podman and Apple `container` still ask first.
+
 ## `[urls]` on and off
 
 `bench/urls.sh` brings up two worktrees that differ only in `[urls] enabled`, then times five

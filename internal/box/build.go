@@ -58,6 +58,9 @@ func (e *Env) buildTag() string {
 // created, because only the builder knows whether a file the Dockerfile copies has changed, and
 // its layer cache makes an unchanged build take a second.
 func (e *Env) buildImage() (string, error) {
+	if _, ok := e.VM.(vm.Unkernel); ok { // it boots no image, so none is built for it
+		return "", e.refusal()
+	}
 	dockerfile, context := e.buildPaths()
 	if _, err := os.Stat(dockerfile); err != nil {
 		return "", e.fail(&Error{Reason: "build names a Dockerfile that is not there: " + dockerfile, Cause: "CONFIG_INVALID",

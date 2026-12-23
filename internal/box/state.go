@@ -35,6 +35,8 @@ func ForgetScope(key, backend string) {
 	root := stateRoot()
 	_ = os.Remove(filepath.Join(root, "last-used", key))
 	_ = os.Remove(filepath.Join(root, "provisioned", key))
+	_ = os.Remove(filepath.Join(root, "gone", key))
+	_ = os.Remove(warmPath(key))
 	forgetCreatedOn(key, backend)
 	_ = os.Remove(RunRecordPath(key))
 	_ = os.Remove(branchableMarker(key))
@@ -91,7 +93,7 @@ func SweepState(live map[string]bool, now time.Time) int {
 		}
 		return now.Sub(last) > staleAfter
 	}
-	for _, dir := range []string{"last-used", "runs", "branchable", "setup", "prep", "locks", "provisioned", "backend", "builds"} {
+	for _, dir := range []string{"last-used", "runs", "branchable", "setup", "prep", "locks", "provisioned", "backend", "builds", "gone", "warm"} {
 		entries, err := os.ReadDir(filepath.Join(root, dir))
 		if err != nil {
 			continue

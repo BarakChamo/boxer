@@ -39,6 +39,9 @@ type Network struct {
 	// internet round trip and nothing caches. "off" restores that default; an address is used
 	// as given, for a host whose resolver the guest cannot reach.
 	DNS string `toml:"dns"`
+	// EnforceSNI also checks the host name each connection asks for. Without it the allowlist is
+	// one of addresses, and an allowed host's address admits every other site behind the same CDN.
+	EnforceSNI bool `toml:"enforce_sni"`
 }
 
 // Worktree mirrors the [worktree] table. Manage is "off" (boxer only reacts to worktrees others
@@ -210,11 +213,14 @@ type Config struct {
 	// return at once, so the session is never blocked on a VM create.
 	WarmOnSessionStart bool `toml:"warm_on_session_start"`
 
-	Integration          string   `toml:"integration"` // outside | inside
-	Mode                 string   `toml:"mode"`
-	Enforcement          string   `toml:"enforcement"`
-	OnSandboxUnavailable string   `toml:"on_sandbox_unavailable"`
-	Intercept            []string `toml:"intercept"`
+	Integration          string `toml:"integration"` // outside | inside
+	Mode                 string `toml:"mode"`
+	Enforcement          string `toml:"enforcement"`
+	OnSandboxUnavailable string `toml:"on_sandbox_unavailable"`
+	// HookPermission is what the hook answers with a rewritten command: "allow" runs it without
+	// a prompt, "ask" leaves that to the person. Only Claude Code takes "ask" with a rewrite.
+	HookPermission string   `toml:"hook_permission"`
+	Intercept      []string `toml:"intercept"`
 	// InterceptAlso adds programs to Intercept without restating it, so a repository keeps the
 	// default list, and whatever later releases add to it, and names only what it needs on top.
 	InterceptAlso []string `toml:"intercept_also"`
@@ -245,7 +251,8 @@ type Config struct {
 	// which is the boundary boxer's promises are written against. "docker" and "podman" give a
 	// container: faster to start, ordinary OCI images, and one kernel shared between every
 	// sandbox on the machine. They also cannot enforce `network.mode = "allowlist"`, and refuse
-	// it rather than run with egress boxer said it would deny. `boxer doctor` prints which
+	// it rather than run with egress boxer said it would deny. "unkernel" is a kernel per sandbox in
+	// WebAssembly, with the allowlist and no hypervisor: experimental, and slow at compute. `boxer doctor` prints which
 	// capabilities the chosen backend actually has.
 	Backend string `toml:"backend"`
 
@@ -346,6 +353,7 @@ func Defaults() Config {
 		Mode:                 "rewrite",
 		Enforcement:          "both",
 		OnSandboxUnavailable: "fail",
+		HookPermission:       "allow",
 		Intercept:            []string{"npm", "npx", "pnpm", "yarn", "bun", "bunx", "node", "deno", "python", "python3", "pip", "uv", "pytest", "cargo", "rustc", "go", "make", "cmake"},
 		Passthrough:          []string{"git", "gh", "ssh", "boxer", "smolvm"},
 		MountAt:              "/workspace",
@@ -1017,7 +1025,7 @@ func (c Config) Validate() error {
 		key, val string
 		allowed  []string
 	}{
-		{"backend", c.Backend, []string{"smolvm", "docker", "podman", "container"}},
+		{"backend", c.Backend, []string{"smolvm", "docker", "podman", "container", "unkernel"}},
 		{"urls.provider", c.URLs.Provider, []string{"portless"}},
 		{"isolation", c.Isolation, []string{"repo", "worktree", "session", "subagent"}},
 		{"on_missing_id", c.OnMissingID, []string{"degrade", "fail"}},
@@ -1026,6 +1034,7 @@ func (c Config) Validate() error {
 		{"mode", c.Mode, []string{"rewrite", "tool", "off"}},
 		{"enforcement", c.Enforcement, []string{"hook", "shim", "both", "audit"}},
 		{"on_sandbox_unavailable", c.OnSandboxUnavailable, []string{"fail", "passthrough"}},
+		{"hook_permission", c.HookPermission, []string{"allow", "ask"}},
 		{"network.mode", c.Network.Mode, []string{"off", "allowlist", "on"}},
 		{"restart", c.Restart, []string{"on-failure", "never"}},
 		{"idle_action", c.IdleAction, []string{"stop", "delete"}},

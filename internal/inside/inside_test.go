@@ -1,6 +1,7 @@
 package inside
 
 import (
+	"errors"
 	"github.com/BarakChamo/boxer/internal/config"
 	"io"
 	"os"
@@ -61,7 +62,7 @@ func TestTableIsConsistent(t *testing.T) {
 			t.Fatalf("%s: empty ACP argv", n)
 		}
 	}
-	hosts := AllowHosts()
+	hosts := AllowHosts("")
 	if hosts[0] != "registry.npmjs.org" || !slices.Contains(hosts, "deb.debian.org") || !slices.Contains(hosts, "api.anthropic.com") || !slices.Contains(hosts, "api.openai.com") {
 		t.Fatalf("allow hosts: %v", hosts)
 	}
@@ -76,10 +77,20 @@ func TestMountsOnlyExistingConfigDirs(t *testing.T) {
 	os.MkdirAll(filepath.Join(home, ".codex"), 0o755)
 	custom := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", custom)
-	m := Mounts()
+	m := Mounts("")
 	want := []string{custom + ":" + custom, filepath.Join(home, ".codex") + ":" + filepath.Join(home, ".codex")}
 	if strings.Join(m, ",") != strings.Join(want, ",") {
 		t.Fatalf("mounts %v, want %v", m, want)
+	}
+	// A sandbox made for one harness holds that one's logins and reaches that one's API, by either
+	// of its names.
+	for _, name := range []string{"claude", "claude-code"} {
+		if m := Mounts(name); len(m) != 1 || m[0] != want[0] {
+			t.Fatalf("%s: mounts %v, want only %s", name, m, want[0])
+		}
+		if h := AllowHosts(name); !slices.Contains(h, "api.anthropic.com") || slices.Contains(h, "api.openai.com") {
+			t.Fatalf("%s: allow hosts %v", name, h)
+		}
 	}
 }
 
@@ -294,22 +305,47 @@ func TestASecondHarnessDoesNotStopARunningSandbox(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("BOXER_PACKS", t.TempDir())
 	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"integration = \"inside\"\n")
-	run := func(h string) {
+	resolve := func(h string) *box.Env {
 		e, err := box.Resolve(dir, h, scope.Identity{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		e.Stderr = io.Discard
-		if _, err := Run(e, h, []string{"--version"}, false, Options{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard}); err != nil {
-			t.Fatal(err)
-		}
+		return e
 	}
-	run("claude")
+	run := func(h string) error {
+		_, err := Run(resolve(h), h, []string{"--version"}, false, Options{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard})
+		return err
+	}
+	// A sandbox `boxer up` made is for any harness.
+	if _, err := resolve("").Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("claude"); err != nil {
+		t.Fatal(err)
+	}
 	before, _ := os.ReadFile(log)
-	run("codex")
+	if err := run("codex"); err != nil {
+		t.Fatal(err)
+	}
 	b, _ := os.ReadFile(log)
 	if after := string(b[len(before):]); strings.Contains(after, "machine stop") {
 		t.Fatalf("the second harness stopped the running sandbox:\n%s", after)
+	}
+	// One a harness's own launch made holds that harness's login alone. Another is told so, and
+	// the sandbox is left as it is.
+	if err := resolve("").Down(); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("claude"); err != nil {
+		t.Fatal(err)
+	}
+	var be *box.Error
+	if err := run("codex"); !errors.As(err, &be) || be.Cause != "HARNESS_NOT_MOUNTED" || !strings.Contains(be.Fix, "boxer up --recreate") {
+		t.Fatalf("want a refusal, got %v", err)
+	}
+	if err := run("claude"); err != nil {
+		t.Fatal(err)
 	}
 }
 

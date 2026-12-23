@@ -104,6 +104,8 @@ type Env struct {
 	// retry provisions a running sandbox again when its setup failed or its services did not
 	// come up last time. See RetryFailedSetup.
 	retry bool
+	// cold is set once a warm run found the sandbox gone or stopped. See warm.
+	cold bool
 }
 
 // Resolve builds an Env for cwd. harness may be empty; id fields may be empty.
@@ -234,6 +236,16 @@ func Unavailable(b vm.Backend, err error) *Error {
 // InstallBackend is how a backend's program is installed, or another backend chosen.
 func InstallBackend(backend, goos string) string {
 	or := `, or set backend in boxer.toml to one that is installed (boxer backends lists them)`
+	for _, name := range vm.Names {
+		if b, err := vm.Default(name); err == nil && name != backend && vm.Installed(b) {
+			or = `, or use ` + name + `, which is installed: set backend = "` + name + `"`
+			if !vm.CapsOf(b).Allowlist {
+				or += ` and, under [network], mode = "on"`
+			}
+			or += " in boxer.toml"
+			break
+		}
+	}
 	switch {
 	case backend == "smolvm":
 		return "curl -sSL https://smolmachines.com/install.sh | bash" + or
@@ -247,6 +259,8 @@ func InstallBackend(backend, goos string) string {
 		return "install podman with your package manager" + or
 	case backend == "container":
 		return "install Apple container from https://github.com/apple/container/releases, then: container system start" + or
+	case backend == "unkernel":
+		return "npm install -g unkernel (it needs Node 24.20 or newer)" + or
 	}
 	return "boxer doctor"
 }
@@ -431,8 +445,9 @@ const mountAtLabel = vm.LabelPrefix + "mount_at"
 // InsideHooks are supplied by package inside to avoid an import cycle: extra volumes, hosts, and
 // the default image for inside mode.
 var InsideHooks struct {
-	Mounts     func() []string
-	AllowHosts func() []string
+	// Mounts and AllowHosts are for one harness, or for every one when harness is "".
+	Mounts     func(harness string) []string
+	AllowHosts func(harness string) []string
 	Image      string
 	// InstallLine returns the harness's install command; it is part of the harness pack key so a
 	// changed install line invalidates old packs.
@@ -459,12 +474,25 @@ func (e *Env) Image() (string, string) {
 	if e.Inside() && InsideHooks.Image != "" {
 		return InsideHooks.Image, "inside mode default (node for the harness)"
 	}
+	if e.VM != nil && e.VM.Name() == "unkernel" {
+		return "alpine", "unkernel boots its own distributions, not a language image"
+	}
+	file, image := DetectedImage(e.Scope.Root)
+	if file == "" {
+		return image, "no lockfile found; boxer base"
+	}
+	return image, "detected " + file
+}
+
+// DetectedImage is the image for the first lockfile in detectors that root has, and that file: ""
+// with boxer's base image when it has none.
+func DetectedImage(root string) (file, image string) {
 	for _, d := range detectors {
-		if _, err := os.Stat(filepath.Join(e.Scope.Root, d.file)); err == nil {
-			return d.image, "detected " + d.file
+		if _, err := os.Stat(filepath.Join(root, d.file)); err == nil {
+			return d.file, d.image
 		}
 	}
-	return "debian:bookworm-slim", "no lockfile found; boxer base"
+	return "", "debian:bookworm-slim"
 }
 
 // detectors map a lockfile to a guest image. Every entry is the *slim* variant, and that is a
@@ -508,6 +536,47 @@ var detectors = []struct{ file, image string }{
 	// the usual musl objection does not apply unless the build needs cgo.
 	{"go.sum", "golang:1-alpine"},
 	{"go.mod", "golang:1-alpine"},
+	{"composer.lock", "composer:2"},
+	{"mix.lock", "elixir:1.18-slim"},
+}
+
+// languageTools are the programs a project in a language the default intercept list does not
+// cover runs to build and test, keyed by the file that marks such a project. The default list
+// cannot grow within 1.x, so doctor, the session brief and `boxer init` name what is missing.
+var languageTools = []struct {
+	file  string
+	tools []string
+}{
+	{"Gemfile", []string{"ruby", "bundle", "rake", "rails", "rspec"}},
+	{"pom.xml", []string{"mvn", "mvnw", "java"}},
+	{"build.gradle", []string{"gradle", "gradlew", "java"}},
+	{"build.gradle.kts", []string{"gradle", "gradlew", "java"}},
+	{"composer.json", []string{"php", "composer"}},
+	{"mix.exs", []string{"mix", "elixir", "iex"}},
+	{"*.sln", []string{"dotnet"}},
+	{"*.slnx", []string{"dotnet"}},
+	{"*.csproj", []string{"dotnet"}},
+}
+
+// HostTools lists the programs this project builds and tests with that are not intercepted, and so
+// run on the host.
+func HostTools(root string, intercepted []string) []string {
+	if slices.Contains(intercepted, "*") {
+		return nil
+	}
+	entries, _ := os.ReadDir(root)
+	var missing []string
+	for _, l := range languageTools {
+		if !slices.ContainsFunc(entries, func(d os.DirEntry) bool { ok, _ := filepath.Match(l.file, d.Name()); return ok }) {
+			continue
+		}
+		for _, t := range l.tools {
+			if !slices.Contains(intercepted, t) && !slices.Contains(missing, t) {
+				missing = append(missing, t)
+			}
+		}
+	}
+	return missing
 }
 
 // IsLocalImage reports whether image names something on this machine rather than a registry: a
@@ -709,6 +778,9 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	absent = !ok
 	if ok {
 		e.warnDrift(m)
+		if back := e.ResolvesNow(m); len(back) > 0 {
+			fmt.Fprintln(e.Stderr, "boxer: warning: "+ResolvesNowWarning(back))
+		}
 		e.adoptRunningImage(m)
 	}
 	if !ok {
@@ -743,6 +815,7 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 				fmt.Fprintf(e.Stderr, "boxer: warning: %v\n", err)
 			}
 		}
+		e.rememberWarm()
 		return false, nil
 	}
 	// Cleared before provisioning and set once setup has run, so a sandbox whose setup failed or
@@ -935,6 +1008,9 @@ func (e *Env) createdSettings() map[string]string {
 			}
 		}
 		network = append(network, sortedCopy(hosts))
+		if n.EnforceSNI {
+			network = append(network, "sni")
+		}
 	}
 	ports := make([]string, len(n.Ports))
 	for i, p := range n.Ports {
@@ -1086,6 +1162,11 @@ func (e *Env) refusal() error {
 		err = vm.Unsupported(e.VM, "build from a Smolfile", "set `image` to an OCI reference instead")
 	default:
 		err = vm.RefusePorts(e.VM, e.Cfg.Network.Ports)
+		if u, ok := e.VM.(vm.Unkernel); ok {
+			image, _ := e.Image()
+			mib, _ := config.MemoryMiB(e.Cfg.Memory) // a value it cannot read is refused below
+			err = u.Refuse(vm.CreateSpec{Image: image, Ports: e.Cfg.Network.Ports, MemoryMiB: mib, CPUs: e.Cfg.CPUs})
+		}
 	}
 	if err != nil {
 		return e.fail(&Error{Reason: err.Error(), Cause: "UNSUPPORTED", Scope: e.Scope,
@@ -1356,11 +1437,14 @@ func (e *Env) create() (err error) {
 	}
 	volumes = append(volumes, named...)
 	if e.Inside() {
+		if e.Harness != "" {
+			labels[InsideOnlyLabel] = e.Harness
+		}
 		if InsideHooks.Mounts != nil {
-			volumes = append(volumes, InsideHooks.Mounts()...)
+			volumes = append(volumes, InsideHooks.Mounts(e.Harness)...)
 		}
 		if InsideHooks.AllowHosts != nil && e.Cfg.Network.Mode == "allowlist" {
-			hosts = append(hosts, InsideHooks.AllowHosts()...)
+			hosts = append(hosts, InsideHooks.AllowHosts(e.Harness)...)
 		}
 	}
 	from := ""
@@ -1419,6 +1503,16 @@ func (e *Env) create() (err error) {
 	if err != nil {
 		return e.fail(&Error{Reason: err.Error(), Cause: "CONFIG_INVALID", Scope: e.Scope, Fix: "fix network.allow_hosts in boxer.toml"})
 	}
+	allowed := e.resolvable(egress.Hosts)
+	var unresolved []string
+	for _, h := range egress.Hosts {
+		if !slices.Contains(allowed, h) {
+			unresolved = append(unresolved, h)
+		}
+	}
+	if len(unresolved) > 0 {
+		labels[unresolvedLabel] = strings.Join(unresolved, ",")
+	}
 	spec := vm.CreateSpec{
 		Name:       e.Scope.Key,
 		Image:      image,
@@ -1429,9 +1523,10 @@ func (e *Env) create() (err error) {
 		CPUs:       e.Cfg.CPUs,
 		MemoryMiB:  mem,
 		Network:    e.Cfg.Network.Mode,
-		AllowHosts: e.resolvable(egress.Hosts),
+		AllowHosts: allowed,
 		AllowCIDRs: egress.CIDRs,
 		DNS:        e.Cfg.Network.DNS,
+		EnforceSNI: e.Cfg.Network.EnforceSNI,
 		Ports:      ports,
 		KeepID:     e.keepID,
 	}
@@ -1509,7 +1604,8 @@ func badPack(err error) bool {
 var lookupHost = net.DefaultResolver.LookupHost
 
 func (e *Env) resolvable(hosts []string) []string {
-	if e.Cfg.Network.Mode != "allowlist" || len(hosts) == 0 {
+	// unkernel looks a name up when the guest asks for it, so none is lost to a lookup now.
+	if e.Cfg.Network.Mode != "allowlist" || len(hosts) == 0 || e.VM != nil && e.VM.Name() == "unkernel" {
 		return hosts
 	}
 	ok := make([]bool, len(hosts))
@@ -1523,10 +1619,18 @@ func (e *Env) resolvable(hosts []string) []string {
 		wg.Add(1)
 		go func(i int, name string) {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			addrs, err := lookupHost(ctx, name)
-			ok[i] = err == nil && len(addrs) > 0
+			// A name that does not exist is an answer. A resolver that timed out is not, and one
+			// slow lookup used to leave the host out for the sandbox's whole life.
+			for range 3 {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				addrs, err := lookupHost(ctx, name)
+				cancel()
+				ok[i] = err == nil && len(addrs) > 0
+				var dns *net.DNSError
+				if ok[i] || errors.As(err, &dns) && dns.IsNotFound {
+					return
+				}
+			}
 		}(i, name)
 	}
 	wg.Wait()
@@ -1542,6 +1646,36 @@ func (e *Env) resolvable(hosts []string) []string {
 		fmt.Fprintf(e.Stderr, "boxer: warning: allowlist host(s) do not resolve and were left out: %s\n", strings.Join(dropped, ", "))
 	}
 	return out
+}
+
+// InsideOnlyLabel names the one harness whose login and model hosts an inside sandbox was given.
+const InsideOnlyLabel = vm.LabelPrefix + "inside_only"
+
+// unresolvedLabel records the allowlist hosts a sandbox was made without, because they did not
+// resolve then.
+const unresolvedLabel = vm.LabelPrefix + "unresolved"
+
+// ResolvesNow lists the allowlist hosts m was made without that resolve now, so that it is told
+// apart from a host the network refuses for any other reason.
+func (e *Env) ResolvesNow(m vm.Machine) []string {
+	if m.Labels[unresolvedLabel] == "" {
+		return nil
+	}
+	var back []string
+	for _, h := range strings.Split(m.Labels[unresolvedLabel], ",") {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		if addrs, err := lookupHost(ctx, h); err == nil && len(addrs) > 0 {
+			back = append(back, h)
+		}
+		cancel()
+	}
+	return back
+}
+
+// ResolvesNowWarning says what to do about them.
+func ResolvesNowWarning(hosts []string) string {
+	return "allowlist host(s) that did not resolve when this sandbox was created do now, and it still cannot reach them: " +
+		strings.Join(hosts, ", ") + "; fix: boxer up --recreate"
 }
 
 // awaitCreated polls for a machine another process is creating for this scope.
@@ -1747,7 +1881,9 @@ func (e *Env) PackEnv() {
 }
 
 func harnessKey(image, harness string, imageSetup []string) string {
-	key := image + "\x00" + harness
+	// The install line names no version, so a pack keeps the harness as it was the day it was cut.
+	// shortcut: a new pack each month, ask the registry for the version if a month is too stale
+	key := image + "\x00" + harness + "\x00" + now().Format("2006-01")
 	if InsideHooks.InstallLine != nil {
 		key += "\x00" + InsideHooks.InstallLine(harness)
 	}
@@ -2079,7 +2215,7 @@ func (e *Env) GuestEnv() []string {
 // works on these backends, which doctor says for a Next.js project.
 func PollsForHostEdits(backend, goos string) bool {
 	switch backend {
-	case "", "smolvm", "container":
+	case "", "smolvm", "container", "unkernel":
 		return true
 	case "podman":
 		return goos == "darwin"
@@ -2953,7 +3089,11 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	if o.Stderr == nil {
 		o.Stderr = io.Discard
 	}
-	if _, err := e.Ensure(config.Has(e.Cfg.CreateOn, "run"), false); err != nil {
+	warm := e.warm(o)
+	if warm {
+		e.warnStartChanged()
+		e.ReclaimDetached()
+	} else if _, err := e.Ensure(config.Has(e.Cfg.CreateOn, "run"), false); err != nil {
 		var intr *vm.Interrupted
 		if e.Cfg.OnSandboxUnavailable == "passthrough" && !errors.As(err, &intr) { // stopping is not unavailable
 			fmt.Fprintf(o.Stderr, "boxer: sandbox unavailable, running on host (on_sandbox_unavailable = passthrough)\n")
@@ -3010,6 +3150,13 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 			fmt.Fprintf(o.Stderr, "boxer: interrupted; stopped the command in the sandbox\n")
 		}
 		return 128 + int(sig), nil
+	}
+	if warm && err != nil && e.refused(err) {
+		ho.drop()
+		he.drop()
+		denied(false)
+		e.cold = true
+		return e.Run(argv, o)
 	}
 	if err == nil && code == ExitTimedOut && o.Timeout > 0 && time.Since(start) >= o.Timeout {
 		// A library caller sets a timeout with no task, and "the task's timeout" sent its reader
@@ -3073,9 +3220,11 @@ type held struct {
 	passing bool
 }
 
-// startFailurePrefixes are how each runtime's report that it could not start the program begins.
+// startFailurePrefixes are how each runtime's report that it could not start the program begins, or
+// that the sandbox a warm run went straight to is not running.
 var startFailurePrefixes = []string{"OCI runtime exec failed", "Error: crun:", "Error: runc:", "open executable: ",
-	"Error: failed to find target executable", "Error: failed to exec [", "executable file `"}
+	"Error: failed to find target executable", "Error: failed to exec [", "executable file `", "Error response from daemon: ",
+	"Error: vm not found: ", "Error: agent operation failed: connect: machine '"}
 
 func (h *held) Write(p []byte) (int, error) {
 	h.mu.Lock()
@@ -3783,6 +3932,8 @@ func InstructionsFor(cfg config.Config, runTool string) string {
 	kind := "a microVM"
 	if cfg.Backend == "docker" || cfg.Backend == "podman" {
 		kind = "a container"
+	} else if cfg.Backend == "unkernel" {
+		kind = "a small Linux VM"
 	}
 	b.WriteString("This repository runs commands inside a boxer sandbox: " + kind + " per ")
 	b.WriteString(cfg.Isolation)

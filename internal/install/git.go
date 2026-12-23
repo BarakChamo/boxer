@@ -18,8 +18,11 @@ const (
 	// The block keeps the status the hook had when it reached it, and adds none of its own. It
 	// used to be a bare `[ ... ] && ...` chain, whose false test became the hook's status, so
 	// `git checkout -- file` (flag 0) exited 1 and broke every script with `set -e`.
+	//
+	// Every branch switch has flag 1 as well. Only a new worktree or clone comes from the null
+	// commit, which is all zeros, so a switch in an existing checkout creates no sandbox.
 	gitHookBody = `boxer_rc=$?
-if [ "$3" = "1" ] && command -v boxer >/dev/null 2>&1; then boxer up --detach >/dev/null 2>&1 || true; fi
+case "$1" in *[!0]*) false ;; *) [ "$3" = "1" ] ;; esac && command -v boxer >/dev/null 2>&1 && { boxer up --detach >/dev/null 2>&1 || true; }
 (exit $boxer_rc)`
 )
 

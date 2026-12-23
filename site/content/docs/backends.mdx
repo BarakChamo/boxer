@@ -1,6 +1,6 @@
 ---
 title: Backends
-description: smolvm, Apple container, docker and podman compared by isolation boundary, enforced features and start-up time.
+description: smolvm, Apple container, docker, podman and unkernel compared by isolation boundary, enforced features and start-up time.
 ---
 
 Choose the runtime that runs each sandbox.
@@ -12,7 +12,7 @@ Docker and want to keep it? Set `backend = "docker"` and `network.mode = "on"`, 
 </Callout>
 
 ```toml
-backend = "smolvm"     # smolvm | container | docker | podman
+backend = "smolvm"     # smolvm | container | docker | podman | unkernel
 ```
 
 `BOXER_BACKEND` overrides it for one command.
@@ -25,28 +25,29 @@ backend = "smolvm"     # smolvm | container | docker | podman
 | `container` (Apple, macOS 26 on Apple Silicon) | a lightweight VM per container | one per sandbox | no | no | no | through polling, which boxer turns on |
 | `docker` | a container | shared by every sandbox on the machine | no | no | no | yes with OrbStack; Docker Desktop not measured |
 | `podman` | a container | shared by every sandbox on the machine | no | no | no | on a Mac, through polling, which boxer turns on |
+| `unkernel` (experimental) | a Linux kernel compiled to WebAssembly, in a Node process | one per sandbox | yes | no | no | through polling, which boxer turns on |
 
 - **Kernel.** An escape from a microVM lands in one guest. An escape from a container lands in the
   kernel every other sandbox on the machine uses. On a Mac, docker and podman run their containers
   in one Linux VM, so the sandboxes share that VM's kernel. On Linux they share the host's kernel.
-- **Egress allowlist.** Only smolvm enforces `network.mode = "allowlist"`, the default. The other
-  backends refuse it. Set `network.mode` to `"on"` or `"off"` for them.
+- **Egress allowlist.** smolvm and unkernel enforce `network.mode = "allowlist"`, the default. The
+  other backends refuse it. Set `network.mode` to `"on"` or `"off"` for them.
 - **Packs.** smolvm caches each [environment pack](/docs/concepts/scopes-and-packs#packs), so
   `image_setup` runs once per host. On the other backends it runs once per sandbox.
 - **Fork.** `boxer fork` needs copy-on-write VM branching. Only smolvm has it.
-- **File watchers.** A dev server reloads when its file watcher sees an edit. On smolvm, Apple
-  `container` and podman's Mac VM, most watchers miss edits you make on your machine, so boxer sets
+- **File watchers.** A dev server reloads when its file watcher sees an edit. On smolvm, unkernel,
+  Apple `container` and podman's Mac VM, most watchers miss edits you make on your machine, so boxer sets
   `WATCHPACK_POLLING` and `CHOKIDAR_USEPOLLING` in the sandbox. Next.js's Turbopack has no polling
   that works there: run `next dev --webpack`. See
   [a dev server does not reload](/docs/use/troubleshooting#a-dev-server-does-not-reload-after-an-edit).
 
-All four keep secrets off argv and mark the sandboxes they own with labels. Only smolvm has an
-egress log.
+All five keep secrets off argv and mark the sandboxes they own. smolvm and unkernel name the hosts
+the allowlist refused.
 
 When a backend lacks a feature, boxer refuses with an error that names it. On docker and podman,
 `cpus` and `memory` become the container's `--cpus` and `-m` limits.
 
-Everything else works the same on all four: hooks, shims, the MCP server, tasks, URLs, devcontainer
+Everything else works the same on all five: hooks, shims, the MCP server, tasks, URLs, devcontainer
 support, `[prep]` and cache mounts. On every backend the sandbox sees the worktree, your `mounts`, and read-only package caches when `[cache]` is on. `git`, `gh` and `ssh` run on the host. Forwarded ports and the
 portless proxy bind `127.0.0.1`. See the [security model](/docs/concepts/security).
 
@@ -57,12 +58,13 @@ portless proxy bind `127.0.0.1`. See the [security model](/docs/concepts/securit
 | `smolvm` | The default. You want the egress allowlist, packs or forks. |
 | `container` | You want a kernel per sandbox from ordinary OCI images, on macOS 26. |
 | `docker` or `podman` | You already run one, or you are on Linux without KVM. The sandboxes share a kernel. |
+| `unkernel` | You want an allowlist and a kernel per sandbox where smolvm cannot run, such as Linux without KVM, and your commands are light. |
 | a container backend | You start many short-lived sandboxes and start-up time matters most. One starts 1 to 2 s sooner. |
 
 boxer's threat model is a careless agent. If containment is why you use boxer, keep a
 kernel-per-sandbox backend.
 
-Every backend passes the smoke suite. On docker, podman and Apple `container`, the 9 tests for smolvm-only features are skipped. This holds on macOS, and on Linux where the backend exists
+Every backend but unkernel, which is new, has a recorded pass of the smoke suite. On docker, podman and Apple `container`, the 9 tests for smolvm-only features are skipped. This holds on macOS, and on Linux where the backend exists
 ([results](/docs/evals/results#on-each-backend)).
 
 ## Set the backend
@@ -138,6 +140,47 @@ backend = "podman"
 mode = "on"
 ```
 
+### unkernel
+
+[unkernel](https://www.npmjs.com/package/unkernel) runs Linux as WebAssembly inside Node. It needs no
+hypervisor, no daemon and no root.
+
+```sh
+npm install -g unkernel      # needs Node 24.20 or newer
+```
+
+```toml
+backend     = "unkernel"
+image       = "alpine"       # or "debian": it boots its own, not an OCI image
+cpus        = 1
+image_setup = ["apk add --no-cache python3"]
+
+[network]
+allow_hosts = ["dl-cdn.alpinelinux.org"]
+```
+
+`boxer init` writes the `image_setup` for your project's lockfile. Support is experimental, and
+these limits come from unkernel itself:
+
+- **Compute is slow.** Programs run on an emulated arm64 CPU. A short command returns as fast as on
+  smolvm, but a first `go run` of a one-line program took 35 s and `npm ci` of three packages took
+  most of a 19 s first start. Use another backend for large builds and test suites.
+- **Programs sometimes crash.** With the default `cpus = 4`, 3 of about 25 clean `pnpm install` runs
+  ended with `Segmentation fault`, and worked when run again. With `cpus = 1` none of 30 did, and they
+  took as long, so `boxer init` sets it. boxer reports a crash as exit 139 and does not retry it.
+- **Images.** It boots Alpine 3.24 or Debian 13. Any other `image`, a `build` or a `smolfile` is
+  refused. A sandbox has at most 4 GB of memory and 16 CPUs.
+- **SQLite in WAL mode fails on the worktree** with `disk I/O error`, as does any program that writes
+  through a shared memory map there. Keep such files on the sandbox's own disk, for example in
+  `/root`. `boxer init` does this for pnpm's store.
+- **Ports** forward TCP only.
+- **Install it with npm.** boxer finds the package through the link npm puts on `PATH`. pnpm puts a
+  script there instead, which boxer refuses.
+
+The boundary is WebAssembly and Node, not a hypervisor. The worktree mount and the network rules run
+in a Node process on your machine, one per sandbox, as your user. We ran it on a Mac with Apple
+Silicon only.
+
 ## Start-up time
 
 Time for a Next.js dev server to answer HTTP 200. Measured one backend at a time on a wiped host,
@@ -153,7 +196,8 @@ three samples each, 2 vCPU and 4 GB per sandbox, on a 10-core Apple Silicon Mac 
   three.
 - Podman was not measured on 2026-09-28. [Benchmarks](/docs/evals/benchmarks) has its 2026-09-25
   figures.
-- A warm `boxer run` on smolvm takes 33 ms. `docker exec` into a running container takes 29 ms.
+- A command in a running sandbox takes 18 ms on smolvm and 36 ms on docker
+  ([measured](/docs/evals/benchmarks#one-command-in-a-running-sandbox) 2026-12-24).
 - Memory is not compared. See [Benchmarks](/docs/evals/benchmarks#memory).
 
 The [benchmarks](/docs/evals/benchmarks) have the method and caveats.

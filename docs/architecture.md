@@ -42,7 +42,7 @@ install case, a template namespace and an eval driver, and nothing else.
 | `internal/config` | `boxer.toml` and `BOXER_*`, merged across three locations; an unknown key is rejected, an unknown table warns |
 | `internal/decide` | given a command and a configuration, what happens to it: run here, run there, deny |
 | `internal/box` | the lifecycle above a VM: provision, setup, pack, run, reclaim |
-| `internal/vm` | the backend boundary: `vm.Backend`, its four implementations, capabilities, typed errors |
+| `internal/vm` | the backend boundary: `vm.Backend`, its implementations, capabilities, typed errors |
 | `internal/hook` | one dialect row per harness, translating each one's hook protocol |
 | `internal/install` | writing a repository's configuration, merged and idempotent |
 | `internal/bundle` | rendering the published skill and plugin package, from a version and nothing else |
@@ -122,7 +122,7 @@ the scope, the image and the packs; they differ only in where the agent process 
 
 ## The backend interface, and what it cost to get one
 
-There are now four backends — smolvm, Apple's `container`, docker and podman — behind a
+There are now five backends — smolvm, Apple's `container`, docker, podman and unkernel — behind a
 `vm.Backend` interface, and
 the interface was written *after* the second implementation rather than before it, which is what
 this section used to say would happen.
@@ -146,7 +146,7 @@ Two things this surfaced that were previously invisible:
 
 The contract every backend answers is [adding-a-backend.md](adding-a-backend.md), written before
 the interface and unchanged by it — which is the point of having written it first. The one rule
-still untested is the fourth, workspace transport: all four backends mount the worktree, so
+still untested is the fourth, workspace transport: every backend mounts the worktree, so
 nothing here has yet had to answer what happens when a backend copies it instead.
 
 Two more things the backends taught, both by running rather than reading: a container runtime's
