@@ -584,17 +584,18 @@ fi
 
 echo "# allowlist address ranges"
 # A CIDR block, a first-last range and one address, each checked at both of its edges. Anycast
-# resolvers are used because every network routes them and none of them move. "open" is an answer to a
+# resolvers are used because every network routes them and none of them move; 8.8.8.9 is not one, and
+# does not answer from GitHub's runners. "open" is an answer to a
 # DNS query, not a connect: unkernel completes the guest's handshake itself, before its policy decides.
 # 31 bytes is a reply with no answer in it, which is how smolvm refuses on this port.
 if needs allowlist "an address range allows exactly its addresses"; then
   mkrepo "$WORK/rng" "$BASE
 [network]
-allow_hosts = [\"1.1.1.0/30\", \"8.8.8.8-8.8.8.9\", \"9.9.9.9\"]"
+allow_hosts = [\"1.1.1.0/30\", \"1.0.0.1-1.0.0.2\", \"9.9.9.9\"]"
   cd "$WORK/rng"
-  RNG=$(boxer run -c 'for h in 1.1.1.1 1.1.1.3 1.1.1.4 8.8.8.8 8.8.8.9 8.8.4.4 9.9.9.9 149.112.112.112; do n=$(printf "\0\035\0\1\1\0\0\1\0\0\0\0\0\0\7example\3com\0\0\1\0\1" | nc -w3 $h 53 | wc -c); [ "$n" -gt 31 ] && printf "%s:open " $h || printf "%s:shut " $h; done' 2>/dev/null) || true
+  RNG=$(boxer run -c 'for h in 1.1.1.1 1.1.1.3 1.1.1.4 1.0.0.1 1.0.0.2 1.0.0.3 9.9.9.9 149.112.112.112; do n=$(printf "\0\035\0\1\1\0\0\1\0\0\0\0\0\0\7example\3com\0\0\1\0\1" | nc -w3 $h 53 | wc -c); [ "$n" -gt 31 ] && printf "%s:open " $h || printf "%s:shut " $h; done' 2>/dev/null) || true
   echo "  ..   $RNG"
-  check "an address range allows exactly its addresses" '[ "$RNG" = "1.1.1.1:open 1.1.1.3:open 1.1.1.4:shut 8.8.8.8:open 8.8.8.9:open 8.8.4.4:shut 9.9.9.9:open 149.112.112.112:shut " ]'
+  check "an address range allows exactly its addresses" '[ "$RNG" = "1.1.1.1:open 1.1.1.3:open 1.1.1.4:shut 1.0.0.1:open 1.0.0.2:open 1.0.0.3:shut 9.9.9.9:open 149.112.112.112:shut " ]'
   boxer down >/dev/null 2>&1 || true
 fi
 # Its own file, not BASE: BASE carries a network table on backends without an allowlist, and the

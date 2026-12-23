@@ -28,6 +28,7 @@ All notable changes to this project are documented here. The format follows
 - `boxer run` in a sandbox that is already running no longer asks smolvm or docker about it first:
   27 to 18 ms on smolvm, 53 to 36 ms on docker.
 - A missing backend's fix names another one that is installed.
+- Built with Go 1.26.12, which clears three standard-library vulnerabilities that `govulncheck` reports.
 
 ### Fixed
 - `gc` deleted the sandboxes of a worktree on an unplugged drive. It keeps them for a week.
