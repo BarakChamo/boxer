@@ -3,16 +3,17 @@ title: Benchmarks
 description: What boxer costs against other sandboxes and across its own backends, with the date and conditions of each measurement.
 ---
 
-The latest measurements are from 2026-09-28. A no-op command in a running smolvm sandbox takes
-33 ms through `boxer run`, against 29 ms for `docker exec` and 232 ms for a fresh `docker run`.
+A no-op command in a running smolvm sandbox takes 22 ms through `boxer run`, against 29 ms for
+`docker exec` and 214 ms for a fresh `docker run` (2026-12-24).
 
-Every number on this page comes from one Apple M4 Mac (10 cores, 24 GB, macOS 26.5.2). The
+The 2026-12-24 numbers come from one Apple M6 Mac (12 cores, 24 GB, macOS 27.2.1), and the older ones
+from one Apple M4 Mac (10 cores, 24 GB, macOS 26.5.2), so do not compare across dates. The
 scripts are in `bench/`. Each script writes its raw results beside it, and `bench/README.md` has the
 full method. A number measured once is labelled a single sample.
 
 | measurement | script | recorded | boxer build |
 | --- | --- | --- | --- |
-| [A command in a running sandbox](#a-command-in-a-running-sandbox) | `make bench` | 2026-09-28 | v1.0.0-55-g34ca729, smolvm 1.16.1 |
+| [A command in a running sandbox](#a-command-in-a-running-sandbox) | `make bench` | 2026-12-24 | 1.5.0 plus the unreleased changes, smolvm 1.45.0 |
 | [Across boxer's backends](#across-boxers-backends) | `bench/backends.sh` | 2026-09-28 (podman 2026-09-25) | v1.0.0-55-g34ca729 |
 | [`[urls]` on and off](#urls-on-and-off) | `bench/urls.sh` | 2026-09-28 | v1.0.0-55-g34ca729 |
 | [Starting a development stack](#starting-a-development-stack) | `make bench-devserver` | 2026-09-25 | not recorded |
@@ -29,22 +30,22 @@ with `[urls]` on wait for the proxy and the route.
 ## A command in a running sandbox
 
 `make bench` runs a no-op and a set of ordinary workloads in an already-running sandbox. It takes
-20 samples per cell and reports the median. Docker was 29.4.0.
+20 samples per cell and reports the median. Docker was 29.8.2.
 
 | | no-op |
 | --- | ---: |
 | seatbelt (the sandbox Claude Code and Codex use on macOS) | ~8 ms |
-| **`boxer run`**, smolvm | **33 ms** |
+| **`boxer run`**, smolvm | **22 ms** |
 | `docker exec` into a running container | 29 ms |
-| `docker run`, a fresh container per command | 232 ms |
+| `docker run`, a fresh container per command | 214 ms |
 
-- boxer is within 4 ms of `docker exec` on every workload that is not I/O-bound.
-- boxer is about 7x faster than a container per command, because the sandbox per worktree stays
+- boxer is faster than `docker exec` on every workload except writing files.
+- boxer is about 9x faster than a container per command, because the sandbox per worktree stays
   warm.
 - Seatbelt is faster. It filters syscalls around a host process and does not start another kernel.
-- The worktree mount adds cost. A recursive grep takes 2.4x as long as in a warm container, and so
-  does writing 200 files. The cost comes from virtiofs.
-- boxer adds 19 to 27 ms over raw `smolvm machine exec`, most of it starting the `smolvm` process.
+- The worktree mount makes writes slower. Creating and deleting 200 files takes 117 ms, against 50 ms
+  in a warm container. The cost comes from virtiofs.
+- boxer adds about 11 ms to a no-op over raw `smolvm machine exec`.
 - The rewrite hook that every intercepted command passes through takes 4 ms.
 
 ## Starting a development stack

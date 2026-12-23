@@ -25,7 +25,7 @@ workstream, with its own dev server and URL. A microVM or a container, set up on
   `https://fix-ui.myapp.localhost` with [portless](https://github.com/vercel-labs/portless).
 - **MicroVM or container.** A smolvm microVM with its own kernel and a network allowlist by
   default, or a docker, podman or Apple container.
-- **Fast.** 33 ms per command, about the same as `docker exec`.
+- **Fast.** 22 ms per command, against 29 ms for `docker exec`.
 - **Works with your setup.** Your own images and devcontainer, and services like Postgres running
   in the sandbox.
 - **Works with your tools.** Claude Code, Codex, Gemini CLI, Copilot CLI, OpenCode, pi, Grok, Kimi

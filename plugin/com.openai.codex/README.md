@@ -20,7 +20,7 @@ boxer install codex
 That copies `com.openai.codex/hooks/hooks.json` to `.codex/hooks.json` and the skill to
 `.agents/skills/boxer/`. In a linked worktree it also writes the hooks to the main repository's
 `.codex/hooks.json`, because Codex reads project hooks from there. Codex runs project hooks only
-after you trust them: run `/hooks` once, or pass `--dangerously-bypass-hook-trust` to `codex exec`.
+after you trust them: run `/hooks` once, or pass `--trust --dangerously-bypass-hook-trust` to `codex exec`.
 
 Add the run tool to `.codex/config.toml`:
 

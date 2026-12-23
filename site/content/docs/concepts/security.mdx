@@ -160,8 +160,8 @@ A kernel per sandbox costs start-up time.
 | --- | --- |
 | One Next.js worktree to HTTP 200 | smolvm and Apple `container` take 1 to 2 s longer than docker |
 | Three worktrees to HTTP 200 | smolvm and Apple `container` take 3.5 to 4.7 s longer than docker |
-| A warm command | 33 ms on smolvm against 29 ms for `docker exec` |
-| A file-heavy command, such as a recursive grep | 2.4x a warm container, because of the mount |
+| A warm command | 22 ms on smolvm against 29 ms for `docker exec` |
+| Writing 200 files | 2.4x a warm container, because of the mount |
 
 The numbers and method are in [Benchmarks](/docs/evals/benchmarks).
 

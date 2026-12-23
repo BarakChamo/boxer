@@ -20,7 +20,9 @@ Every worktree of this checkout uses them either way. Committing them shares the
 Then do two things `boxer install` cannot:
 
 1. **Trust the project hooks.** Codex loads project hooks only from a trusted project. Run `/hooks`
-   once in Codex. For `codex exec`, pass `--dangerously-bypass-hook-trust`.
+   once in Codex. For `codex exec`, pass `--trust --dangerously-bypass-hook-trust`: `--trust` loads
+   the project's configuration, and the other flag accepts its hooks. Without both, Codex prints a
+   warning and runs every command on your machine.
 2. **Turn off Codex's own sandbox.** A hypervisor cannot start inside Codex's seatbelt or landlock
    sandbox, so boxer cannot create one from there. boxer replaces it: intercepted commands run in
    the microVM. Run Codex with `--sandbox danger-full-access`, or

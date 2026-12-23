@@ -379,7 +379,7 @@ func Install(harness string, cfg config.Config, version, root string) (Result, e
 				"This is a linked worktree, and Codex reads project hooks from the main repository, so the hooks were installed in "+main+" as well.")
 		}
 		r.Notes = append(r.Notes,
-			"Codex loads project hooks only after they are trusted: run /hooks once, or pass --dangerously-bypass-hook-trust to `codex exec`.",
+			"Codex loads project hooks only after they are trusted: run /hooks once, or pass --trust --dangerously-bypass-hook-trust to `codex exec`. Until then Codex runs every command on the host.",
 			"Add the run tool to .codex/config.toml:\n  [mcp_servers.boxer]\n  command = \"boxer\"\n  args = [\"mcp\", \"--harness\", \"codex\"]")
 	case "gemini-cli":
 		ext := readJSON(filepath.Join(tmp, "gemini-extension.json"))
@@ -936,6 +936,8 @@ func Drift(root, version string) []string {
 	}
 	for _, f := range [][2]string{
 		{".claude/agents/boxed.md", "agents/boxed.md"},
+		{".opencode/plugins/boxer.ts", "ai.opencode/plugins/boxer.ts"}, // OpenCode 2 ignores the one 1.5.0 wrote
+		{".pi/extensions/boxer.ts", "works.earendil.pi/extensions/boxer.ts"},
 		{"GEMINI.md", "AGENTS.md"},
 		{"AGENTS.md", "AGENTS.md"},
 	} {

@@ -987,3 +987,20 @@ func TestRollbackRestoresPrunedDirectoryModes(t *testing.T) {
 		}
 	}
 }
+
+// The plugin an older release installed is one OpenCode 2 ignores, so doctor has to notice it.
+func TestDriftCoversTheOpenCodePlugin(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Install("opencode", config.Defaults(), "t", root); err != nil {
+		t.Fatal(err)
+	}
+	if d := Drift(root, "t"); len(d) != 0 {
+		t.Fatalf("a fresh install drifts: %v", d)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".opencode", "plugins", "boxer.ts"), []byte("export const BoxerPlugin = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d := Drift(root, "t"); len(d) != 1 || d[0] != ".opencode/plugins/boxer.ts" {
+		t.Fatalf("drift: %v", d)
+	}
+}
