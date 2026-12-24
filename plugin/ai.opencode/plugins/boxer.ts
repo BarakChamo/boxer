@@ -2,7 +2,7 @@
 //
 // Every decision is made by the `boxer hook opencode` binary so this file carries no policy: it
 // forwards the shell tool's command and applies the answer (rewrite, deny, or nothing).
-import type { Plugin } from "@opencode-ai/plugin";
+import { resolve } from "node:path";
 
 type Answer = { command?: string; deny?: string };
 
@@ -28,24 +28,51 @@ async function ask(payload: Record<string, unknown>): Promise<Answer> {
   }
 }
 
-export const BoxerPlugin: Plugin = async ({ directory }) => {
-  return {
-    event: async ({ event }) => {
-      if (event.type === "session.created") {
-        await ask({ hook_event_name: "session.created", cwd: directory, session_id: event.properties?.info?.id });
+// The decision for one shell call: the command to run instead, or undefined to leave it. It throws to refuse.
+async function intercept(command: unknown, workdir: string | undefined, directory: string, session_id: unknown) {
+  const answer = await ask({
+    hook_event_name: "tool.execute.before",
+    tool_name: "bash",
+    tool_input: { command },
+    cwd: workdir ? resolve(directory, workdir) : directory,
+    session_id,
+  });
+  if (answer.deny) throw new Error(answer.deny);
+  return answer.command;
+}
+
+const sessionStart = (cwd: string, session_id: unknown) => ask({ hook_event_name: "session.created", cwd, session_id });
+
+// One export for both APIs: OpenCode 2 reads id and setup, OpenCode 1 calls server.
+export default {
+  id: "boxer",
+  async setup(ctx: any) {
+    const directory: string = ctx.location.directory;
+    await ctx.tool.hook("execute.before", async (event: any) => {
+      if (event.tool !== "shell") return;
+      const command = await intercept(event.input.command, event.input.workdir, directory, event.sessionID);
+      if (command) event.input = { ...event.input, command };
+    });
+    const stop = new AbortController();
+    void (async () => {
+      for await (const event of ctx.event.subscribe({ types: ["session.created"], signal: stop.signal })) {
+        await sessionStart(directory, event.data?.sessionID);
       }
-    },
-    "tool.execute.before": async (input, output) => {
-      if (input.tool !== "bash") return;
-      const answer = await ask({
-        hook_event_name: "tool.execute.before",
-        tool_name: "bash",
-        tool_input: { command: output.args.command },
-        cwd: output.args.workdir ?? directory,
-        session_id: input.sessionID,
-      });
-      if (answer.deny) throw new Error(answer.deny);
-      if (answer.command) output.args.command = answer.command;
-    },
-  };
+    })().catch((err) => {
+      if (!stop.signal.aborted) console.error(`boxer: ${err}`);
+    });
+    return () => stop.abort();
+  },
+  async server({ directory }: { directory: string }) {
+    return {
+      event: async ({ event }: any) => {
+        if (event.type === "session.created") await sessionStart(directory, event.properties?.info?.id);
+      },
+      "tool.execute.before": async (input: any, output: any) => {
+        if (input.tool !== "bash") return;
+        const command = await intercept(output.args.command, output.args.workdir, directory, input.sessionID);
+        if (command) output.args.command = command;
+      },
+    };
+  },
 };

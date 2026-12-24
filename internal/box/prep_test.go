@@ -9,6 +9,7 @@ import (
 
 	"github.com/BarakChamo/boxer/internal/config"
 	"github.com/BarakChamo/boxer/internal/scope"
+	"github.com/BarakChamo/boxer/internal/vm"
 	"github.com/BarakChamo/boxer/internal/vmtest"
 )
 
@@ -41,6 +42,13 @@ func TestTheTargetTripleComesFromTheImage(t *testing.T) {
 		if os_ != "linux" || libc != tc.wantLibc || cpu == "" {
 			t.Errorf("%s -> %s/%s/%s, want linux/*/%s", tc.image, os_, cpu, libc, tc.wantLibc)
 		}
+	}
+
+	// unkernel emulates arm64 whatever the host is.
+	uk := prepEnvFor(t, "alpine", []string{"true"}, nil)
+	uk.VM = vm.NewUnkernel()
+	if _, cpu, _ := uk.Target(); cpu != "arm64" {
+		t.Errorf("unkernel's guest is %s, want arm64", cpu)
 	}
 
 	// An explicit target overrides the guess, because someone cross-building knows better.

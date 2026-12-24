@@ -124,7 +124,9 @@ A `boxer.toml` tells boxer how to set up the sandbox. Without one:
   `node_modules` or `.venv` built on your machine, which may not run on Linux.
 - The sandbox reaches only the image registry, so an agent's `npm install` fails.
 
-Add a `boxer.toml` to the repository root. This one is for a Next.js app:
+`boxer init` writes a first `boxer.toml` from what it finds: the image, the setup commands and the
+network your lockfile needs, on a backend you have installed. Edit it from there. This one is for a
+Next.js app:
 
 ```toml title="boxer.toml"
 image = "mirror.gcr.io/library/node:24-alpine"

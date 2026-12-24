@@ -53,3 +53,27 @@ func TestDecide(t *testing.T) {
 		})
 	}
 }
+
+// A project's own tool run by its path goes where its interpreter goes; a script does not.
+func TestToolsRunByProjectPath(t *testing.T) {
+	list := []string{"node", "python", "gradle", "mvn"}
+	for c, want := range map[string]bool{
+		"./node_modules/.bin/vitest run":        true,
+		"node_modules/.bin/tsc -p .":            true,
+		"../../node_modules/.bin/eslint .":      true,
+		".venv/bin/pytest -q":                   true,
+		"./gradlew test":                        true,
+		"./mvnw -q verify":                      true,
+		"vendor/bin/phpunit":                    false, // php is not in this list
+		"./build.sh":                            false,
+		"cat node_modules/.bin/vitest":          false,
+		"git add node_modules/.bin/vitest || :": false,
+	} {
+		if got := Decide(Input{Command: c, Mode: "rewrite", Intercept: list}).Action != Allow; got != want {
+			t.Errorf("%q: sandboxed = %v, want %v", c, got, want)
+		}
+		if got := NamedByPath(c, list); got != want {
+			t.Errorf("%q: named by path = %v, want %v", c, got, want)
+		}
+	}
+}

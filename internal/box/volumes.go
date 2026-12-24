@@ -70,20 +70,51 @@ func OrphanVolumes() []string {
 		if err != nil || len(b) == 0 {
 			continue
 		}
-		gone := filepath.Join(VolumeDir(), ent.Name(), goneFile)
-		if _, err := os.Stat(string(b)); !os.IsNotExist(err) {
-			_ = os.Remove(gone) // back again: a moved drive was plugged back in
-			continue
-		}
 		// Gone from here is not gone for good: a repository moved or renamed, or a worktree on a
 		// drive that is not plugged in, reads exactly like a deleted one. Volumes hold data boxer
 		// is meant to keep, so they go only once their worktree has been missing for a week.
-		if _, err := os.Stat(gone); os.IsNotExist(err) {
-			_ = os.WriteFile(gone, nil, 0o644) // the first sweep that finds it missing
-		}
-		if st, err := os.Stat(gone); err == nil && now().Sub(st.ModTime()) >= VolumeGrace {
+		if missing, expired := missingFor(string(b), filepath.Join(VolumeDir(), ent.Name(), goneFile)); missing && expired {
 			out = append(out, ent.Name())
 		}
 	}
 	return out
+}
+
+// missingFor reports whether root is absent, and whether it has been for VolumeGrace since a sweep
+// first found it so. mark is the file that remembers when; it goes when root comes back.
+func missingFor(root, mark string) (missing, expired bool) {
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		_ = os.Remove(mark) // back again: a moved drive was plugged back in
+		return false, false
+	}
+	if _, err := os.Stat(mark); os.IsNotExist(err) {
+		_ = os.MkdirAll(filepath.Dir(mark), 0o755)
+		_ = os.WriteFile(mark, nil, 0o644) // the first sweep that finds it missing
+	}
+	st, err := os.Stat(mark)
+	return true, err == nil && now().Sub(st.ModTime()) >= VolumeGrace
+}
+
+// removableDirs are where systems mount drives and network shares.
+var removableDirs = []string{"/Volumes/", "/mnt/", "/media/", "/run/media/"}
+
+// WorktreeMissing reports whether the scope's worktree is absent, and whether its sandbox may go.
+// A path missing from a directory that is still there was deleted. When the directory around it is
+// missing as well, or it is where drives are mounted, the drive may only be unplugged, and the
+// sandbox is kept for as long as the volumes are. An error other than absence is not a deletion.
+func WorktreeMissing(key, root string) (missing, reclaim bool) {
+	mark := filepath.Join(stateRoot(), "gone", key)
+	missing, expired := missingFor(root, mark)
+	if !missing || expired {
+		return missing, expired
+	}
+	if _, err := os.Stat(filepath.Dir(root)); err != nil {
+		return true, false
+	}
+	for _, d := range removableDirs {
+		if strings.HasPrefix(root, d) {
+			return true, false
+		}
+	}
+	return true, true
 }

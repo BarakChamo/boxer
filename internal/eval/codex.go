@@ -84,7 +84,7 @@ func (d Codex) Prepare(env *Env, c Cell) error {
 
 func (d Codex) Run(env *Env, c Cell, prompt string) (Transcript, error) {
 	last := filepath.Join(env.Work, "last.txt")
-	args := []string{"exec", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--skip-git-repo-check", "--json", "-o", last, prompt}
+	args := []string{"exec", "--dangerously-bypass-approvals-and-sandbox", "--trust", "--dangerously-bypass-hook-trust", "--skip-git-repo-check", "--json", "-o", last, prompt}
 	cmd := exec.Command("codex", args...)
 	cmd.Dir = env.Repo
 	cmd.Env = append(env.BaseEnv(), "CODEX_HOME="+d.home(env)) // private home at both tiers: no login, no user config

@@ -6,7 +6,7 @@ const base = process.env.BOXER_BASE_PATH ?? '';
 const install = 'curl -fsSL https://raw.githubusercontent.com/BarakChamo/boxer/main/install.sh | sh';
 
 const stats = [
-  { value: '33 ms', label: 'per command, about the same as docker exec' },
+  { value: '22 ms', label: 'per command, against 29 ms for docker exec' },
   { value: '16', label: 'agents and orchestrators, from Claude Code and Codex to Conductor' },
   { value: '7.6 s', label: 'to a running Next.js dev server, 0.8 s more than without boxer' },
 ];
@@ -32,7 +32,7 @@ const compare = [
   ['Own kernel per task', 'yes, on smolvm', 'no', 'no', 'yes'],
   ['Follows worktrees the agent creates', 'yes', 'n/a', 'no', 'no'],
   ['Code stays on your machine', 'yes', 'yes', 'yes', 'no'],
-  ['Cost of one command', '33 ms', '~8 ms', '~29 ms', 'a network round trip'],
+  ['Cost of one command', '22 ms', '~8 ms', '~29 ms', 'a network round trip'],
 ];
 
 const tools = [

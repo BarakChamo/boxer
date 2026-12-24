@@ -3,6 +3,7 @@ package box
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -70,7 +71,11 @@ func TestCacheMountsAreReadOnly(t *testing.T) {
 func TestCacheCanBeDisabledOrNarrowed(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, d := range []string{".npm", ".cache/yarn"} {
+	yarn := ".cache/yarn"
+	if runtime.GOOS == "darwin" {
+		yarn = "Library/Caches/Yarn"
+	}
+	for _, d := range []string{".npm", yarn} {
 		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -85,7 +90,7 @@ func TestCacheCanBeDisabledOrNarrowed(t *testing.T) {
 	narrow.Cache.Enabled = true
 	narrow.Cache.Managers = []string{"yarn"}
 	got := cacheEnv(t, narrow, "package-lock.json", "yarn.lock").CacheMounts()
-	if len(got) != 1 || !strings.Contains(got[0], "yarn") {
+	if len(got) != 1 || !strings.Contains(got[0], ":/usr/local/share/.cache/yarn") {
 		t.Errorf("want only yarn, got %v", got)
 	}
 }

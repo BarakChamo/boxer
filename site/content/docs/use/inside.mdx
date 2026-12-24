@@ -43,9 +43,17 @@ The harness's credentials, configuration and model API all have to reach the gue
 
 ### Configuration is mounted
 
-Every harness config directory on the host (`~/.claude`, `~/.codex`, `~/.gemini`, and so on) is
-mounted read-write at the same path in the guest. The harness's config variable points at it.
-Sessions and file-based logins are shared with the host.
+The config directory of the harness you start (`~/.claude` for `boxer shell claude`) is mounted
+read-write at the same path in the guest. The harness's config variable points at it. Sessions and
+file-based logins are shared with the host.
+
+Other harnesses' directories are not mounted, so one agent cannot read another's login. Starting a
+second harness in that sandbox is refused with cause `HARNESS_NOT_MOUNTED`. To run several in one
+worktree, make the sandbox for all of them first:
+
+```sh
+BOXER_INTEGRATION=inside boxer up --recreate
+```
 
 ### Keychain logins do not work in the guest
 
@@ -65,7 +73,7 @@ boxer: Claude Code's macOS Keychain login does not enter the VM; run `claude set
 
 ### The model API has to be reachable
 
-Inside mode adds each harness's API hosts (`api.anthropic.com`, `api.openai.com`, `api.x.ai` and
+Inside mode adds the harness's API hosts (`api.anthropic.com`, `api.openai.com`, `api.x.ai` and
 the rest) to the network allowlist. It also adds the npm and Debian registries.
 
 - If you set your own allowlist, include these hosts.

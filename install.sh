@@ -8,7 +8,8 @@ set -eu
 REPO=BarakChamo/boxer
 VERSION=${BOXER_VERSION:-}
 if [ -z "$VERSION" ]; then
-  VERSION=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+  # The page redirects to the latest tag. The API answers the same, 60 times an hour per address.
+  VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" | sed -n 's|.*/releases/tag/||p')
   [ -n "$VERSION" ] || { echo "boxer: could not determine the latest release; set BOXER_VERSION" >&2; exit 1; }
 fi
 VERSION=${VERSION#v}
@@ -27,6 +28,17 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL -o "$tmp/$FILE" "$BASE/$FILE"
 curl -fsSL -o "$tmp/checksums.txt" "$BASE/checksums.txt"
+
+# The checksums come from where the archive does, so they show a bad download and not a replaced
+# release. The signature shows that, for whoever has cosign to check it with.
+if [ -z "${BOXER_BASE_URL:-}" ] && command -v cosign >/dev/null 2>&1; then
+  curl -fsSL -o "$tmp/checksums.txt.sig" "$BASE/checksums.txt.sig"
+  curl -fsSL -o "$tmp/checksums.txt.pem" "$BASE/checksums.txt.pem"
+  cosign verify-blob "$tmp/checksums.txt" --certificate "$tmp/checksums.txt.pem" --signature "$tmp/checksums.txt.sig" \
+    --certificate-identity-regexp "^https://github.com/$REPO/.github/workflows/release.yml@refs/tags/v" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com >"$tmp/cosign" 2>&1 ||
+    { cat "$tmp/cosign" >&2; echo "boxer: the signature of release v$VERSION does not verify; nothing was installed" >&2; exit 1; }
+fi
 
 expected=$(grep " $FILE\$" "$tmp/checksums.txt" | cut -d' ' -f1)
 if command -v sha256sum >/dev/null 2>&1; then

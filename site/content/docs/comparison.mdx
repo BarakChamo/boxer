@@ -12,10 +12,10 @@ There are three things people use today to keep agents apart.
 | Follows worktrees the agent creates | yes | not applicable | no, you start each one | no |
 | Your agent keeps its normal shell | yes | yes | no, it has to exec in | no, it uses an SDK |
 | Code stays on your machine | yes | yes | yes | no |
-| Cost of one command | 33 ms | ~8 ms | ~29 ms (`docker exec`) | a network round trip |
+| Cost of one command | 22 ms | ~8 ms | ~29 ms (`docker exec`) | a network round trip |
 | Setup | `boxer install <agent>` | built in | a container definition, started per worktree | an account, an API key and an SDK |
 
-Local figures are from [Benchmarks](/docs/evals/benchmarks), measured on one Apple M4 Mac.
+Local figures are from [Benchmarks](/docs/evals/benchmarks), each measured on one Mac. The page names the machine.
 
 ## Your agent's built-in sandbox
 

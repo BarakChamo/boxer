@@ -67,6 +67,7 @@ Manage sandboxes
   boxer rm --volumes ...           also delete the named volumes rm otherwise keeps
 
 Run and configure
+  boxer init [--print]             write a boxer.toml for this project: image, setup, registries
   boxer up [--recreate|--rebuild|--detach]   create and start the sandbox for this scope (--detach: in the background)
   boxer run -c '<shell>'           run a shell line in the sandbox
   boxer run -- <prog> [args]       run a program in the sandbox
@@ -178,6 +179,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return shimCmd(rest, stdout, stderr)
 	case "package":
 		return packageCmd(rest, stdout, stderr)
+	case "init":
+		return initCmd(rest, stdout, stderr)
 	case "install":
 		return installCmd(rest, stdout, stderr)
 	case "uninstall":
@@ -972,14 +975,18 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		root := m.Labels["boxer.root"]
 		reason, stop := "", false
 		idle, action := policyOf(m)
+		missing, reclaim := false, false
+		if root != "" {
+			missing, reclaim = box.WorktreeMissing(m.Name, root)
+		}
 		if parent := box.ParentOf(m.Name); parent != "" && !live[parent] {
 			// A fork child outlives its parent only by accident: nothing addresses it, and it
 			// costs what a sandbox costs.
 			reason = "fork of " + parent + ", which is gone"
-		} else if _, err := os.Stat(root); root != "" && os.IsNotExist(err) {
-			// Only absence. A worktree boxer cannot stat for another reason (permissions, an
-			// unmounted volume) still exists, and deleting its sandbox would be a guess.
+		} else if missing && reclaim {
 			reason = fmt.Sprintf("worktree %s is gone", root)
+		} else if missing && m.State == "running" {
+			reason, stop = fmt.Sprintf("worktree %s is missing, and so may be the drive it is on; deleted after a week", root), true
 		} else if unused(m.Name, idle) {
 			reason = fmt.Sprintf("idle since %s (idle_timeout %s)", box.LastUsed(m.Name).Format(time.RFC3339), idle)
 			// Its worktree still exists, so someone may come back to it. Stopping frees the

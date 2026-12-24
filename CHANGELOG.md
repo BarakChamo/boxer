@@ -6,6 +6,46 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **unkernel backend (experimental).** `backend = "unkernel"` runs each sandbox on a Linux kernel
+  compiled to WebAssembly, in a Node process: a kernel per sandbox and the egress allowlist, with no
+  hypervisor, daemon or root. It is slow at compute, boots only Alpine or Debian, and its guest
+  programs crash now and then. See [Backends](site/content/docs/backends.mdx).
+- `boxer init` writes a starter `boxer.toml` for the lockfile it finds and the backend that is
+  installed; `--print` shows it. It never overwrites a file.
+- `hook_permission` and `network.enforce_sni` configuration keys.
+- composer and mix projects are detected, and `gradlew` and `mvnw` count as `gradle` and `mvn`.
+- `doctor` names a smolvm version outside the range boxer is tested with, and a session is told which
+  of the project's tools still run on the host.
+- `install.sh` checks the release's signature when `cosign` is on `PATH`.
+
+### Changed
+- **Inside mode mounts only the harness it launches.** A sandbox made for one harness refuses another
+  with cause `HARNESS_NOT_MOUNTED` and `fix: boxer up --recreate`, where it used to hold every
+  installed harness's credentials.
+- docker and podman sandboxes run with `--pids-limit 4096` and without `NET_RAW`, so raw-socket tools
+  such as `tcpdump` fail there.
+- `boxer run` in a sandbox that is already running no longer asks smolvm or docker about it first:
+  27 to 18 ms on smolvm, 53 to 36 ms on docker. The benchmarks are measured again with it.
+- A missing backend's fix names another one that is installed.
+- Built with Go 1.26.12, which clears three standard-library vulnerabilities that `govulncheck` reports.
+
+### Fixed
+- **OpenCode 2 ran every command on the host.** It does not load plugins written for OpenCode 1, and
+  says so only in its log. The plugin now works in both. Run `boxer install opencode` again;
+  `doctor` warns about the old file.
+- Claude Code offered `boxer_run` only after a tool search, so tool mode could start with a refused
+  shell command. The tool now asks to be listed from the start.
+- The Codex setup note left out `--trust`, without which `codex exec` ignores the project's hooks.
+- `gc` deleted the sandboxes of a worktree on an unplugged drive. It keeps them for a week.
+- `install` and `uninstall` could overwrite or remove files boxer did not write.
+- The git hook ran on every checkout; it runs only when a worktree is created.
+- A capsule's patch left out untracked and binary files.
+- The npm launcher did not pass signals on, so a stopped `boxer` left its command running.
+- An allowed host that did not resolve during `up` stayed unreachable for the sandbox's life. boxer
+  retries it, and says which hosts were left out.
+- yarn's cache was mounted where yarn does not look for it.
+
 ## [1.5.0] - 2026-10-08
 
 Fixes from five rounds of pre-launch testing of 1.4.2 against real smolvm, docker, podman and Apple

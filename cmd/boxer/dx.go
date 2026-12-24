@@ -743,7 +743,11 @@ func runProbe(backend string) *probe {
 		_ = os.Setenv("BOXER_TRUST", "1")
 		defer os.Unsetenv("BOXER_TRUST") //nolint:errcheck
 	}
-	toml := fmt.Sprintf("backend = %q\nimage = \"mirror.gcr.io/library/alpine:3.20\"\nrequire_worktree = \"off\"\nmemory = \"512M\"\ncpus = 1\nnetwork = { mode = %q }\n", backend, mode)
+	image := "mirror.gcr.io/library/alpine:3.20"
+	if backend == "unkernel" {
+		image = "alpine" // the one it ships
+	}
+	toml := fmt.Sprintf("backend = %q\nimage = %q\nrequire_worktree = \"off\"\nmemory = \"512M\"\ncpus = 1\nnetwork = { mode = %q }\n", backend, image, mode)
 	if err := os.WriteFile(filepath.Join(dir, "boxer.toml"), []byte(toml), 0o644); err != nil {
 		return fail(err)
 	}
@@ -1143,7 +1147,7 @@ func openURL(u string) {
 // completionCmd prints a shell completion script. The command list is static: it is the set of
 // subcommands, which changes with a release, not with a repository.
 func completionCmd(args []string, stdout, stderr io.Writer) int {
-	cmds := "up run down stop rm status restart ls gc doctor trust brief tasks backends integrations url open fork pack capsule logs watch shim hook mcp package install uninstall shell acp completion version"
+	cmds := "init up run down stop rm status restart ls gc doctor trust brief tasks backends integrations url open fork pack capsule logs watch shim hook mcp package install uninstall shell acp completion version"
 	if len(args) != 1 {
 		fmt.Fprintln(stderr, "usage: boxer completion bash|zsh|fish")
 		return 2

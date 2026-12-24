@@ -148,9 +148,9 @@ restart, and `gave up after 5 quick crashes` when boxer stopped. Fix what it say
 
 ## A dev server does not reload after an edit
 
-**Cause:** your edits reach the sandbox's files, but on smolvm, Apple `container` and podman on a
-Mac they do not raise the events most watchers wait for. Next.js saw none of five edits on any of
-them. An edit made inside the sandbox, such as one the agent runs, is seen everywhere. OrbStack's
+**Cause:** your edits reach the sandbox's files, but on smolvm, unkernel, Apple `container` and podman on
+a Mac they do not raise the events most watchers wait for. Next.js saw none of five edits on
+smolvm, `container` and podman. An edit made inside the sandbox, such as one the agent runs, is seen everywhere. OrbStack's
 docker passes your edits through.
 
 **Fix:** boxer already sets polling for webpack and chokidar on those backends:

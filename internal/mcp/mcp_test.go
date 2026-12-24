@@ -138,6 +138,9 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("initialize: %s", lines[0])
 	}
 	json.Unmarshal([]byte(lines[1]), &r)
+	if !strings.Contains(lines[1], `"_meta":{"anthropic/alwaysLoad":true}`) {
+		t.Fatalf("boxer_run does not ask Claude Code to list it from the start: %s", lines[1])
+	}
 	if len(r["result"].(map[string]any)["tools"].([]any)) != 2 {
 		t.Fatalf("tools/list: %s", lines[1])
 	}

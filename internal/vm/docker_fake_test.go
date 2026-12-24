@@ -241,3 +241,20 @@ func TestAScriptWithoutExitStatusIsPassedOver(t *testing.T) {
 		t.Fatalf("%d %v stdout %q stderr %q", code, err, out.String(), errb.String())
 	}
 }
+
+// A fork bomb in a sandbox is bounded, and one sandbox cannot forge another's packets on the
+// bridge they share.
+func TestAContainerIsMadeWithLimits(t *testing.T) {
+	dir := t.TempDir()
+	log, bin := filepath.Join(dir, "log"), filepath.Join(dir, "docker")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$@\" >> "+log+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (vm.Docker{Bin: bin}).Create(vm.CreateSpec{Name: "sb-x", Image: "alpine", Network: "on"}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	if s := string(b); !strings.Contains(s, "--pids-limit 4096") || !strings.Contains(s, "--cap-drop NET_RAW") {
+		t.Fatalf("no limits:\n%s", s)
+	}
+}

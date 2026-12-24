@@ -4,7 +4,8 @@
     "boxer": {
       "type": "local",
       "command": ["boxer", "mcp", "--harness", "opencode"],
-      "enabled": true
+      "enabled": true,
+      "codemode": false
     }
   }
 }

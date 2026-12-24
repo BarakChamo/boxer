@@ -17,8 +17,8 @@ Copy into the repository root (`boxer install opencode` does all three):
 | Component | File | Purpose |
 | --- | --- | --- |
 | Instruction | `AGENTS.md` | Tells the agent how execution works here |
-| Lifecycle | `boxer.ts` `event` on `session.created` | Provisions per `create_on` |
-| Intercept | `boxer.ts` `tool.execute.before` on `bash` | Mode `rewrite`: mutates `output.args.command`. Mode `tool`: throws with the exact fix |
+| Lifecycle | `boxer.ts` on `session.created` | Provisions per `create_on` |
+| Intercept | `boxer.ts`: `execute.before` on `shell` in OpenCode 2, `tool.execute.before` on `bash` in OpenCode 1 | Mode `rewrite`: replaces the command. Mode `tool`: throws with the exact fix |
 | Run tool | `opencode.json` `mcp.boxer` | `boxer_run`, `boxer_status` |
 | Gap closer | argument mutation; PATH shims via `boxer shim install` | |
 

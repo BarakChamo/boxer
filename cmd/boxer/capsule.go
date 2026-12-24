@@ -122,7 +122,10 @@ func capsuleNew(args []string, stdout, stderr io.Writer) int {
 	// A dirty tree is the usual case for a failure worth capturing, and a capsule that quietly
 	// dropped the uncommitted half would replay something that never failed.
 	if rec.Dirty {
-		patch, err := scope.GitCommand(e.Scope.Root, "diff", "HEAD").Output()
+		patch, untracked, err := worktreePatch(e.Scope.Root, *out, patchPath(*out))
+		if err == nil && len(patch) == 0 {
+			fmt.Fprintln(stderr, "boxer: warning: the tree was dirty when this command ran and is clean now, so the capsule has no patch")
+		}
 		if err != nil {
 			// The capsule is still worth writing, but it must not look complete: a replay of it
 			// runs the committed tree only.
@@ -140,6 +143,9 @@ func capsuleNew(args []string, stdout, stderr io.Writer) int {
 			}
 			c.Git.Patch = filepath.Base(p)
 			fmt.Fprintf(stdout, "boxer: wrote %s (%s)\n", p, box.HumanBytes(int64(len(patch))))
+			if len(untracked) > 0 {
+				fmt.Fprintf(stdout, "boxer: it includes files git does not track; read it before you share it: %s\n", strings.Join(untracked, ", "))
+			}
 		}
 	}
 	f, err := os.Create(*out)
@@ -160,6 +166,66 @@ func capsuleNew(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "boxer: wrote %s — exit %d from %q\n", *out, c.Expect.Exit, c.Run.Command)
 	fmt.Fprintf(stdout, "boxer: replay it with `boxer capsule replay %s`\n", *out)
 	return 0
+}
+
+// worktreePatch is everything in root that HEAD does not have, binary and untracked files included,
+// and the untracked ones by name; `git diff HEAD` leaves those out. They are marked in a copy of
+// the index, so the repository's own is not touched. skip names the capsule's own files.
+func worktreePatch(root string, skip ...string) (patch []byte, untracked []string, err error) {
+	args := []string{"--", "."}
+	for _, s := range skip {
+		if abs, err := filepath.Abs(s); err == nil {
+			// The directory is resolved and not the file, which may not exist yet.
+			if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+				abs = filepath.Join(dir, filepath.Base(abs))
+			}
+			real, _ := filepath.EvalSymlinks(root)
+			if rel, err := filepath.Rel(real, abs); err == nil && filepath.IsLocal(rel) {
+				args = append(args, ":(exclude,literal)"+filepath.ToSlash(rel))
+			}
+		}
+	}
+	others, err := scope.GitCommand(root, append([]string{"ls-files", "-z", "--others", "--exclude-standard"}, args...)...).Output()
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, f := range strings.Split(string(others), "\x00") {
+		if f != "" {
+			untracked = append(untracked, f)
+		}
+	}
+	index, err := scope.GitCommand(root, "rev-parse", "--git-path", "index").Output()
+	if err != nil {
+		return nil, nil, err
+	}
+	tmp, err := os.MkdirTemp("", "boxer-capsule-")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(tmp) //nolint:errcheck // a temporary directory
+	at := strings.TrimSpace(string(index))
+	if !filepath.IsAbs(at) {
+		at = filepath.Join(root, at)
+	}
+	b, err := os.ReadFile(at)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, nil, err
+	}
+	env := "GIT_INDEX_FILE=" + filepath.Join(tmp, "index")
+	if err == nil {
+		if err := os.WriteFile(filepath.Join(tmp, "index"), b, 0o600); err != nil {
+			return nil, nil, err
+		}
+	}
+	add := scope.GitCommand(root, append([]string{"add", "-N"}, args...)...)
+	add.Env = append(add.Env, env)
+	if _, err := add.Output(); err != nil {
+		return nil, nil, err
+	}
+	diff := scope.GitCommand(root, append([]string{"diff", "--binary", "HEAD"}, args...)...)
+	diff.Env = append(diff.Env, env)
+	patch, err = diff.Output()
+	return patch, untracked, err
 }
 
 func patchPath(out string) string {

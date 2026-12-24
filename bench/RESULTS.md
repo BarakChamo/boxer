@@ -8,12 +8,12 @@ mean — in particular, that the process-level sandboxes are not isolating the s
 
 | | |
 | --- | --- |
-| CPU | Apple M4 (10 cores) |
-| OS | macOS-26.5.2-arm64-arm-64bit |
-| boxer | boxer v1.0.0-55-g34ca729 |
-| smolvm | smolvm 1.16.1 |
-| Docker | 29.4.0 |
-| Codex | codex-cli 0.154.0 |
+| CPU | Apple M6 (12 cores) |
+| OS | macOS-27.2.1-arm64-arm-64bit |
+| boxer | boxer v1.4.3-0.20261223232136-4b690ca7cf87+dirty |
+| smolvm | smolvm 1.45.0 |
+| Docker | 29.8.2 |
+| Codex | codex-cli 0.174.0 |
 
 ## Warm command latency
 
@@ -22,21 +22,21 @@ median. Lower is better. Every contender ran the same shell line over the same c
 
 | workload | host (none) | seatbelt | codex sandbox | docker run | docker exec | smolvm | boxer |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `true` — dispatch only | 3 | 8 | 49 | 232 | 29 | 14 (20) | 33 |
-| `ls` one directory | 4 | 9 | 50 | 234 | 30 | 14 (20) | 33 |
-| `grep -rl` over 400 files | 15 | 20 | 64 | 247 | 41 | 78 | 98 |
-| create and delete 200 files | 28 | 11 | 52 | 248 (329) | 61 | 123 | 149 |
-| 50k-iteration shell loop | 144 | 150 | 191 | 273 | 78 | 57 | 76 |
+| `true` — dispatch only | 3 | 8 | 20 (28) | 214 | 29 | 12 | 22 |
+| `ls` one directory | 4 | 9 | 21 | 214 | 28 (37) | 11 | 22 |
+| `grep -rl` over 400 files | 10 | 15 (22) | 30 | 227 | 34 | 12 | 22 |
+| create and delete 200 files | 30 | 17 (23) | 30 | 249 | 50 | 117 | 117 |
+| 50k-iteration shell loop | 118 | 123 | 135 | 255 | 62 | 46 | 52 |
 
 ## What boxer costs
 
 | workload | vs host (no sandbox) | vs raw smolvm | vs docker exec |
 | --- | ---: | ---: | ---: |
-| `true` — dispatch only | 11.45× (+30 ms) | 2.41× (+19 ms) | 1.14× (+4 ms) |
-| `ls` one directory | 8.00× (+29 ms) | 2.39× (+19 ms) | 1.09× (+3 ms) |
-| `grep -rl` over 400 files | 6.65× (+83 ms) | 1.25× (+20 ms) | 2.38× (+57 ms) |
-| create and delete 200 files | 5.31× (+121 ms) | 1.22× (+27 ms) | 2.43× (+88 ms) |
-| 50k-iteration shell loop | 0.53× (-68 ms) | 1.35× (+20 ms) | 0.99× (-1 ms) |
+| `true` — dispatch only | 8.33× (+20 ms) | 1.96× (+11 ms) | 0.78× (-6 ms) |
+| `ls` one directory | 5.07× (+18 ms) | 2.00× (+11 ms) | 0.78× (-6 ms) |
+| `grep -rl` over 400 files | 2.13× (+12 ms) | 1.78× (+10 ms) | 0.64× (-12 ms) |
+| create and delete 200 files | 3.97× (+88 ms) | 1.00× (+0 ms) | 2.35× (+67 ms) |
+| 50k-iteration shell loop | 0.44× (-66 ms) | 1.13× (+6 ms) | 0.83× (-10 ms) |
 
 ## Cold start
 
@@ -45,7 +45,7 @@ every command by construction, which is why its warm row and its cold row are th
 
 | first command | host (none) | seatbelt | codex sandbox | docker run | docker exec | boxer |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| first command | 4 | 8 | 120 | 318 | 37 | 655 |
+| first command | 4 | 8 | 21 | 271 | 29 | 346 |
 
 ## boxer interception paths
 
@@ -56,5 +56,5 @@ tool call boxer rewrites, so a regression here is felt everywhere and shows up n
 | --- | ---: |
 | `hook-rewrite` | 4 |
 | `brief` | 4 |
-| `status` | 30 |
+| `status` | 25 |
 

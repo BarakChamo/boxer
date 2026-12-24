@@ -427,6 +427,9 @@ func TestARecreateWaitsForTheOldSandboxsPortsToFree(t *testing.T) {
 // Only having no labels at all counted, and such a sandbox was kept with its own port named as
 // another process's.
 func TestARecreateStopsAnOlderSandboxWhoseLabelsCannotSay(t *testing.T) {
+	if _, err := exec.LookPath("lsof"); err != nil {
+		t.Skip("asks lsof who holds the port")
+	}
 	port, err := freePort()
 	if err != nil {
 		t.Fatal(err)

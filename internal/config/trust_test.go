@@ -140,3 +140,19 @@ func TestSafeFallbackKeepsTheOperatorsSettings(t *testing.T) {
 		t.Fatalf("a mount the operator did not give must fall back to theirs: %v %v", changed, fb.Mounts)
 	}
 }
+
+// A repository may tighten these two keys, and may not loosen them.
+func TestARepositoryCannotLoosenTheHookPromptOrSNI(t *testing.T) {
+	base, repo := Defaults(), Defaults()
+	base.HookPermission, base.Network.EnforceSNI = "ask", true
+	out, held := repo.SafeFallback(base)
+	if out.HookPermission != "ask" || !out.Network.EnforceSNI || !slices.Contains(held, "hook_permission") || !slices.Contains(held, "network.enforce_sni") {
+		t.Fatalf("loosened: %q %v, held %v", out.HookPermission, out.Network.EnforceSNI, held)
+	}
+	if out, held := base.SafeFallback(repo); out.HookPermission != "ask" || !out.Network.EnforceSNI || len(held) != 0 {
+		t.Fatalf("a tightening was held: %v", held)
+	}
+	if repo.HostDigest() == base.HostDigest() {
+		t.Fatal("the digest does not cover them")
+	}
+}

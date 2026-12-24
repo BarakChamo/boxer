@@ -568,7 +568,7 @@ func (r *Result) removeFile(root, path string) {
 	if r.err != nil {
 		return
 	}
-	if _, err := os.Lstat(path); os.IsNotExist(err) {
+	if _, err := os.Lstat(path); os.IsNotExist(err) || r.keepForeign(path) {
 		return
 	}
 	if r.removeOne(path) {
@@ -577,40 +577,44 @@ func (r *Result) removeFile(root, path string) {
 	}
 }
 
-// removeTree removes a directory boxer copied, one recorded file at a time so a later failure can
-// put it back.
+// keepForeign reports, with a note, a file of a name boxer uses that boxer did not write.
+func (r *Result) keepForeign(path string) bool {
+	if ownedCopy(path, r.retry()) == nil {
+		return false
+	}
+	r.Notes = append(r.Notes, path+" was not written by boxer, so it was kept")
+	return true
+}
+
+// skillFiles is every file a release has put in the skill directory.
+var skillFiles = []string{"SKILL.md", "references/BRIEF.md", "scripts/brief", "scripts/run", "scripts/status", "scripts/task"}
+
+// removeTree removes the skill directory boxer copied, one recorded file at a time so a later
+// failure can put it back. A file boxer never wrote there is the user's, and stays.
 func (r *Result) removeTree(root, dir string) {
 	if r.err != nil {
 		return
 	}
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
+	if _, err := os.Stat(dir); os.IsNotExist(err) || r.keepForeign(filepath.Join(dir, "SKILL.md")) {
 		return
 	}
-	var dirs []saved
-	_ = filepath.WalkDir(dir, func(p string, de os.DirEntry, err error) error {
-		if err != nil {
-			r.keep(err)
-			return err
+	for _, f := range skillFiles {
+		p := filepath.Join(dir, f)
+		if _, err := os.Lstat(p); os.IsNotExist(err) {
+			continue
 		}
-		if de.IsDir() {
-			if fi, err := de.Info(); err == nil {
-				dirs = append(dirs, saved{path: p, mode: fi.Mode().Perm(), dir: true})
-			}
-		} else if !r.removeOne(p) {
-			return r.err
+		if !r.removeOne(p) {
+			return
 		}
-		return nil
-	})
-	if r.err != nil {
-		return
+		if d := filepath.Dir(p); d != dir {
+			r.pruneDirs(dir, d)
+		}
 	}
-	if err := os.RemoveAll(dir); err != nil { // the directories, now empty
-		r.keep(err)
-		return
-	}
-	r.undo = append(r.undo, dirs...)
 	r.done(dir)
-	r.pruneDirs(root, filepath.Dir(dir))
+	r.pruneDirs(root, dir)
+	if exists(dir) {
+		r.Notes = append(r.Notes, dir+" holds files boxer did not write, so they were kept")
+	}
 }
 
 // pruneDirs removes dir and its parents up to (not including) root while they are empty: the

@@ -93,6 +93,58 @@ jobs:
           version: "~> v2"
           args: check
 
+  smoke:
+    # The unit tests run against fakes. This runs every cell against a real backend.
+    name: smoke (${{ matrix.backend }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [docker, podman, smolvm]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - run: go build -o bin/boxer ./cmd/boxer
+      - name: Install smolvm
+        if: matrix.backend == 'smolvm'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/smol-machines/smolvm/releases/download/v1.45.0/smolvm-1.45.0-linux-x86_64.tar.gz
+          echo "60bd4643109cc05b4fd0dac786981dfaac569dbd435dd00103e46164b50ccce4  smolvm-1.45.0-linux-x86_64.tar.gz" | sha256sum -c
+          tar xzf smolvm-1.45.0-linux-x86_64.tar.gz
+          dirname "$(find "$PWD" -type f -name smolvm | head -1)" >> "$GITHUB_PATH"
+          sudo chmod 666 /dev/kvm
+      - name: Smoke suite
+        env:
+          BOXER_BACKEND: ${{ matrix.backend }}
+        run: ./evals/smoke.sh
+
+  smoke-unkernel:
+    name: smoke (unkernel, experimental)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Its guest crashes a program now and then, so a red run here is read, and does not block a merge.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - run: npm install -g --ignore-scripts unkernel@0.3.0-261211-8c60aa6
+      - run: go build -o bin/boxer ./cmd/boxer
+      - name: Driver tests against the real runtime
+        run: go test ./internal/vm -run Unkernel -count=1
+      - name: Smoke suite
+        env:
+          BOXER_BACKEND: unkernel
+        run: ./evals/smoke.sh
+
   install-routes:
     name: install routes (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

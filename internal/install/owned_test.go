@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -317,4 +318,52 @@ func TestUninstallReportsAFileOnce(t *testing.T) {
 		}
 		seen[w] = true
 	}
+}
+
+// A file of the user's that has a name boxer uses is refused by install and kept by uninstall.
+// Both used to take it for boxer's: install wrote over it and uninstall deleted it.
+func TestAUsersFileOfABoxerNameIsKept(t *testing.T) {
+	for _, tc := range []struct{ harness, path string }{
+		{"claude-code", ".claude/agents/boxed.md"}, {"claude-code", ".claude/skills/boxer/SKILL.md"},
+		{"dsh", ".dsh/cordis.patch.yml"}, {"opencode", ".opencode/plugins/boxer.ts"},
+		{"pi", ".pi/extensions/boxer.ts"}, {"codex", ".agents/skills/boxer/SKILL.md"},
+	} {
+		root := t.TempDir()
+		p := filepath.Join(root, tc.path)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte("mine\n"), 0o644)
+		if _, err := Install(tc.harness, config.Defaults(), "1.0.0", root); err == nil || !strings.Contains(err.Error(), "did not write") || !strings.Contains(err.Error(), "fix:") {
+			t.Errorf("%s: install over %s: %v", tc.harness, tc.path, err)
+		}
+		if _, err := Uninstall(tc.harness, root); err != nil {
+			t.Errorf("%s: uninstall: %v", tc.harness, err)
+		}
+		if b, _ := os.ReadFile(p); string(b) != "mine\n" {
+			t.Errorf("%s: %s is now %q", tc.harness, tc.path, b)
+		}
+	}
+	// A file the user put beside boxer's skill stays when the skill goes.
+	root := t.TempDir()
+	Install("claude-code", config.Defaults(), "1.0.0", root)
+	notes := filepath.Join(root, ".claude/skills/boxer/references/notes.md")
+	os.WriteFile(notes, []byte("mine\n"), 0o644)
+	r, err := Uninstall("claude-code", root)
+	if err != nil || !exists(notes) || exists(filepath.Join(root, ".claude/skills/boxer/SKILL.md")) || !strings.Contains(strings.Join(r.Notes, " "), "kept") {
+		t.Errorf("uninstall beside a user's file: %v %v", err, r.Notes)
+	}
+}
+
+// Uninstall removes the skill by name, so a file the skill gains has to be added to skillFiles.
+func TestSkillFilesIsWhatTheSkillHolds(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Install("claude-code", config.Defaults(), "1.0.0", root); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, ".claude/skills/boxer")
+	filepath.WalkDir(dir, func(p string, de os.DirEntry, err error) error {
+		if rel, _ := filepath.Rel(dir, p); err == nil && !de.IsDir() && !slices.Contains(skillFiles, rel) {
+			t.Errorf("%s is not in skillFiles", rel)
+		}
+		return nil
+	})
 }

@@ -20,6 +20,7 @@ argument or `--`.
 
 | Command | Does |
 | --- | --- |
+| [`init`](#boxer-init) | Write a `boxer.toml` for this project |
 | [`up`](#boxer-up) | Create and start this scope's sandbox |
 | [`run`](#boxer-run) | Run a command in the sandbox |
 | [`down`](#boxer-down) | Delete this scope's sandbox, one by name, or all |
@@ -62,6 +63,21 @@ selects the [`[harness.<name>]`](/docs/reference/configuration#harness-overrides
 | `--harness NAME` | `$BOXER_HARNESS` | The harness the call comes from |
 | `--session ID` | `$BOXER_SESSION_ID` | The harness session id |
 | `--agent ID` | `$BOXER_AGENT_ID` | The subagent id |
+
+## `boxer init`
+
+```sh
+boxer init [--print]
+```
+
+Writes a `boxer.toml` at the worktree's root, from the project's lockfile: the image, the setup
+commands, the network presets, and the tools its language needs that are not on
+[`intercept`](/docs/reference/configuration#intercept). It picks a [backend](/docs/backends) that is
+installed, and prints what to do next. It never overwrites a `boxer.toml` (cause `CONFIG_EXISTS`).
+
+| Flag | Default | |
+| --- | --- | --- |
+| `--print` | `false` | Print the file instead of writing it |
 
 ## `boxer up`
 
@@ -234,7 +250,9 @@ Deletes sandboxes whose worktree is gone, fork children whose parent is gone, th
 [`idle_timeout`](/docs/reference/configuration#idle_timeout) or beyond
 [`packs_keep_last`](/docs/reference/configuration#packs_keep_last). A running sandbox unused for
 its own repository's `idle_timeout` is stopped, or deleted with
-[`idle_action = "delete"`](/docs/reference/configuration#idle_action). It skips a sandbox a command
+[`idle_action = "delete"`](/docs/reference/configuration#idle_action). When the directory that held
+the worktree is missing too, or the worktree is on a removable drive, its sandbox is stopped and kept
+for 7 days, since the drive may come back. It skips a sandbox a command
 is provisioning, a parent whose fork child is in use, and a pack a create is using. It never
 deletes a [named pack](#boxer-pack). It looks only at the configured backend; a sandbox left on
 another one after `backend` changed is named the next time this worktree's sandbox is created.
@@ -279,7 +297,7 @@ sandbox forwards a port.
 boxer backends [NAME] [--probe] [--json]
 ```
 
-Lists `smolvm`, `docker`, `podman` and `container`: installed or not, version, answering or not,
+Lists `smolvm`, `docker`, `podman`, `container` and `unkernel`: installed or not, version, answering or not,
 [boundary](/docs/backends#compare-backends), allowlist support, sandbox count, and known
 misconfigurations. `NAME` shows one. Exit 1 when the configured backend is missing or not
 answering, or a probe failed. Exit 2 for an unknown name.
@@ -390,7 +408,7 @@ person who has seen the configuration runs this. Each key is held under its own 
 | adds an entry yours does not have | `mounts`, `secrets`, `env_passthrough`, `network.ports`, `passthrough`, `network.allow_hosts` and `network.allow_presets` (only when the network is `allowlist`; with it `on` or `off` they do nothing), and each `devcontainer.json` `${localEnv:NAME}` |
 | is a local path that differs from yours | `image` (starting `./`, `../`, `/` or `~/`, or ending in `.tar`, `.tar.gz` or `.tgz`: smolvm boots a host directory or archive) |
 | turns it on where yours is off, or has managers other than yours | `cache` |
-| loosens yours | `mode = "off"`, a lower `min_free_gb`, an `enforcement` of `hook` or `audit` when yours is stricter, `on_sandbox_unavailable = "passthrough"`, a container `backend`, `isolation = "repo"`, `integration = "inside"`, an `intercept` and `intercept_also` that together miss one of the programs yours intercept, a wider `network.mode`, a shorter `idle_timeout` or `reclaim_every`, a smaller `packs_keep_last`, and `auto_reclaim = true` when yours is off |
+| loosens yours | `mode = "off"`, a lower `min_free_gb`, an `enforcement` of `hook` or `audit` when yours is stricter, `on_sandbox_unavailable = "passthrough"`, a container `backend`, `isolation = "repo"`, `integration = "inside"`, an `intercept` and `intercept_also` that together miss one of the programs yours intercept, a wider `network.mode`, a shorter `idle_timeout` or `reclaim_every`, a smaller `packs_keep_last`, `auto_reclaim = true` when yours is off, `hook_permission = "allow"` when yours is `ask`, and `network.enforce_sni = false` when yours is on |
 
 That includes the first configuration in a fresh clone. Until then the sandbox still runs, with
 your own values for those keys (boxer's defaults, `~/.config/boxer/boxer.toml`, `BOXER_*`

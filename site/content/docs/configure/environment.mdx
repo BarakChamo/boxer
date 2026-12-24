@@ -26,6 +26,8 @@ The
 image = "node:24-bookworm-slim"
 ```
 
+`boxer init` writes a `boxer.toml` for your project, image and setup included.
+
 Any OCI reference works. Without `image`, boxer picks one from the worktree's lockfile:
 
 | lockfile | image |
@@ -38,6 +40,8 @@ Any OCI reference works. Without `image`, boxer picks one from the worktree's lo
 | `uv.lock`, `requirements.txt`, `pyproject.toml` | `python:3.12-slim-bookworm` |
 | `Cargo.lock` | `rust:1-slim-bookworm` |
 | `go.sum`, `go.mod` | `golang:1-alpine` |
+| `composer.lock` | `composer:2` |
+| `mix.lock` | `elixir:1.18-slim` |
 | none of these | `debian:bookworm-slim` |
 
 boxer looks only in the worktree's root, and the first file in the table's order wins. A project
@@ -59,8 +63,8 @@ next `setup` undoes it. A file git does not track, such as
 Ruby and JVM lockfiles win over a `package.json` kept for assets. The default `intercept` list
 covers Node, Python, Rust, Go and make. For Ruby or Java, add your tools with `intercept_also`,
 which keeps the default list: `intercept_also = ["ruby", "bundle", "rails", "rake", "rspec"]`, or
-`["gradle", "gradlew", "mvn", "mvnw", "java"]`. `./gradlew` and `bin/rails` match by name.
-`boxer doctor` prints the line for your project.
+`["gradle", "mvn", "java"]`, which cover `./gradlew` and `./mvnw` too. `boxer init` writes the line
+and `boxer doctor` prints it for your project, PHP, Elixir and .NET included.
 
 pnpm needs `corepack enable` in `image_setup`, since the node image does not ship it enabled.
 
@@ -307,7 +311,7 @@ allow_hosts = ["registry.npmjs.org"]
 (`192.168.1.10-192.168.1.20`), for a private registry or a service on your network. Wildcards and
 ports are refused. See [`allow_hosts`](/docs/reference/configuration#networkallow_hosts).
 
-Only smolvm enforces `allowlist`. docker, podman and Apple `container` refuse it, so set `"on"` or
+smolvm and unkernel enforce `allowlist`. docker, podman and Apple `container` refuse it, so set `"on"` or
 `"off"` there. See [Backends](/docs/backends).
 
 When an install fails because a host is missing, boxer's error names the host.

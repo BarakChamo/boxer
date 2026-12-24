@@ -78,6 +78,9 @@ var tools = []map[string]any{
 	{
 		"name":        "boxer_run",
 		"description": "Run a shell command inside this repository's boxer sandbox (a microVM or container with the worktree mounted). Use this instead of the shell tool for build, test, install, and script commands. Returns stdout, stderr, and the exit code.",
+		// Claude Code lists MCP tools by name only until the model searches for them. The brief tells
+		// it to use this one from the first command, so it asks to be listed whole.
+		"_meta": map[string]any{"anthropic/alwaysLoad": true},
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{

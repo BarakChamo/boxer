@@ -127,3 +127,39 @@ func TestCapsuleOfADirtyTreeWritesThePatch(t *testing.T) {
 		t.Fatalf("patch: %v %s", err, b)
 	}
 }
+
+// A file git does not track is part of the tree that failed: the patch carries it, binary or not,
+// names it, and leaves the repository's own index as it was.
+func TestCapsulePatchCarriesUntrackedAndBinaryFiles(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	gitCommit(t, dir)
+	os.WriteFile(filepath.Join(dir, "new.txt"), []byte("only here\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "blob.bin"), []byte{0, 1, 2, 0, 255}, 0o644)
+	if code, _ := call(t, nil, "run", "-c", "exit 3"); code != 3 {
+		t.Fatal("setup run should exit 3")
+	}
+	index := filepath.Join(dir, ".git", "index")
+	before, _ := os.ReadFile(index)
+	for range 2 { // the second is written over the first, and must not carry it
+		code, out := call(t, nil, "capsule", "new")
+		if code != 0 || !strings.Contains(out, "new.txt") || !strings.Contains(out, "blob.bin") {
+			t.Fatalf("new: %d %s", code, out)
+		}
+	}
+	if after, _ := os.ReadFile(index); string(after) != string(before) {
+		t.Error("the repository's index was changed")
+	}
+	patch, _ := os.ReadFile(filepath.Join(dir, "capsule.patch"))
+	if strings.Contains(string(patch), "capsule.") {
+		t.Errorf("the patch carries the capsule itself:\n%s", patch)
+	}
+	clone := filepath.Join(t.TempDir(), "clone")
+	exec.Command("git", "clone", "-q", dir, clone).Run()
+	if out, err := exec.Command("git", "-C", clone, "apply", filepath.Join(dir, "capsule.patch")).CombinedOutput(); err != nil {
+		t.Fatalf("apply: %v %s", err, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(clone, "blob.bin")); string(b) != "\x00\x01\x02\x00\xff" {
+		t.Errorf("binary file: %q", b)
+	}
+}

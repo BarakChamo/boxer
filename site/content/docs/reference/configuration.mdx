@@ -145,6 +145,19 @@ are not held.
 enforcement = "hook"
 ```
 
+### `hook_permission`
+
+`string`, default `"allow"`. One of `allow`, `ask`.
+
+What the Claude Code hook answers with a rewritten command. `allow` runs it without a prompt, since
+it runs in the sandbox. `ask` leaves the prompt to you. Other harnesses do not take `ask` together
+with a rewrite, so they always get `allow`. A repository cannot turn your `ask` back into `allow`
+without [`boxer trust`](/docs/reference/cli#boxer-trust).
+
+```toml
+hook_permission = "ask"
+```
+
 ### `on_sandbox_unavailable`
 
 `string`, default `"fail"`. One of `fail`, `passthrough`. Env `BOXER_ON_SANDBOX_UNAVAILABLE`.
@@ -169,7 +182,9 @@ name, after skipping leading `VAR=value` assignments and any path, so
 it stands for: a version suffix is dropped (`pip3` and `pip3.12` match `pip`, `node22` matches
 `node`, `go1.22` matches `go`), and `nodejs`, `uvx`, `pnpx`, `yarnpkg`, `gmake`, `pipx`, `py.test`
 and `cargo-*` match `node`, `uv`, `pnpm`, `yarn`, `make`, `pip`, `pytest` and `cargo`. `corepack`
-matches `npm`. `passthrough` matches exact names only. List names, not paths: letters, digits, `.`,
+matches `npm`, and `gradlew` and `mvnw` match `gradle` and `mvn`. A tool run from a project's own
+install directory runs in the sandbox with its language: `node_modules/.bin/` with `node`,
+`.venv/bin/` and `venv/bin/` with `python`, `vendor/bin/` with `php`. `passthrough` matches exact names only. List names, not paths: letters, digits, `.`,
 `_`, `+` and `-`, the same rule for `intercept_also` and `passthrough`.
 
 boxer reads the whole line the way a shell would, and wraps it whole when any program in it
@@ -277,11 +292,11 @@ passthrough = ["git", "gh", "ssh", "boxer", "smolvm", "terraform"]
 
 ### `backend`
 
-`string`, default `"smolvm"`. One of `smolvm`, `container`, `docker`, `podman`. Env `BOXER_BACKEND`.
+`string`, default `"smolvm"`. One of `smolvm`, `container`, `docker`, `podman`, `unkernel`. Env `BOXER_BACKEND`.
 
 The runtime that hosts sandboxes. A backend that lacks a capability refuses the setting that needs
-it with cause `UNSUPPORTED`. Only `smolvm` supports `network.mode = "allowlist"`, the default, so
-set `network.mode` with any other backend. See [backends](/docs/backends#compare-backends).
+it with cause `UNSUPPORTED`. `smolvm` and `unkernel` support `network.mode = "allowlist"`, the
+default, so set `network.mode` with any other backend. See [backends](/docs/backends#compare-backends).
 
 ```toml
 backend      = "docker"
@@ -313,6 +328,8 @@ the worktree.
 | `uv.lock`, `requirements.txt`, `pyproject.toml` | `python:3.12-slim-bookworm` |
 | `Cargo.lock` | `rust:1-slim-bookworm` |
 | `go.sum`, `go.mod` | `golang:1-alpine` |
+| `composer.lock` | `composer:2` |
+| `mix.lock` | `elixir:1.18-slim` |
 | none | `debian:bookworm-slim` |
 
 With `integration = "inside"` and no image, the default is
@@ -760,6 +777,20 @@ without brackets or a zone (`%en0`). Anything else is an error.
 ```toml
 [network]
 dns = "10.0.0.2"
+```
+
+### `network.enforce_sni`
+
+`bool`, default `false`.
+
+On smolvm, also check the host name each connection asks for. The allowlist is one of addresses, and
+a CDN serves many sites from one address, so an allowed host can admit others beside it. This
+refuses them. It also refuses connections that name no host, such as SSH and database protocols,
+which is why it is off by default.
+
+```toml
+[network]
+enforce_sni = true
 ```
 
 ## URLs

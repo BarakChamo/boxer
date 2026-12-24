@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -236,6 +235,9 @@ func collectDoctor(e *box.Env, resolveErr error) *doctorReport {
 	} else if ok {
 		row := machineRow(m)
 		r.Sandbox = &row
+		if back := e.ResolvesNow(m); len(back) > 0 {
+			r.Warnings = append(r.Warnings, box.ResolvesNowWarning(back))
+		}
 		// A denied host is the most common reason a sandboxed build fails in a way the guest
 		// cannot explain. Reading it must never fail doctor: a diagnostic that dies takes the
 		// whole report with it.
@@ -258,6 +260,11 @@ func collectDoctor(e *box.Env, resolveErr error) *doctorReport {
 		r.Shims = sh
 	}
 	r.Warnings = append(r.Warnings, e.Warnings...)
+	if e.Cfg.Backend == "smolvm" {
+		if w := vm.UntestedSmolvm(r.Smolvm); w != "" {
+			r.Warnings = append(r.Warnings, w)
+		}
+	}
 	if w := interceptSuggestion(e.Scope.Root, e.Cfg.Intercepted()); w != "" {
 		r.Warnings = append(r.Warnings, w)
 	}
@@ -420,36 +427,10 @@ func printCaps(w io.Writer, c *vm.Caps) {
 	}
 }
 
-// languageTools are the programs a project in a language the default intercept list does not
-// cover runs to build and test, keyed by the file that marks such a project. The default list
-// cannot grow within 1.x, so doctor names what is missing instead.
-var languageTools = []struct {
-	file  string
-	tools []string
-}{
-	{"Gemfile", []string{"ruby", "bundle", "rake", "rails", "rspec"}},
-	{"pom.xml", []string{"mvn", "mvnw", "java"}},
-	{"build.gradle", []string{"gradle", "gradlew", "java"}},
-	{"build.gradle.kts", []string{"gradle", "gradlew", "java"}},
-}
-
 // interceptSuggestion says which of this project's own tools would run on the host, and the one
 // line that sends them to the sandbox.
 func interceptSuggestion(root string, intercepted []string) string {
-	if slices.Contains(intercepted, "*") {
-		return ""
-	}
-	var missing []string
-	for _, l := range languageTools {
-		if _, err := os.Stat(filepath.Join(root, l.file)); err != nil {
-			continue
-		}
-		for _, t := range l.tools {
-			if !slices.Contains(intercepted, t) && !slices.Contains(missing, t) {
-				missing = append(missing, t)
-			}
-		}
-	}
+	missing := box.HostTools(root, intercepted)
 	if len(missing) == 0 {
 		return ""
 	}

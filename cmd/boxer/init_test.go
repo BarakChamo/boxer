@@ -1,0 +1,57 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BarakChamo/boxer/internal/config"
+	"github.com/BarakChamo/boxer/internal/vmtest"
+)
+
+// What init writes loads, needs nothing outside the documented keys, and is never written over a
+// file that is there.
+func TestInitWritesAConfigThatLoads(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	path := filepath.Join(dir, "boxer.toml")
+	if code, out := call(t, nil, "init"); code != 1 || !strings.Contains(out, "CONFIG_EXISTS") {
+		t.Fatalf("over an existing file: %d %s", code, out)
+	}
+	for file := range starters {
+		os.Remove(path)
+		os.WriteFile(filepath.Join(dir, file), nil, 0o644)
+		if code, out := call(t, nil, "init"); code != 0 || !strings.Contains(out, "boxer trust") {
+			t.Fatalf("%s: %d %s", file, code, out)
+		}
+		cfg, err := config.Load(dir, dir)
+		if err != nil || len(cfg.Warnings) > 0 {
+			b, _ := os.ReadFile(path)
+			t.Fatalf("%s: %v %v\n%s", file, err, cfg.Warnings, b)
+		}
+		if cfg.Image == "" || len(cfg.Network.AllowedHosts()) == 0 {
+			t.Errorf("%s: image %q, hosts %v", file, cfg.Image, cfg.Network.AllowedHosts())
+		}
+		os.Remove(filepath.Join(dir, file))
+	}
+	os.Remove(path)
+	os.WriteFile(filepath.Join(dir, "pom.xml"), nil, 0o644)
+	if code, out := call(t, nil, "init", "--print"); code != 0 || !strings.Contains(out, `intercept_also = ["mvn", "mvnw", "java"]`) {
+		t.Fatalf("--print: %d %s", code, out)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("--print wrote the file")
+	}
+	// On a backend with no allowlist the default network mode is refused, so init names another.
+	t.Setenv("BOXER_BACKEND", "docker")
+	if code, out := call(t, nil, "init", "--print"); code != 0 || !strings.Contains(out, `mode = "on"`) || strings.Contains(out, "allow_presets") {
+		t.Fatalf("docker: %d %s", code, out)
+	}
+	// unkernel boots its own Alpine, so the toolchain is installed rather than named as an image.
+	t.Setenv("BOXER_BACKEND", "unkernel")
+	if code, out := call(t, nil, "init", "--print"); code != 0 || !strings.Contains(out, `backend = "unkernel"`) || !strings.Contains(out, `image = "alpine"`) || !strings.Contains(out, "cpus = 1 ") ||
+		!strings.Contains(out, "maven openjdk21-jdk") || !strings.Contains(out, "dl-cdn.alpinelinux.org") {
+		t.Fatalf("unkernel: %d %s", code, out)
+	}
+}

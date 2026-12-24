@@ -233,6 +233,8 @@ case "$verb" in
       esac
       shift
     done
+    [ -f "$dir/$name" ] || { echo "Error: vm not found: $name" >&2; exit 1; }
+    [ "$(sed -n 1p "$dir/$name")" = running ] || { echo "Error: agent operation failed: connect: machine '$name' is not running." >&2; exit 1; }
     for s in $secrets; do
       g=${s%%=*}; h=${s#*=}
       eval "v=\$$h"; eval "export $g=\"\$v\""

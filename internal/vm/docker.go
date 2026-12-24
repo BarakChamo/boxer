@@ -58,6 +58,8 @@ func (d Docker) Declare() Caps {
 		SecretEnv:       true,
 		Allowlist:       false,
 		ProvesOwnership: true, // docker carries and reports labels
+		// shortcut: podman words a stopped container its own way, measure it before adding it here
+		ExecRefuses: filepath.Base(d.Bin) == "docker",
 	}
 }
 
@@ -191,7 +193,9 @@ func (d Docker) Create(s CreateSpec) error {
 	if s.From != "" {
 		return Unsupported(d, "start from an environment pack", "packs are a smolvm artefact")
 	}
-	args := []string{"create", "--name", s.Name}
+	// A fork bomb in a container is the host's, or its one VM's, to run out of processes for. And
+	// raw sockets let one sandbox answer for another on the bridge they share.
+	args := []string{"create", "--name", s.Name, "--pids-limit", "4096", "--cap-drop", "NET_RAW"}
 	if s.CPUs > 0 {
 		args = append(args, "--cpus", strconv.Itoa(s.CPUs))
 	}
