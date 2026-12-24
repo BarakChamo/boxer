@@ -1,4 +1,18 @@
-# Status: 1.6.0 (2026-12-24)
+# Status: 1.6.1 (2026-12-24)
+
+What [CHANGELOG.md](../CHANGELOG.md) lists under 1.6.1, on an Apple M6 Mac with macOS 27.2.
+
+| Gate | Result |
+| --- | --- |
+| smoke | smolvm 1.45.0: 96, docker 29.8.2 (OrbStack): 85; no failures |
+| T1, the seven harnesses below, twice, on smolvm | 41 pass, 0 fail, both times |
+| nightly on GitHub, before the npm launcher fix | 41 of 41 cells, all seven harnesses |
+| CI on the merged code | all jobs pass, smoke on docker, podman, smolvm and unkernel included |
+
+Not run for 1.6.1: T2, adherence and flow (no `AI_GATEWAY_API_KEY`), Apple `container` and unkernel on this Mac,
+and the orchestrators, DSH and inside mode, last run on 1.6.0.
+
+## 1.6.0 (2026-12-24)
 
 What [CHANGELOG.md](../CHANGELOG.md) lists under 1.6.0, on an Apple M6 Mac with macOS 27.2.
 
