@@ -287,6 +287,7 @@ func TestSmolvmWordingMapsOntoTheConditionItMeans(t *testing.T) {
 		{"vm not found: sb-7e1852e4a3c3", vm.ErrNotFound},
 		{"create machine: machine 'sb-x' already exists or is being created", vm.ErrAlreadyExists},
 		{"database operation failed: reserve vm 'c2': database is locked", vm.ErrBusy},
+		{"machine: Error: agent operation failed: prepare packed image storage: No such file or directory (os error 2)", vm.ErrBusy},
 		{"agent operation failed: connect: machine 'sb-x' is not running.", vm.ErrNotRunning},
 	} {
 		vmtest.FailVerb(t, "machine status", tc.said)

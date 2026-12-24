@@ -1,6 +1,8 @@
 package box
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"maps"
@@ -9,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/BarakChamo/boxer/internal/config"
 	"github.com/BarakChamo/boxer/internal/scope"
@@ -24,13 +27,79 @@ func trustPath(worktree string) string {
 	return filepath.Join(stateRoot(), "trust", s.Key)
 }
 
-// trusted reports whether digest is the host-affecting configuration last approved for worktree.
+// trusted reports whether digest is the host-affecting configuration last approved for worktree, or one
+// approved for the whole repository that this worktree may inherit.
 func trusted(worktree, digest string) bool {
 	if worktree == "" {
 		return false
 	}
-	b, err := os.ReadFile(trustPath(worktree))
-	return err == nil && strings.TrimSpace(string(b)) == digest
+	b, _ := os.ReadFile(trustPath(worktree))
+	// An inherited approval names the directory it was for: another worktree made at the same path later
+	// may hold someone else's code. A person's own is the digest alone.
+	if had, dir, inherited := strings.Cut(strings.TrimSpace(string(b)), " "); had == digest && (!inherited || dir == dirID(worktree)) {
+		return true
+	}
+	g, err := scope.Detect(worktree)
+	if err != nil || g.CommonDir == "" {
+		return false
+	}
+	approved, _ := os.ReadFile(repoTrustPath(g.CommonDir))
+	// Merged code is the person's own. A pull request checked out to look at is not, and would be given
+	// the secrets and mounts that were approved for theirs.
+	if !slices.Contains(strings.Fields(string(approved)), digest) || !merged(worktree) {
+		return false
+	}
+	// Recorded, because the worktree's own commits are not merged and it stays the same worktree.
+	return Trust(worktree, digest+" "+dirID(worktree)) == nil
+}
+
+// dirID names the directory now at a path, and not one made there later. The inode alone would not do:
+// ext4 gives a new directory the number of one just deleted.
+func dirID(path string) string {
+	st, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	sys := st.Sys().(*syscall.Stat_t)
+	return fmt.Sprintf("%d %s %s", sys.Ino, born(path, sys), path)
+}
+
+func repoTrustPath(commonDir string) string {
+	sum := sha256.Sum256([]byte(commonDir))
+	return filepath.Join(stateRoot(), "trust", "repo-"+hex.EncodeToString(sum[:8]))
+}
+
+// TrustRepo records digest as approved for the repository's other worktrees too, those there are and
+// those made later, where they start from merged code.
+func TrustRepo(commonDir, digest string) error {
+	p := repoTrustPath(commonDir)
+	b, _ := os.ReadFile(p)
+	had := strings.Fields(string(b))
+	if slices.Contains(had, digest) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(p, []byte(strings.Join(append(had, digest), "\n")+"\n"), 0o644)
+}
+
+// ExtendTrust gives the worktree to, which boxer made from a commit of from's repository, the approval
+// from has, when to's configuration is the approved one.
+func ExtendTrust(from, to string) error {
+	g, err := scope.Detect(from)
+	if err != nil {
+		return err
+	}
+	a, err := CheckTrust(from, g.RepoRoot())
+	if err != nil {
+		return err
+	}
+	b, err := CheckTrust(to, g.RepoRoot())
+	if err != nil || !a.Approved || a.Config.HostDigest() != b.Config.HostDigest() {
+		return err
+	}
+	return Trust(to, b.Config.HostDigest()+" "+dirID(to))
 }
 
 // Trust records digest as approved for the worktree, so its host-affecting keys take effect.
@@ -160,13 +229,13 @@ func LoadTrusted(worktree, repo string) (config.Config, string, error) {
 	if fb.Backend != cfg.Backend {
 		if b, err := vm.Default(fb.Backend); err == nil && !vm.Installed(b) {
 			return fb, "", &Error{Cause: "UNTRUSTED_CONFIG", Scope: scope.Scope{Root: worktree},
-				Fix: "ask the person running boxer to run: boxer trust (an agent cannot approve the configuration)",
+				Fix: "ask the person running boxer to run: boxer trust, or boxer trust --repo for every worktree cut from merged code (an agent cannot approve the configuration)",
 				Reason: fmt.Sprintf("this worktree's configuration sets backend = %q, which is held back until the person running boxer "+
 					"approves it, and %s, the backend boxer uses meanwhile, is not installed", cfg.Backend, fb.Backend)}
 		}
 	}
 	warning := "this worktree's configuration sets keys that reach the host or loosen the sandbox (" + strings.Join(shown, "; ") +
-		"); they are held back until the person running boxer approves this configuration with `boxer trust`. " +
+		"); they are held back until the person running boxer approves this configuration with `boxer trust` (`--repo` covers new worktrees too). " +
 		"The sandbox still runs, no weaker than the operator's own settings."
 	return fb, warning, nil
 }

@@ -13,7 +13,7 @@ full method. A number measured once is labelled a single sample.
 
 | measurement | script | recorded | boxer build |
 | --- | --- | --- | --- |
-| [A command in a running sandbox](#a-command-in-a-running-sandbox) | `make bench` | 2026-12-24 | 1.5.0 plus the unreleased changes, smolvm 1.45.0 |
+| [A command in a running sandbox](#a-command-in-a-running-sandbox) | `make bench` | 2026-12-24 | 1.6.0, before its tag, smolvm 1.45.0 |
 | [Across boxer's backends](#across-boxers-backends) | `bench/backends.sh` | 2026-09-28 (podman 2026-09-25) | v1.0.0-55-g34ca729 |
 | [`[urls]` on and off](#urls-on-and-off) | `bench/urls.sh` | 2026-09-28 | v1.0.0-55-g34ca729 |
 | [Starting a development stack](#starting-a-development-stack) | `make bench-devserver` | 2026-09-25 | not recorded |
@@ -47,6 +47,9 @@ with `[urls]` on wait for the proxy and the route.
   in a warm container. The cost comes from virtiofs.
 - boxer adds about 11 ms to a no-op over raw `smolvm machine exec`.
 - The rewrite hook that every intercepted command passes through takes 4 ms.
+- The samples are 0.1 s apart. A command that starts right behind another waits first, so that it sees what
+  your editor or agent wrote in between: up to 70 ms on smolvm and on docker for Mac, and up to
+  [1.1 s on Apple `container`](/docs/backends#start-up-time).
 
 ## Starting a development stack
 

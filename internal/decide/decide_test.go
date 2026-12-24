@@ -47,6 +47,7 @@ func TestDecide(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := Decide(c.in)
+			got.Hooks = false // TestHooksNamesTheLinesWhoseGitCanRunThem
 			if got != c.want {
 				t.Fatalf("got %+v, want %+v", got, c.want)
 			}

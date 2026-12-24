@@ -161,7 +161,7 @@ func (c *Config) mergeDevcontainer(path, root, workspace string, hostEnv func(st
 		// at, so it falls back to the default rather than refusing the whole file.
 		switch prev := c.MountAt; {
 		case d.WorkspaceFolder == "":
-		case !mountable(d.WorkspaceFolder):
+		case !Mountable(d.WorkspaceFolder):
 			c.Warnings = append(c.Warnings, fmt.Sprintf("%s: workspaceFolder %q is not a path boxer mounts at; using %s (set mount_at in boxer.toml to choose)", path, d.WorkspaceFolder, prev))
 		default:
 			c.MountAt = d.WorkspaceFolder

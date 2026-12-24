@@ -193,6 +193,13 @@ func Resolve(cwd, harness string, id scope.Identity) (*Env, error) {
 		e.Warnings = append(e.Warnings, "isolation degraded: "+s.Reason)
 	}
 	e.Scope = s
+	if cfg.MountAt == config.HostPath {
+		e.Cfg.MountAt = s.Root
+		if !config.Mountable(s.Root) {
+			e.Cfg.MountAt = config.Defaults().MountAt
+			e.Warnings = append(e.Warnings, fmt.Sprintf("mount_at = \"host\" needs a path of letters, digits, '.', '_', '-' and '/', and %s is not one; the worktree is at %s in the sandbox", s.Root, e.Cfg.MountAt))
+		}
+	}
 	// After e.Scope is set: PrepWarnings reads the worktree to find what it would get wrong.
 	e.Warnings = append(e.Warnings, e.PrepWarnings()...)
 	e.event(obs.Resolve, obs.OK, 0, map[string]any{"isolation": s.Isolation, "degraded": s.Degraded, "warnings": len(e.Warnings)})
@@ -407,6 +414,18 @@ func noContext(ctx string) bool {
 
 // runtimeContext names the docker contexts a runtime creates for itself.
 var runtimeContext = map[string]bool{"default": true, "orbstack": true, "desktop-linux": true, "colima": true, "rancher-desktop": true}
+
+// turns is a writer that several goroutines may use.
+type turns struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (t *turns) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.w.Write(p)
+}
 
 // event records one event for this Env; the scope and harness are always the same two fields.
 func (e *Env) event(name, outcome string, d time.Duration, payload map[string]any) {
@@ -729,8 +748,23 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	// worktree, and provisioning touches only the backend, so the two have nothing to contend
 	// over — and a pack boot is ~1.6s of otherwise dead time to install into. Joined before
 	// `setup`, which is the first step that could observe what prep wrote.
+	// Both sides say what they do, and a caller's buffer takes one writer at a time. A file does already,
+	// and stays the terminal it may be.
+	if w := e.Stderr; w != nil {
+		if _, file := w.(*os.File); !file {
+			e.Stderr = &turns{w: w}
+			defer func() { e.Stderr = w }() // after prep has joined, below
+		}
+	}
 	prep := make(chan error, 1)
-	go func() { prep <- e.Prep() }()
+	var cloned time.Time // when an earlier setup's result was put in the worktree
+	go func() {
+		err := e.Prep()
+		if err == nil && e.reuseSetup() {
+			cloned = time.Now()
+		}
+		prep <- err
+	}()
 	var prepErr error
 	var prepOnce sync.Once
 	joinPrep := func() error {
@@ -753,6 +787,13 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	m, ok, err := e.Exists()
 	if err != nil {
 		return false, e.backendError(err)
+	}
+	if ok && !recreate && e.replaced(m) {
+		if !allowCreate {
+			return false, e.fail(&Error{Reason: "this scope's sandbox was made for a worktree that has since been deleted", Cause: "NO_SANDBOX", Scope: e.Scope, Fix: "boxer up"})
+		}
+		fmt.Fprintln(e.Stderr, "boxer: this worktree was deleted and made again since its sandbox was created; making a new sandbox")
+		recreate = true
 	}
 	if ok && recreate {
 		// The working sandbox is only given up for one the configuration can actually make.
@@ -912,6 +953,9 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	if err := joinPrep(); err != nil {
 		return created, err
 	}
+	if stale := vm.CapsOf(e.VM).Stale; !cloned.IsZero() && time.Since(cloned) < stale {
+		e.freshen(stale, stale-time.Since(cloned))
+	}
 	if err := e.setup(); err != nil {
 		var intr *vm.Interrupted
 		if errors.As(err, &intr) {
@@ -1028,6 +1072,7 @@ func (e *Env) createdSettings() map[string]string {
 		"mounts":          sortedCopy(mounts),
 		"volumes":         sortedCopy(e.Cfg.Volumes),
 		"mount_at":        e.Cfg.MountAt,
+		"sandbox_git":     e.Cfg.SandboxGit,
 		"cpus":            e.Cfg.CPUs,
 		"memory":          memory,
 	}
@@ -1130,6 +1175,17 @@ func (e *Env) writtenNetwork() []any {
 		network = append(network, sortedCopy(hosts), sortedCopy(n.AllowPresets))
 	}
 	return network
+}
+
+// dirLabel holds the identity of the directory a sandbox was made for.
+const dirLabel = vm.LabelPrefix + "dir"
+
+// replaced reports whether the directory m mounts has been deleted and another made at its path. m still
+// holds the deleted one: every command in it fails, and nothing but a new sandbox helps. With --scope, m
+// can be another worktree's, about which this one's directory says nothing.
+func (e *Env) replaced(m vm.Machine) bool {
+	made := m.Labels[dirLabel]
+	return made != "" && m.Labels[vm.LabelPrefix+"root"] == e.Scope.Root && made != dirID(e.Scope.Root)
 }
 
 // warnDrift says so when the sandbox m no longer matches boxer.toml. It does not recreate: that
@@ -1381,6 +1437,7 @@ func (e *Env) create() (err error) {
 		vm.LabelPrefix + "scope":       e.Scope.Key,
 		vm.LabelPrefix + "isolation":   e.Scope.Isolation,
 		vm.LabelPrefix + "root":        e.Scope.Root,
+		dirLabel:                       dirID(e.Scope.Root),
 		vm.LabelPrefix + "integration": e.Cfg.Integration,
 		mountAtLabel:                   e.MountAt(),
 	}
@@ -1436,6 +1493,11 @@ func (e *Env) create() (err error) {
 		return e.fail(&Error{Reason: "creating the sandbox's volumes: " + err.Error(), Cause: "CREATE_FAILED", Scope: e.Scope, Fix: "boxer doctor"})
 	}
 	volumes = append(volumes, named...)
+	repo, err := e.gitMounts()
+	if err != nil {
+		return e.fail(&Error{Reason: "preparing git for the sandbox: " + err.Error(), Cause: "CREATE_FAILED", Scope: e.Scope, Fix: "boxer doctor"})
+	}
+	volumes = append(volumes, repo...)
 	if e.Inside() {
 		if e.Harness != "" {
 			labels[InsideOnlyLabel] = e.Harness
@@ -1470,6 +1532,12 @@ func (e *Env) create() (err error) {
 				}
 			}
 		}
+	}
+	if tag, record := e.envImage(image); tag != "" && from == "" && e.Cfg.Smolfile == "" {
+		labels[vm.ImageLabel] = image
+		image = tag
+		now := time.Now()
+		_ = os.Chtimes(record, now, now)
 	}
 	var unlockPack func()
 	releasePack := func() { // once: a second unlock would act on a descriptor since reused
@@ -1774,9 +1842,13 @@ func (e *Env) DropEnvPack() (string, error) {
 	// there is a pack to drop. This was once removed only alongside a pack, so on docker, podman
 	// and Apple container, or with no image_setup, `--rebuild` never ran `setup` again.
 	_ = os.Remove(setupMarkerPath(e.Scope.Root, e.worktreeKey(), e.Cfg))
+	e.dropSetup()
 	image, _ := e.Image()
 	if image == "" || len(e.Cfg.ImageSetup) == 0 {
 		return "", nil
+	}
+	if tag, record := e.envImage(image); tag != "" {
+		return tag, os.Remove(record) // the tag moves to what is made next
 	}
 	// On smolvm a built image boots from an archive, and the pack is keyed by the archive's path,
 	// which is known only after the build. Every archive of this Dockerfile is a candidate.
@@ -1839,6 +1911,7 @@ func (e *Env) PackEnv() {
 	// refusing, the same as every other reason this function declines.
 	packer, ok := e.VM.(vm.Packer)
 	if !ok {
+		e.commitEnv(image)
 		return
 	}
 	side := PackPath(EnvKey(image, e.Cfg))
@@ -2204,7 +2277,7 @@ func (e *Env) GuestEnv() []string {
 			}
 		}
 	}
-	return out
+	return append(out, e.gitEnv()...)
 }
 
 // PollsForHostEdits reports a backend whose shared worktree does not deliver host edits the way
@@ -2644,6 +2717,7 @@ func (e *Env) setup() error {
 	if _, err := os.Stat(marker); err == nil {
 		return nil
 	}
+	keep := e.keepSetup()
 	for _, cmd := range e.Cfg.Setup {
 		fmt.Fprintf(e.Stderr, "boxer: setup: %s\n", firstLineOf(cmd))
 		denied := e.egressMark()
@@ -2661,6 +2735,7 @@ func (e *Env) setup() error {
 			return e.fail(e.setupError("setup", "`setup`", code, cmd, hosts))
 		}
 	}
+	keep()
 	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
 		return err
 	}
@@ -3037,6 +3112,16 @@ func (e *Env) GuestWorkdir() string {
 	return filepath.ToSlash(filepath.Join(e.MountAt(), rel))
 }
 
+// Checkout reports whether dir, relative to where the command runs, is a directory in a git checkout
+// on this machine: one `boxer run` started there has a sandbox for.
+func (e *Env) Checkout(dir string) bool {
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(e.CWD, dir)
+	}
+	g, err := scope.Detect(dir)
+	return err == nil && g.Toplevel != ""
+}
+
 // RunOpts controls Run.
 type RunOpts struct {
 	Stdin   io.Reader
@@ -3089,6 +3174,7 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	if o.Stderr == nil {
 		o.Stderr = io.Discard
 	}
+	last := LastUsed(e.Scope.Key)
 	warm := e.warm(o)
 	if warm {
 		e.warnStartChanged()
@@ -3102,6 +3188,10 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 		return 1, err
 	}
 	defer e.KeepAlive()()
+	defer e.ShareGit()()
+	if stale := vm.CapsOf(e.VM).Stale; time.Since(last) < stale {
+		e.freshen(stale, stale-time.Since(last))
+	}
 	start := time.Now()
 	// The run record wants the tree's git state, and `git status --porcelain` costs 10-25ms on a
 	// real repository. Asking for it after the command has finished adds that to every single
@@ -3173,7 +3263,8 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	// Each runtime says it differently and exits differently: 255 on smolvm, 1 on Apple container,
 	// 127 or 126 on docker, which prints it on stdout, and on podman. A shell says 127 or 126, and so
 	// does boxer, in its own words instead of the runtime's.
-	if failed := max(vm.StartFailure(argv[0], se.String()), vm.StartFailure(argv[0], so.String())); err == nil && code != 0 && failed != 0 {
+	failed := max(vm.StartFailure(argv[0], se.String()), vm.StartFailure(argv[0], so.String()))
+	if err == nil && code != 0 && failed != 0 {
 		ho.drop()
 		he.drop()
 		code = failed
@@ -3196,6 +3287,13 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 			fmt.Fprintf(o.Stderr, "boxer: fix: %s\n", allowFix(r.hosts))
 		}
 	}
+	if err == nil && code != 0 {
+		said := se.String() + "\n" + so.String()
+		if failed == 127 {
+			said = "boxer: " + argv[0] + ": command not found"
+		}
+		e.hintOnlyHere(o.Stderr, said)
+	}
 	e.event(obs.Run, outcome, time.Since(start), map[string]any{"exit": code, "command": strings.Join(argv, " ")})
 	// Only record a command that actually ran. When Exec returns an error the backend refused —
 	// the container was gone, the daemon was unreachable — and no command produced a status, so
@@ -3207,6 +3305,27 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 		<-git
 	}
 	return code, err
+}
+
+// freshen makes the guest forget what it has cached of the worktree. A run right after another read the
+// files as the first had seen them, so a fix made on the host in between was not in the second. A cache
+// that lasts a moment is waited out; one that lasts a second is dropped by remounting, which leaves
+// what is open open, but makes the next walk of a large node_modules slower.
+// shortcut: what a server in the sandbox read within stale of a run is not covered; add it if one is
+// found that rereads a file it has just been told is new.
+func (e *Env) freshen(stale, left time.Duration) {
+	// Apple's containers may not remount, and the capability that lets them would let the guest write to a
+	// read-only mount.
+	if stale <= 100*time.Millisecond || e.VM.Name() == "container" {
+		time.Sleep(left)
+		return
+	}
+	dirs := []string{sh.Quote(e.MountAt())}
+	if rec, ok := readRecord(e.gitDir()); ok && e.Cfg.SandboxGit && rec.Gitdir != "" {
+		dirs = append(dirs, sh.Quote(rec.Common), sh.Quote(rec.Gitdir))
+	}
+	_, _ = e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Stdout: io.Discard, Stderr: io.Discard, Timeout: 5 * time.Second},
+		"sh", "-c", "for d in "+strings.Join(dirs, " ")+"; do mount -o remount \"$d\" || { sleep "+strconv.FormatFloat(left.Seconds(), 'f', 1, 64)+"; break; }; done")
 }
 
 // held passes a stream through, except while what it has started with could still be a runtime's
@@ -3941,22 +4060,36 @@ func InstructionsFor(cfg config.Config, runTool string) string {
 	b.WriteString(" with the worktree mounted at ")
 	b.WriteString(cfg.MountAt)
 	b.WriteString(". Files you edit on the host are the same files the sandbox sees.\n")
+	host := strings.Join(cfg.Passthrough, ", ")
+	all := slices.Contains(cfg.Intercepted(), "*")
 	switch cfg.Mode {
 	case "rewrite":
+		if all {
+			b.WriteString("Shell commands are transparently executed in the sandbox; write them normally. ")
+			break
+		}
 		b.WriteString("Shell commands that start with ")
 		b.WriteString(strings.Join(cfg.Intercepted(), ", "))
 		b.WriteString(" are transparently executed in the sandbox; write them normally. ")
 	case "tool":
-		b.WriteString("Do not run ")
-		b.WriteString(strings.Join(cfg.Intercepted(), ", "))
-		b.WriteString(" through the shell tool. Use ")
+		what := strings.Join(cfg.Intercepted(), ", ")
+		if all {
+			what = "anything but " + host
+		}
+		b.WriteString("Do not run " + what + " through the shell tool. Use ")
 		b.WriteString(runTool)
 		b.WriteString(", or the shell form `boxer run -c '<command>'`. ")
 	case "off":
 		b.WriteString("Sandboxing is currently off; commands run on the host. ")
 	}
-	b.WriteString(strings.Join(cfg.Passthrough, ", "))
-	b.WriteString(" run on the host on their own; a line that also runs one of the programs above runs whole in the sandbox.\n")
+	if cfg.Mode != "off" && host != "" {
+		b.WriteString(host + " run on the host, with the person's logins, also in the middle of a line. ")
+	}
+	if all && cfg.Mode != "off" {
+		b.WriteString("The sandbox sees the worktree and nothing else of the host: keep scratch files in the worktree or make them with a shell command, " +
+			"because /tmp there is not the host's /tmp. ")
+	}
+	b.WriteString("\n")
 	// Named tasks are the deterministic path, so the brief has to name them: an agent that never
 	// reads the skill still learns them here, and a task is the one command whose spelling the
 	// repository guarantees.

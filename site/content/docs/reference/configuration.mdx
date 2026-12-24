@@ -24,7 +24,7 @@ Every key is optional. `boxer doctor` prints each resolved value and the file or
 from.
 
 Some keys are fixed when the sandbox is created: `image`, `build`, `smolfile`, `network.mode`,
-`network.allow_hosts`, `network.dns`, `network.ports`, `mounts`, `volumes`, `mount_at`, `cpus`
+`network.allow_hosts`, `network.dns`, `network.ports`, `mounts`, `volumes`, `mount_at`, `sandbox_git`, `cpus`
 and `memory`. Changing one does not change a sandbox that already exists. `up`, `run` and
 `status` print a `boxer: warning:` naming each one that changed, and `boxer up --recreate` applies
 them. An edit to `build`'s Dockerfile is named as `build`, since the sandbox still runs the image
@@ -187,8 +187,12 @@ install directory runs in the sandbox with its language: `node_modules/.bin/` wi
 `.venv/bin/` and `venv/bin/` with `python`, `vendor/bin/` with `php`. `passthrough` matches exact names only. List names, not paths: letters, digits, `.`,
 `_`, `+` and `-`, the same rule for `intercept_also` and `passthrough`.
 
-boxer reads the whole line the way a shell would, and wraps it whole when any program in it
-matches. That includes:
+boxer reads the whole line the way a shell would. When a program in it matches, that part goes to the
+sandbox, and a `passthrough` program on the same line stays on the host exactly as it was typed:
+`npm test && git push` becomes `boxer run -c 'npm test' && git push`. The parts keep the order, the exit
+status and the variables they had. A line boxer cannot take apart without changing its meaning, such as
+a loop that runs both kinds, goes to the sandbox whole when it needs nothing from the host, and is
+refused, with its parts named, when it does. The programs boxer finds include:
 
 - every command joined by `&&`, `||`, `;`, `|`, `&` or a newline
 - commands inside `$(...)`, backticks and `<(...)`, even in double quotes
@@ -237,7 +241,7 @@ black .` runs on the host; `poetry run python` runs in the sandbox. On a harness
 hook, an intercepted program a runner starts is refused, since a PATH shim never sees it.
 
 boxer does not read git's own configuration files or hooks. A repository's `.git/config` and
-`.git/hooks` run on the host with git. A script run by path (`bash build.sh`,
+`.git/hooks` run on the host with git, unless [`sandbox_git`](#sandbox_git) is on. A script run by path (`bash build.sh`,
 `./build.sh`) is one program, its own name, and boxer does not read inside it: add the script's
 name, or intercept the tools it calls through PATH shims (`enforcement = "both"`, the default, once
 `boxer shim install` has written them and they are on the harness's `PATH`). Task runners that run
@@ -426,6 +430,36 @@ subdirectory. With `integration = "inside"` the worktree is mounted at its host 
 mount_at = "/src"
 ```
 
+`"host"` mounts it at the path it has on this machine, so an absolute path in a command, an error message
+or a stack trace means the same on both sides. A path that breaks the rules above, such as one with a
+space in it, falls back to `/workspace` with a warning.
+
+### `sandbox_git`
+
+`bool`, default `false`. Env `BOXER_SANDBOX_GIT`. `boxer init` turns it on.
+
+Makes git work in the sandbox, and runs the repository's git hooks there.
+
+A linked worktree's `.git` is a file that names a directory in the main repository, which the sandbox does
+not have, so git there says `not a git repository`. With this on, the sandbox gets a stand-in for that
+directory: a copy of the refs and hooks, git settings with no login in them, and the real objects read-only.
+It can commit, tag, stash and rebase. What it makes is brought back while the command runs and when it ends:
+objects are checked against their names first, nothing is deleted from your repository, and a branch that
+also moved on the host, or is checked out in another worktree, is left alone, with the sandbox's commit kept
+under `refs/boxer/`. `image_setup` has to install git where the image has none.
+
+`git commit`, `git push` and the rest that an agent types still run on the host, with your logins and
+signing keys. The hooks they start (`pre-commit`, `commit-msg`, `pre-push` and the others) run in the
+sandbox, husky's and pre-commit's included. Three cases stay on the host: hooks git-lfs installed, which
+need your login; your own hooks, from a `core.hooksPath` outside the repository; and all of them on Grok,
+Copilot, Kimi Code and DSH, which give boxer no way to set the command's environment.
+`post-index-change` and `reference-transaction` hooks do not run for an agent's git.
+
+If something in the sandbox changes which programs git on the host would run, with a `core.sshCommand` in
+`.git/config` for one, the agent's next `git` or `gh` command is refused until you run `boxer trust`.
+
+It has no effect in a repository that keeps its refs in a reftable. boxer says so.
+
 ### `mounts`
 
 `[]string`, default `[]`.
@@ -550,9 +584,10 @@ See [environment](/docs/configure/environment) for when to use each.
 
 `[]string`, default `[]`.
 
-Commands that change the image, run in the guest as root, once per sandbox (on smolvm, once per host). On smolvm the result is
-saved in the environment [pack](/docs/concepts/scopes-and-packs#packs), so the next worktree skips
-them. A failure is `SETUP_FAILED`.
+Commands that change the image, run in the guest as root. The result is kept, so the next worktree
+skips them: in the environment [pack](/docs/concepts/scopes-and-packs#packs) on smolvm, and as an image
+(`boxer_env:<hash>`) on docker and podman. On unkernel and Apple `container`, in inside mode, and
+with [`build`](#build) on docker and podman, they run once per sandbox. A failure is `SETUP_FAILED`.
 
 ```toml
 image_setup = ["apt-get update && apt-get install -y build-essential"]
@@ -573,6 +608,39 @@ with cause `INTERRUPTED`, and the `setup` runs again on the next command.
 ```toml
 setup = ["npm ci"]
 ```
+
+### `setup_inputs`
+
+`[]string`, default `[]`.
+
+The tracked files the result of `setup` depends on, as globs from the top of the worktree. `"*"` is every
+tracked file. When a new worktree's copies of them are the same as those of a worktree where `setup` has
+run, boxer clones what `setup` made there and skips `setup`. The clone shares its disk blocks with the
+original until one of them changes.
+
+```toml
+setup        = ["npm ci"]
+setup_inputs = ["**/package.json", "package-lock.json", ".npmrc"]
+```
+
+If a package runs a script of your repository on install (`postinstall: prisma generate`), name the files
+that script reads too, or use `["*"]`. A list that leaves one out gives a worktree an old result.
+[`boxer init`](/docs/reference/cli#boxer-init) looks at your `package.json` files and picks the narrow list or `["*"]`.
+
+What is kept is everything git does not track that `setup` added, and what it wrote to empty
+[`volumes`](#volumes). Stop a database at the end of `setup`, so its files are complete. The key also has
+`setup` itself, the image, `image_setup`, `env`, `mounts`, `user` and the backend. With [`build`](#build), the text of
+the Dockerfile counts, and not the files it copies: name those too.
+
+A result is kept only when nobody else can have changed it: the first time `setup` runs in a worktree, with
+no file changed or added, at a commit that is in the default branch (`origin/HEAD`, or what the main checkout is on
+when there is no remote). It is cloned only into a worktree that has none of those files yet. Otherwise
+`setup` runs as usual, and boxer prints `the next worktree runs setup again:` with the reason.
+
+It needs a filesystem that clones: APFS on macOS, btrfs or XFS on Linux. On ext4 `setup` always runs. A
+result that names its own worktree, such as a Python `.venv` with `mount_at = "host"`, is not kept.
+`boxer gc` keeps the three newest results of each repository, for 14 days after their last use.
+`boxer up --rebuild` drops this one.
 
 ### `start`
 
@@ -724,7 +792,7 @@ error, so one `boxer.toml` works on every backend.
 
 | Preset | Hosts |
 | --- | --- |
-| `alpine` | `dl-cdn.alpinelinux.org` |
+| `alpine` | `dl-cdn.alpinelinux.org`, `cdn.alpinelinux.org` |
 | `crates` | `crates.io`, `index.crates.io`, `static.crates.io` |
 | `debian` | `deb.debian.org`, `security.debian.org` |
 | `github` | `github.com`, `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com` |
@@ -1139,6 +1207,7 @@ A variable set to the empty string is treated as unset, so `BOXER_BACKEND= boxer
 | `BOXER_IMAGE` | `image` |
 | `BOXER_SMOLFILE` | `smolfile` |
 | `BOXER_MOUNT_AT` | `mount_at` |
+| `BOXER_SANDBOX_GIT` | `sandbox_git` (a boolean) |
 | `BOXER_CPUS` | `cpus` (an integer) |
 | `BOXER_MEMORY` | `memory` |
 | `BOXER_NETWORK_MODE` | `network.mode` |
@@ -1150,7 +1219,7 @@ A value that does not parse as its type is an error that names the variable, as 
 `boxer.toml` is. `BOXER_URLS` holding a port map, which boxer sets inside the guest, is not read as
 this setting. A command line an agent runs may not set the ones that change what a command may
 reach (`BOXER_BACKEND`, `BOXER_ISOLATION`, `BOXER_INTEGRATION`, `BOXER_MODE`, `BOXER_ENFORCEMENT`,
-`BOXER_ON_SANDBOX_UNAVAILABLE`, `BOXER_SMOLFILE`, `BOXER_NETWORK_MODE`, `BOXER_URLS`, and
+`BOXER_ON_SANDBOX_UNAVAILABLE`, `BOXER_SMOLFILE`, `BOXER_NETWORK_MODE`, `BOXER_URLS`, `BOXER_SANDBOX_GIT`, and
 `BOXER_TRUST`): the hook refuses it. Set them in the harness's environment before it starts.
 Variables with no key are listed in the
 [CLI reference](/docs/reference/cli#environment-variables).

@@ -269,7 +269,16 @@ type Config struct {
 	// onCreateCommand and postCreateCommand.
 	ImageSetup []string `toml:"image_setup"`
 	Setup      []string `toml:"setup"`
-	MountAt    string   `toml:"mount_at"`
+	// SetupInputs are the tracked files setup's result depends on, as git globs from the top of the
+	// worktree; "*" is every one. A worktree whose copies are the same as an earlier one's gets that
+	// one's result instead of running setup. See internal/box/reuse.go.
+	SetupInputs []string `toml:"setup_inputs"`
+	// MountAt is where the worktree appears in the guest: a path, or "host" for the path it has on
+	// this machine, so a line that names one means the same on both sides.
+	MountAt string `toml:"mount_at"`
+	// SandboxGit makes git work in the sandbox of a linked worktree, whose repository is outside the
+	// mount, and runs the repository's git hooks in the sandbox. See internal/box/gitdir.go.
+	SandboxGit bool `toml:"sandbox_git"`
 	// Env is set in the guest for every command. It is the project's own configuration, so it is
 	// baked into the environment pack; anything secret belongs in Secrets or EnvPassthrough, which
 	// are read from the host at run time and never snapshotted.
@@ -818,7 +827,14 @@ var envKeys = map[string]func(c *Config, v string) error{
 	"BOXER_IMAGE":                  func(c *Config, v string) error { c.Image = v; return nil },
 	"BOXER_SMOLFILE":               func(c *Config, v string) error { c.Smolfile = v; return nil },
 	"BOXER_MOUNT_AT":               func(c *Config, v string) error { c.MountAt = v; return nil },
-	"BOXER_MEMORY":                 func(c *Config, v string) error { c.Memory = v; return nil },
+	"BOXER_SANDBOX_GIT": func(c *Config, v string) error {
+		b, err := strconv.ParseBool(v)
+		if err == nil {
+			c.SandboxGit = b
+		}
+		return err
+	},
+	"BOXER_MEMORY": func(c *Config, v string) error { c.Memory = v; return nil },
 	"BOXER_CPUS": func(c *Config, v string) error {
 		n, err := strconv.Atoi(v)
 		if err == nil {
@@ -1124,6 +1140,11 @@ func (c Config) Validate() error {
 			return fmt.Errorf("network.allow_presets contains %q; allowed: %s", p, strings.Join(PresetNames(), " | "))
 		}
 	}
+	for _, v := range c.SetupInputs {
+		if v == "" || strings.HasPrefix(v, "/") || slices.Contains(strings.Split(v, "/"), "..") {
+			return fmt.Errorf("setup_inputs entry %q: want a path or glob from the top of the worktree, such as \"**/package.json\", or \"*\" for every tracked file", v)
+		}
+	}
 	seen := map[string]bool{}
 	for _, v := range c.Volumes {
 		name, guest, ok := strings.Cut(v, ":")
@@ -1185,8 +1206,8 @@ func (c Config) Validate() error {
 	}
 	// The path reaches the guest's shell unquoted, and `/` or a `..` would mount the worktree
 	// over the guest's own files.
-	if !mountable(c.MountAt) {
-		return fmt.Errorf("mount_at = %q; want an absolute guest path below / made of letters, digits, '.', '_', '-' and '/', such as /workspace", c.MountAt)
+	if c.MountAt != HostPath && !Mountable(c.MountAt) {
+		return fmt.Errorf("mount_at = %q; want \"host\", or an absolute guest path below / made of letters, digits, '.', '_', '-' and '/', such as /workspace", c.MountAt)
 	}
 	for k := range c.Env {
 		if !envName.MatchString(k) {
@@ -1225,9 +1246,12 @@ var (
 	mountPath = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
 )
 
-// mountable is a guest path the worktree can be mounted at: absolute, below /, already clean, and
+// HostPath is the mount_at that puts the worktree at the path it has on this machine.
+const HostPath = "host"
+
+// Mountable is a guest path the worktree can be mounted at: absolute, below /, already clean, and
 // nothing a shell would read as more than a word.
-func mountable(p string) bool { return mountPath.MatchString(p) && path.Clean(p) == p }
+func Mountable(p string) bool { return mountPath.MatchString(p) && path.Clean(p) == p }
 
 var userName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$`)
 

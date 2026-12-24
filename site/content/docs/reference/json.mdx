@@ -24,6 +24,7 @@ Either form prints one indented JSON document on stdout. These commands have a J
 | [`integrations`](#boxer-integrations---json) | An array of integrations |
 | [`brief`](#boxer-brief---json) | An object |
 | [`tasks`](#boxer-tasks---json) | An array of tasks |
+| [`verify`](#boxer-verify---json) | An object |
 | [`pack ls`](#boxer-pack-ls---json) | An array of packs |
 | [`logs`](#boxer-logs---json) | An array of [events](/docs/reference/events#shape) |
 | [`doctor`](#boxer-doctor---json) | An object |
@@ -174,7 +175,8 @@ only on a row that failed. A pack row has `pack` (its path), `bytes`, `reason`,
 volumes they are), `reason`, `deleted` and `error`, with the sandbox fields empty. A leftover row has
 `leftover`, `reason` and `deleted`, with the sandbox fields empty: a smolvm pack machine whose
 `pack create` was killed (`pack-<pid>-<time>`), or a smolvm boot process still running for a
-machine that was deleted (`smolvm boot process <pid>`). Neither appears in `ls`. A build-tag row has `tag`, `reason` and `deleted`, with the sandbox fields empty. A sandbox that
+machine that was deleted (`smolvm boot process <pid>`). Neither appears in `ls`. A build-tag row has `tag`, `reason` and `deleted`, with the sandbox fields empty, and so has the image of
+an `image_setup` nothing uses. A row with `setups` says how many kept results of `setup` went. A sandbox that
 [`idle_action = "stop"`](/docs/reference/configuration#idle_action) stopped has `stopped: true` and
 `deleted: false`. Under `--dry-run`, `deleted` and `stopped` are `false`.
 
@@ -229,6 +231,26 @@ An array, one object per integration:
 
 An array of `{ name, command, description, junit, timeout }`, sorted by name. Empty fields are
 omitted.
+
+## `boxer verify --json`
+
+The receipt, also saved under `$XDG_STATE_HOME/boxer/receipts`.
+
+| Field | |
+| --- | --- |
+| `version` | `1` |
+| `result` | `pass`, `fail` (a task failed), `conflict` (the merge has conflicts) or `error` (boxer could not run the tasks) |
+| `commit` | The commit, in full |
+| `with` | `{ ref, commit }` of what `--with` merged in. Omitted without it |
+| `tasks` | An array of `{ name, command, exit, seconds, tests }`. `tests` is the [test summary](#run-record), omitted without reports |
+| `conflicts` | The files that conflict. Omitted when none do |
+| `error` | Why the tasks could not run |
+| `held_back` | A warning naming the commit's settings that did not take effect, because they are not [approved](/docs/reference/cli#boxer-trust) |
+| `backend`, `image`, `image_id` | What it ran in. `image_id` is on docker and podman only |
+| `platform` | The machine's, such as `darwin/arm64` |
+| `boxer`, `started`, `seconds` | boxer's version, when it started (UTC) and how long it took |
+
+The receipt is not signed: it is the word of the machine that ran it.
 
 ## `boxer pack ls --json`
 

@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-24
+
+1.5.0 was never published, so this release also carries everything under 1.5.0 below. It adds to stable
+contracts, so it is a minor release under [docs/release.md](docs/release.md). Upgrading from 1.4.2: run
+`boxer trust` once in each repository (or `boxer trust --repo`; in CI, `BOXER_TRUST=1`), run
+`boxer install opencode` again if you use OpenCode, and `boxer up --recreate` where a second harness is
+to run inside the same sandbox.
+
 ### Added
 - **unkernel backend (experimental).** `backend = "unkernel"` runs each sandbox on a Linux kernel
   compiled to WebAssembly, in a Node process: a kernel per sandbox and the egress allowlist, with no
@@ -19,7 +27,34 @@ All notable changes to this project are documented here. The format follows
   of the project's tools still run on the host.
 - `install.sh` checks the release's signature when `cosign` is on `PATH`.
 
+- **Lines that mix both sides are taken apart.** `npm test && git commit -m x && git push` used to go
+  to the sandbox whole and fail at the first `git`. Now `npm test` runs in the sandbox and git on the host,
+  as typed, so the harness's own rules still apply to it. A line that cannot be divided safely is refused
+  with its parts named, or stays whole when it needs nothing from the host.
+- `sandbox_git`: git works in a linked worktree's sandbox, what it commits comes back, and the
+  repository's git hooks run in the sandbox instead of on the host.
+- `mount_at = "host"` mounts the worktree at the path it has on this machine.
+- A command that fails for want of a program or file that is only on this machine says so, with a fix.
+- **`setup_inputs`: a new worktree starts in under a second.** boxer clones what `setup` made in an earlier
+  worktree with the same inputs, copy-on-write, and skips `setup`. With 350 MB of `node_modules`, `up` went
+  from 11.4 to 0.4 s on docker and from 25.1 to 0.65 s on smolvm. `boxer init` writes it.
+- docker and podman keep the result of `image_setup` as an image, so it runs once per host, as on smolvm.
+- **A harness that stops calling boxer's hooks is noticed.** Its MCP server warns the model, and `status` and
+  `doctor` warn you, instead of commands running on the host in silence. A nightly job runs the newest release of
+  seven harnesses against boxer.
+- `boxer init` sets a minimum age of three days for new releases in npm projects.
+- **`boxer verify` runs the tests on the commit, not on the agent's worktree.** In a new worktree and sandbox, both
+  removed after; `--with origin/main` tests what merging would give. It keeps a receipt, and `--markdown` prints it
+  for a pull request.
+- **`boxer trust --repo`** approves the configuration for every worktree that starts from the default branch. Until
+  now each new worktree waited for a `boxer trust` of its own.
+- `boxer init` writes a `test` task when the project names its tests.
+- `boxer install paradev` and `boxer install codex-app` have those apps create the sandbox with a worktree and
+  remove it with the worktree.
+
 ### Changed
+- `boxer init` writes `intercept = ["*"]`, `mount_at = "host"` and `sandbox_git = true`: everything but
+  `git`, `gh` and `ssh` runs in the sandbox. Existing configurations are not changed.
 - **Inside mode mounts only the harness it launches.** A sandbox made for one harness refuses another
   with cause `HARNESS_NOT_MOUNTED` and `fix: boxer up --recreate`, where it used to hold every
   installed harness's credentials.
@@ -31,6 +66,16 @@ All notable changes to this project are documented here. The format follows
 - Built with Go 1.26.12, which clears three standard-library vulnerabilities that `govulncheck` reports.
 
 ### Fixed
+- **Several worktrees starting at once on smolvm could fail with `CREATE_FAILED`**, about one in five when each was
+  the first to use a cached environment. boxer now waits and tries again.
+- **A worktree deleted and made again at the same path kept a dead sandbox.** Every command in it failed, and
+  `boxer up` said it was running. It now gets a new one.
+- **Alpine 3.25 images could install nothing on smolvm.** They fetch from `cdn.alpinelinux.org`, which the
+  `alpine` preset left out.
+- `boxer install all git` and `boxer install conductor claude-code` left out all but the first name.
+- **A run right after another could read old files.** For up to 60 ms on smolvm and on docker for Mac, and
+  up to a second on unkernel and Apple `container`, the sandbox still saw a file as it was before the host
+  changed it. A run that follows another within that time now waits it out, or drops the cache.
 - **OpenCode 2 ran every command on the host.** It does not load plugins written for OpenCode 1, and
   says so only in its log. The plugin now works in both. Run `boxer install opencode` again;
   `doctor` warns about the old file.
@@ -45,6 +90,7 @@ All notable changes to this project are documented here. The format follows
 - An allowed host that did not resolve during `up` stayed unreachable for the sandbox's life. boxer
   retries it, and says which hosts were left out.
 - yarn's cache was mounted where yarn does not look for it.
+- Messages from `prep` and from creating a sandbox could garble each other in what the MCP server returns.
 
 ## [1.5.0] - 2026-10-08
 

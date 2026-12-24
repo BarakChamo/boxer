@@ -22,6 +22,9 @@ import (
 // LabelPrefix marks machines boxer owns.
 const LabelPrefix = "boxer."
 
+// ImageLabel is the configured image of a machine created from a commit of it.
+const ImageLabel = LabelPrefix + "image"
+
 // InsideEnv is set in every guest process boxer starts. When boxer itself, or a harness that an
 // orchestrator launched inside the guest, sees it, there is nothing further to sandbox: hooks go
 // silent and `boxer run` executes directly. This is what stops two layers of boxer (an

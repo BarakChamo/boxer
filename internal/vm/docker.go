@@ -3,8 +3,10 @@ package vm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -60,7 +62,18 @@ func (d Docker) Declare() Caps {
 		ProvesOwnership: true, // docker carries and reports labels
 		// shortcut: podman words a stopped container its own way, measure it before adding it here
 		ExecRefuses: filepath.Base(d.Bin) == "docker",
+		Stale:       sharedStale(),
 	}
+}
+
+// sharedStale is Caps.Stale for containers. On macOS they are in a VM that sees the worktree through
+// virtiofs, and OrbStack's read a file the host had just made longer cut off at its old length, for less
+// than 50 ms. On Linux a bind mount is the same file.
+func sharedStale() time.Duration {
+	if runtime.GOOS == "darwin" {
+		return 60 * time.Millisecond
+	}
+	return 0
 }
 
 func (d Docker) Version() (string, error) {
@@ -110,6 +123,11 @@ func (in dockerInspect) machine() Machine {
 	}
 	if t, err := time.Parse(time.RFC3339Nano, in.Created); err == nil {
 		m.CreatedAt = t.Unix()
+	}
+	// Commit blanks what the image would hand on from the sandbox it was made of.
+	maps.DeleteFunc(m.Labels, func(k, v string) bool { return v == "" && strings.HasPrefix(k, LabelPrefix) })
+	if image := m.Labels[ImageLabel]; image != "" {
+		m.Image = image
 	}
 	return m
 }
@@ -302,6 +320,32 @@ func (d Docker) Pull(image string) error {
 		return nil
 	}
 	_, err := d.output("pull", image)
+	return err
+}
+
+// ImageID is the id of an image that is here already.
+func (d Docker) ImageID(ref string) string {
+	id, err := d.output("image", "inspect", "--format", "{{.Id}}", ref)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(id)
+}
+
+// Commit makes an image of the container's filesystem. An image hands its labels to every container
+// made from it, and these say whose sandbox it is and which ports it has, so they are blanked.
+func (d Docker) Commit(name, tag string) error {
+	m, ok, err := d.Status(name)
+	if err != nil || !ok {
+		return errors.Join(err, ErrNotFound)
+	}
+	args := []string{"commit"}
+	for k := range m.Labels {
+		if strings.HasPrefix(k, LabelPrefix) {
+			args = append(args, "--change", "LABEL "+k+"=")
+		}
+	}
+	_, err = d.output(append(args, name, tag)...)
 	return err
 }
 

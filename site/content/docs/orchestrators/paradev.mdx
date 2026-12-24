@@ -1,0 +1,37 @@
+---
+title: Paradev
+description: Have Paradev (formerly Superset) create a sandbox with each workspace and remove it with the workspace.
+---
+
+Paradev, formerly Superset, runs each agent in its own git worktree. It runs your
+repository's commands when it creates a workspace and before it deletes one.
+
+```sh
+boxer install claude-code        # or the agents you use
+boxer install paradev
+boxer trust --repo               # approve boxer.toml for new workspaces too
+git add .claude .mcp.json .paradev && git commit -m "Run agent commands in boxer"
+```
+
+`boxer install paradev` writes:
+
+```json title=".paradev/config.json"
+{
+  "setup": ["boxer up"],
+  "teardown": ["boxer down"]
+}
+```
+
+Paradev starts the agent while setup runs. To have the sandbox ready first, turn on
+**Settings > Experimental > Wait for workspace setup before starting agents**. Without it, the
+agent's first command waits for the sandbox instead.
+
+If your repository already has a `config.json` there, boxer leaves it alone. Add `boxer up` as the first
+setup command and `boxer down` as the last teardown command.
+
+<Callout>
+`boxer down` keeps named [volumes](/docs/reference/configuration#volumes). A repository that has only
+the older `.superset` folder gets the file there.
+</Callout>
+
+The file's format is tested. boxer has not been run in the Paradev app itself.

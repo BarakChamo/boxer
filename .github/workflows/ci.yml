@@ -26,6 +26,9 @@ jobs:
       - run: go vet ./...
       - name: Dependencies are tidy
         run: go mod tidy -diff
+      - name: A temporary directory that can clone files
+        if: runner.os == 'Linux'
+        run: ./scripts/clone-tmpdir.sh
       - name: Tests with the race detector and coverage
         run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
       - name: Coverage floor

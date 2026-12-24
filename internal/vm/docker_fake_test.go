@@ -258,3 +258,26 @@ func TestAContainerIsMadeWithLimits(t *testing.T) {
 		t.Fatalf("no limits:\n%s", s)
 	}
 }
+
+// An image hands its labels to the containers made from it, and boxer's say whose a sandbox is and which
+// port it has. The next sandbox made from a cached image_setup must not start with the first one's.
+func TestACommittedImageCarriesNoSandboxsLabels(t *testing.T) {
+	dir := t.TempDir()
+	bin, log := filepath.Join(dir, "docker"), filepath.Join(dir, "log")
+	script := "#!/bin/sh\necho \"$@\" >> " + log + "\n" + `[ "$1" = inspect ] && echo '[{"Name":"/sb-1","State":{"Status":"running"},"Config":{"Image":"boxer_env:x","Labels":{"boxer.port.3000":"4001","boxer.session":"","maintainer":"","boxer.image":"node:24"}}}]'` + "\nexit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := vm.NewDocker(bin)
+	if err := d.Commit("sb-1", "boxer_env:y"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	if !strings.Contains(string(b), "--change LABEL boxer.port.3000=") || strings.Contains(string(b), "maintainer=") || !strings.Contains(string(b), "sb-1 boxer_env:y") {
+		t.Errorf("%s", b)
+	}
+	m, _, err := d.Status("sb-1")
+	if _, blank := m.Labels["boxer.session"]; err != nil || blank || m.Image != "node:24" {
+		t.Errorf("%+v %v", m, err)
+	}
+}

@@ -220,3 +220,38 @@ func TestShimsKeepSandboxingForAHarnessThatReliesOnThem(t *testing.T) {
 		t.Fatalf("the shim must still sandbox:\n%s", b)
 	}
 }
+
+// Only the first name was looked at when it was not a harness: `install codex-app paradev` left paradev
+// out without a word, and `install all git` left out git.
+func TestInstallTakesHarnessesAndOrchestratorsTogether(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	files := []string{".codex/hooks.json", ".codex/environments/environment.toml", ".paradev/config.json", ".git/hooks/post-checkout"}
+	there := func() (n int) {
+		for _, f := range files {
+			if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+				n++
+			}
+		}
+		return n
+	}
+	names := []string{"codex-app", "all", "paradev", "git"}
+	if code, out := call(t, nil, append([]string{"install"}, names...)...); code != 0 || there() != len(files) {
+		t.Fatalf("%d, %d files\n%s", code, there(), out)
+	}
+	if code, out := call(t, nil, append([]string{"uninstall"}, names...)...); code != 0 || there() != 0 {
+		t.Fatalf("%d, %d files\n%s", code, there(), out)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".paradev"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".paradev/config.json"), []byte(`{"setup":["mine"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := call(t, nil, append([]string{"install"}, names...)...); code != 1 || there() != 1 {
+		t.Fatalf("a refusal left files: %d, %d files\n%s", code, there(), out)
+	}
+	if code, _ := call(t, nil, "install", "codex", "git", "--user"); code != 2 {
+		t.Error("git has no user layer, wherever it is named")
+	}
+}

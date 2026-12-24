@@ -49,7 +49,22 @@ func programs(cmd string, depth int) (progs []string, ok bool) {
 // the text of every command substitution separately, to be read as commands of their own.
 // Redirections and their targets are dropped. ok is false for an unterminated quote or
 // substitution.
-func lex(cmd string) (cmds [][]string, subs []string, ok bool) {
+func lex(cmd string) (cmds [][]string, subs []string, ok bool) { return lexOps(cmd, nil) }
+
+// op is an operator lex ended a command at: the rune it is, how many commands came before it, and
+// whether it is the newline after a here-document's body.
+type op struct {
+	at, cmds int
+	heredoc  bool
+}
+
+// lexOps is lex that also records, in ops, each operator outside quotes and substitutions.
+func lexOps(cmd string, ops *[]op) (cmds [][]string, subs []string, ok bool) {
+	note := func(o op) {
+		if ops != nil {
+			*ops = append(*ops, o)
+		}
+	}
 	var words []string
 	var word strings.Builder
 	inWord := false
@@ -229,6 +244,7 @@ func lex(cmd string) (cmds [][]string, subs []string, ok bool) {
 				i = end
 			}
 			pending = nil
+			note(op{i, len(cmds), true})
 		case c == '(' && !inWord && i+1 < len(r) && r[i+1] == '(':
 			// An arithmetic command, `(( ... ))`: an expression, read only for substitutions.
 			j := matchArith(r, i)
@@ -250,6 +266,7 @@ func lex(cmd string) (cmds [][]string, subs []string, ok bool) {
 			flushCmd()
 		case c == ';' || c == '&' || c == '|' || c == '\n' || c == '(' || c == ')':
 			flushCmd()
+			note(op{i, len(cmds), false})
 		case c == ' ' || c == '\t':
 			// Not \r: every shell keeps it in the word, so `a\r#$(npm i)` has no comment in it.
 			flushWord()
@@ -1411,6 +1428,12 @@ func gitSetting(key, val string, depth int) ([]string, bool) {
 		return programs(strings.TrimPrefix(val, "!"), depth+1)
 	}
 	return nil, false
+}
+
+// GitRuns reports whether a setting in a repository's config names something git would run, or may.
+func GitRuns(key, val string) bool {
+	progs, ok := gitSetting(key, val, 0)
+	return !ok || len(progs) > 0
 }
 
 // gitTakes are git's options before the subcommand that take a value as the next word, and

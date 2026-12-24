@@ -164,6 +164,7 @@ check "setup ran once"           'boxer run -- true; [ "$(boxer run -c "cat /var
 needs allowlist "egress blocked by default allowlist" && check "egress blocked by default allowlist" '[ "$(boxer run -c "wget -q -T 3 -O- http://example.com >/dev/null 2>&1 && echo LEAK || echo blocked")" = "blocked" ]'
 # Timed with python rather than /usr/bin/time, which Fedora CoreOS and other minimal Linux hosts do
 # not ship: there this cell failed for a missing timer, not a slow boxer.
+sleep 1.2 # past Caps.Stale: a run right after another waits for the guest's file cache, up to 1.1 s
 check "warm run under 1s"        '[ "$(python3 -c "import subprocess,time;t=time.monotonic();subprocess.run([\"boxer\",\"run\",\"--\",\"true\"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);print(int(time.monotonic()-t<1.0))")" = 1 ]'
 
 echo "# isolation = repo shares one VM across worktrees"

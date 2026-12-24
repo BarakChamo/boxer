@@ -63,8 +63,9 @@ next `setup` undoes it. A file git does not track, such as
 Ruby and JVM lockfiles win over a `package.json` kept for assets. The default `intercept` list
 covers Node, Python, Rust, Go and make. For Ruby or Java, add your tools with `intercept_also`,
 which keeps the default list: `intercept_also = ["ruby", "bundle", "rails", "rake", "rspec"]`, or
-`["gradle", "mvn", "java"]`, which cover `./gradlew` and `./mvnw` too. `boxer init` writes the line
-and `boxer doctor` prints it for your project, PHP, Elixir and .NET included.
+`["gradle", "mvn", "java"]`, which cover `./gradlew` and `./mvnw` too. `boxer doctor` prints the line
+for your project, PHP, Elixir and .NET included. A `boxer.toml` that `boxer init` wrote sends every
+command, and needs none of this.
 
 pnpm needs `corepack enable` in `image_setup`, since the node image does not ship it enabled.
 

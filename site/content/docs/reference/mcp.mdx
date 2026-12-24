@@ -65,6 +65,14 @@ forwarded guest port, fixed or `auto:`, with its [URL](/docs/configure/urls), el
 forwards until `boxer up --recreate`. When no
 sandbox exists yet it says so and names the image it would boot.
 
+### When the harness's hooks are silent
+
+A harness can update and stop calling boxer's hooks without an error, and its shell commands then run on the
+host. The server knows which harness started it, from `--harness` or the client's name. If none of that harness's hooks has
+run in this session when the model first calls a tool, the result starts with a `boxer: warning:` that says so and
+tells the model to use `boxer_run` for every command. The next session's instructions carry the same warning, and so do
+`boxer status` and `boxer doctor`, until a hook runs again. Harnesses with no session-start hook, such as Copilot, are not covered.
+
 ### How `cwd` is interpreted
 
 A client may pass a host path or a guest path. boxer accepts both:

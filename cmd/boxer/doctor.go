@@ -274,6 +274,10 @@ func collectDoctor(e *box.Env, resolveErr error) *doctorReport {
 	if w := loginShellDemotesShims(e); w != "" {
 		r.Warnings = append(r.Warnings, w)
 	}
+	for _, q := range hook.QuietHarnesses(e) {
+		name, _, _ := strings.Cut(q, " ")
+		r.Warnings = append(r.Warnings, q+": "+hook.QuietFix(name))
+	}
 	r.Signals = hook.Signals(e.Cfg.Isolation, install.GitInstalled(e.Scope.Root))
 	// Installed content is published verbatim and never edited afterwards, so the drift check is
 	// a comparison against this binary's own copy.

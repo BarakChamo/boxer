@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -164,7 +166,8 @@ func TestAMissingProgramIsOneLine(t *testing.T) {
 	e, _ := lifecycleEnv(t, "")
 	var out, errb bytes.Buffer
 	code, err := e.Run([]string{"ghostprog"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb})
-	if err != nil || code != 127 || errb.String() != "boxer: ghostprog: command not found in the sandbox\n" {
+	if err != nil || code != 127 || !strings.HasPrefix(errb.String(), "boxer: ghostprog: command not found in the sandbox\nboxer: ghostprog is installed on this machine") ||
+		strings.Contains(errb.String(), "executable file") {
 		t.Fatalf("%d %v %q", code, err, errb.String())
 	}
 	errb.Reset()
@@ -1081,5 +1084,105 @@ func TestAnInterruptedStartEndsBeforeTheSandboxIsDeleted(t *testing.T) {
 	}
 	if _, ok, _ := e.VM.Status(e.Scope.Key); ok {
 		t.Fatal("the sandbox the interrupted call began is still there")
+	}
+}
+
+// A sandbox keeps the directory it mounted. Deleting a worktree and making another at its path left every
+// command there failing, while `boxer up` said the sandbox was running.
+func TestAWorktreeMadeAgainGetsANewSandbox(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	main := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	wt, other := filepath.Join(t.TempDir(), "wt"), filepath.Join(t.TempDir(), "other")
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := scope.GitCommand(main, args...).CombinedOutput(); err != nil {
+			t.Fatal(args, err, string(out))
+		}
+	}
+	ensure := func(dir string, create bool) (*Env, bool, string, error) {
+		t.Helper()
+		e, err := Resolve(dir, "", scope.Identity{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var said strings.Builder
+		e.Stderr = &said
+		created, err := e.Ensure(create, false)
+		return e, created, said.String(), err
+	}
+	git("worktree", "add", "-q", "--detach", wt)
+	git("worktree", "add", "-q", "--detach", other)
+	e, _, _, err := ensure(wt, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, created, _, err := ensure(wt, true); created || err != nil {
+		t.Fatalf("the same worktree: created %v, %v", created, err)
+	}
+	born := dirID(e.Scope.Root)
+	git("worktree", "remove", "--force", wt)
+	git("worktree", "add", "-q", "--detach", wt)
+	if dirID(e.Scope.Root) == born {
+		t.Fatal("the new directory has the old one's identity")
+	}
+	if m, ok, err := c.Status(e.Scope.Key); err != nil || !ok || !e.replaced(m) {
+		t.Fatalf("not noticed: %v %v %+v", ok, err, m.Labels)
+	}
+	// Seen from another worktree, with --scope, it is not that one's to replace.
+	o, err := Resolve(other, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, _, _ := c.Status(e.Scope.Key); o.replaced(m) {
+		t.Error("a sandbox named with --scope would be deleted")
+	}
+	if _, _, _, err := ensure(wt, false); err == nil || !strings.Contains(err.Error(), "NO_SANDBOX") {
+		t.Errorf("without leave to create: %v", err)
+	}
+	if _, created, said, err := ensure(wt, true); !created || err != nil || !strings.Contains(said, "made again") {
+		t.Errorf("created %v, %v\n%s", created, err, said)
+	}
+	if _, created, _, err := ensure(wt, true); created || err != nil {
+		t.Errorf("made again twice: %v %v", created, err)
+	}
+}
+
+// oneAtATime is slow, and notices a second write that arrives during the first.
+type oneAtATime struct {
+	bytes.Buffer
+	busy    sync.Mutex
+	overlap atomic.Bool
+}
+
+func (w *oneAtATime) Write(p []byte) (int, error) {
+	if !w.busy.TryLock() {
+		w.overlap.Store(true)
+		return len(p), nil
+	}
+	defer w.busy.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	return w.Buffer.Write(p)
+}
+
+// prep runs while the sandbox is created and both report what they do. A caller that keeps the messages
+// in a buffer, as the MCP server does, had two goroutines writing to it at once.
+func TestPrepAndCreateTakeTurnsWithTheMessages(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "1")
+	prep := strings.Repeat(`"true",`, 40)
+	e, err := Resolve(vmtest.Repo(t, "min_free_gb = 1000000000\n[prep]\ncommands = ["+prep+"]\n"), "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := &oneAtATime{}
+	e.Stderr = said
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err, said.String())
+	}
+	if said.overlap.Load() || !strings.Contains(said.String(), "not caching") {
+		t.Errorf("two writes at once: %v\n%s", said.overlap.Load(), said.String())
+	}
+	if e.Stderr != said {
+		t.Error("the caller's writer was not given back")
 	}
 }

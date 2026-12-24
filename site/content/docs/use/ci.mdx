@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      BOXER_VERSION: v1.5.0        # pin it; unpinned, the installer asks GitHub's API without a token
+      BOXER_VERSION: v1.6.0        # pin it; unpinned, the installer asks GitHub's API without a token
       BOXER_BACKEND: docker
       BOXER_NETWORK_MODE: "on"
     steps:
@@ -50,6 +50,9 @@ rest in [security](/docs/concepts/security#repository-configuration-is-executabl
 back until someone runs `boxer trust`, which nobody does on a runner. Set `BOXER_TRUST: "1"` in
 `env` to approve it, only for a job whose checkout you would run anyway: a pull request from a
 fork is someone else's configuration.
+
+To check a pull request as it would be after merging, use [`boxer verify`](/docs/use/verify):
+`boxer verify --with origin/main` needs the history, so set `fetch-depth: 0` on the checkout.
 
 ## Read the outcome
 

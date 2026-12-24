@@ -58,7 +58,8 @@ See what is here
   boxer ls [-A] [--pr] [--resources]   sandboxes, their backend, branch, git state and URLs (-A: every backend)
   boxer backends [NAME] [--probe]      which backends are installed and answering; --probe runs a real sandbox
   boxer integrations [add NAME]        harnesses, orchestrators and tools, and whether boxer is wired into each
-                                       add: <harness>, skill (npx skills), plugin (npx plugins), git, conductor
+                                       add: <harness>, skill (npx skills), plugin (npx plugins), git,
+                                       conductor, paradev, codex-app
   boxer url [PORT] | boxer open [PORT] where this worktree's server is, by name when [urls] gives it one
   boxer url --all | boxer open --all  every running sandbox's servers
 
@@ -77,11 +78,13 @@ Run and configure
   boxer gc [--all] [--dry-run]     delete sandboxes whose worktree is gone and stale packs; stop idle
                                    sandboxes (idle_action = "delete" deletes them)
   boxer doctor                     explain the resolved configuration and state
-  boxer trust [--show]             approve this worktree's boxer.toml and devcontainer.json keys that
+  boxer trust [--show | --repo]    approve this worktree's boxer.toml and devcontainer.json keys that
                                    reach the host; --show lists them without approving
   boxer brief [--json]             the agent brief for this checkout: mount, mode, intercept, tasks
   boxer tasks [--json]             the command lines this repository declares in [tasks]
   boxer run --task <name>          run one of them in the sandbox
+  boxer verify [--with <branch>] [commit]   run the verify (or test) task on the commit alone, in a new
+                                   worktree and sandbox, and keep a receipt; --json, --markdown
   boxer run --junit a.xml[,b.xml]  summarise the JUnit reports the command wrote
   boxer fork [--prepare] [--count N]  branch this sandbox into copy-on-write children that
                                    share this worktree, warm, without booting
@@ -99,10 +102,11 @@ Run and configure
                                    published skill and its .well-known index (under the current
                                    directory, not --out), one client's view, or all
   boxer install <harness>|all      write project-level hooks/tool/instruction into this repo
-  boxer uninstall <harness>|all|git|conductor [--user]   remove what install wrote, and only that
+  boxer uninstall <harness>|all|git|conductor|paradev|codex-app [--user]   remove what install wrote, and only that
                                    (the layer orchestrators like T3 Code and Paperclip also load)
   boxer install git                post-checkout hook: boxer up --detach in every new worktree (not in all)
   boxer install conductor          .conductor/settings.toml: harness shims + a setup script that warms the sandbox
+  boxer install paradev|codex-app  the file that has it run boxer up in a new worktree and boxer down before deleting it
   boxer install copilot --user     ~/.copilot hooks, skill and MCP entry (Copilot has no project layer)
   boxer install <harness> --user   write ~/.claude/settings.json or ~/.codex/config.toml hooks
                                    (the files Paperclip seeds its managed harness homes from)
@@ -163,6 +167,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return hook.Run(rest[0], stdin, stdout, stderr, box.Resolve)
+	case "githook":
+		return githookCmd(rest, stdin, stdout, stderr)
 	case "mcp":
 		fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 		harness := fs.String("harness", "", "harness name for [harness.<name>] overrides")
@@ -211,6 +217,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return forkCmd(rest, stdout, stderr)
 	case "trust":
 		return trustCmd(rest, stdout, stderr)
+	case "verify":
+		return verifyCmd(rest, stdout, stderr)
 	case "pack":
 		return packCmd(rest, stdout, stderr)
 	case "capsule":
@@ -518,14 +526,7 @@ func scoped(cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer
 				return 2
 			}
 			chosen = t
-			argv = []string{"sh", "-c", t.Cmd}
-			if len(t.Env) > 0 { // env(1) sets the task's variables in the guest without quoting them into the line
-				pre := []string{"env"}
-				for _, k := range slices.Sorted(maps.Keys(t.Env)) {
-					pre = append(pre, k+"="+t.Env[k])
-				}
-				argv = append(pre, argv...)
-			}
+			argv = taskArgv(t)
 		}
 		if *shellLine != "" {
 			if len(argv) > 0 {
@@ -801,6 +802,10 @@ func statusCmd(e *box.Env, asJSON bool, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	for _, q := range hook.QuietHarnesses(e) {
+		name, _, _ := strings.Cut(q, " ")
+		fmt.Fprintf(stderr, "boxer: warning: %s\nboxer: fix: %s\n", q, hook.QuietFix(name))
+	}
 	img, why := e.Image()
 	s := statusJSON{
 		Scope: e.Scope.Key, Name: e.Scope.Slug(), Isolation: e.Scope.Isolation, Worktree: e.Scope.Root, MountAt: e.MountAt(),
@@ -878,8 +883,10 @@ type gcJSON struct {
 
 	// Leftover is set for a smolvm pack machine or boot process that outlived its machine.
 	Leftover string `json:"leftover,omitempty"`
-	// Tag is set for a build tag no sandbox and no worktree is left to use.
+	// Tag is set for a build tag no sandbox and no worktree is left to use, or a cached image_setup.
 	Tag string `json:"tag,omitempty"`
+	// Setups is how many kept results of setup went.
+	Setups int `json:"setups,omitempty"`
 }
 
 func gcCmd(args []string, stdout, stderr io.Writer) int {
@@ -1081,6 +1088,22 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "%s image %s (%s)\n", map[bool]string{false: "deleted", true: "would delete"}[*dry], tag, row.Reason)
 		}
 	}
+	envIdle := idle
+	if *all {
+		envIdle = time.Nanosecond
+	}
+	for _, tag := range box.SweepEnvImages(envIdle, *dry) {
+		rows = append(rows, gcJSON{Tag: tag, Reason: "cached image_setup, unused", Deleted: !*dry})
+		if !*asJSON {
+			fmt.Fprintf(stdout, "%s image %s (cached image_setup, unused)\n", map[bool]string{false: "deleted", true: "would delete"}[*dry], tag)
+		}
+	}
+	if n := box.SweepSetups(*all, *dry); n > 0 {
+		rows = append(rows, gcJSON{Setups: n, Reason: "kept results of setup, unused", Deleted: !*dry})
+		if !*asJSON {
+			fmt.Fprintf(stdout, "%s %d kept result(s) of setup\n", map[bool]string{false: "deleted", true: "would delete"}[*dry], n)
+		}
+	}
 	// The throwaway machine of a `pack create` that was killed, and a boot process smolvm left
 	// running for a deleted machine: neither shows in any listing, so this is the only place a
 	// person or a script can see them go.
@@ -1160,7 +1183,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		if r.Pack != "" {
 			packs++
 			freed += r.Bytes
-		} else if r.Volumes == "" && r.Leftover == "" && r.Tag == "" && !r.stop {
+		} else if r.Volumes == "" && r.Leftover == "" && r.Tag == "" && r.Setups == 0 && !r.stop {
 			machines++
 		}
 	}
@@ -1444,6 +1467,31 @@ func packageCmd(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// repositoryOnly reports an integration that is configured in a repository and has no user layer.
+func repositoryOnly(name string) bool {
+	_, lifecycle := install.Lifecycles[name]
+	return lifecycle || name == "git" || name == "conductor"
+}
+
+// installNames are the integrations a command line names, with the harnesses `all` stands for.
+func installNames(pos []string, user bool) (names []string) {
+	for _, p := range pos {
+		add := []string{p}
+		if p == "all" {
+			add = []string{"claude-code", "codex", "gemini-cli", "opencode", "grok", "kimi", "dsh", "pi"}
+			if user {
+				add = []string{"claude-code", "codex", "copilot"}
+			}
+		}
+		for _, n := range add {
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
+	}
+	return names
+}
+
 func installCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	user := fs.Bool("user", false, "write the user-level layer (~/.claude/settings.json, ~/.codex/config.toml, ~/.copilot hooks, skill and MCP entry) instead of the project layer")
@@ -1460,10 +1508,10 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: boxer install <harness>|all [--user]   (project layer by default; --user for the files orchestrators seed from)")
 		return 2
 	}
-	// git and conductor are configured per repository and have no user layer; with --user and no
+	// git and the orchestrators are configured per repository and have no user layer; with --user and no
 	// repository, they acted on paths relative to wherever the command ran.
-	if *user && (pos[0] == "git" || pos[0] == "conductor") {
-		fmt.Fprintf(stderr, "boxer install %s has no user layer: run it inside the repository, without --user\n", pos[0])
+	if i := slices.IndexFunc(pos, repositoryOnly); *user && i >= 0 {
+		fmt.Fprintf(stderr, "boxer install %s has no user layer: run it inside the repository, without --user\n", pos[i])
 		return 2
 	}
 	wt, repo := cwdRoot()
@@ -1476,49 +1524,23 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	if pos[0] == "conductor" {
-		r, err := install.Conductor(wt, shim.DefaultDir())
-		if err != nil {
-			fmt.Fprintln(stderr, "boxer install conductor:", err)
-			return 1
-		}
-		fmt.Fprintln(stdout, "conductor:")
-		for _, w := range r.Written {
-			fmt.Fprintf(stdout, "  wrote %s\n", w)
-		}
-		for _, n := range r.Notes {
-			fmt.Fprintf(stdout, "  note: %s\n", n)
-		}
-		return 0
-	}
-	if pos[0] == "git" {
-		r, err := install.Git(repo)
-		if err != nil {
-			fmt.Fprintln(stderr, "boxer install git:", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "git:\n  wrote %s\n", r.Written[0])
-		for _, n := range r.Notes {
-			fmt.Fprintf(stdout, "  note: %s\n", n)
-		}
-		return 0
-	}
-	names := pos
-	if pos[0] == "all" {
-		names = []string{"claude-code", "codex", "gemini-cli", "opencode", "grok", "kimi", "dsh", "pi"}
-		if *user {
-			names = []string{"claude-code", "codex", "copilot"}
-		}
-	}
+	names := installNames(pos, *user)
 	// Every harness or none: a refusal for one puts back the files the ones before it wrote, so
 	// `install all` with one malformed settings file does not leave seven harnesses installed and
 	// an error that reads as if nothing was.
 	var done []install.Result
 	for _, h := range names {
 		var r install.Result
-		if *user {
+		switch _, lifecycle := install.Lifecycles[h]; {
+		case *user:
 			r, err = install.User(h, cfg.ForHarness(h), version())
-		} else {
+		case h == "git":
+			r, err = install.Git(repo)
+		case h == "conductor":
+			r, err = install.Conductor(wt, shim.DefaultDir())
+		case lifecycle:
+			r, err = install.Lifecycle(wt, h)
+		default:
 			r, err = install.Install(h, cfg.ForHarness(h), Version, wt)
 		}
 		if err != nil {
@@ -1539,6 +1561,9 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 	for i, h := range names {
 		r := done[i]
 		fmt.Fprintf(stdout, "%s:\n", h)
+		if len(r.Written) == 0 && repositoryOnly(h) {
+			fmt.Fprintln(stdout, "  already installed")
+		}
 		for _, w := range r.Written {
 			shown := w
 			if rel, err := filepath.Rel(wt, w); err == nil && !strings.HasPrefix(rel, "..") && wt != "" {
@@ -1568,13 +1593,13 @@ func uninstallCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err := fs.Parse(flags); err != nil || len(pos) == 0 {
-		fmt.Fprintln(stderr, "usage: boxer uninstall <harness>|all|git|conductor [--user]")
+		fmt.Fprintln(stderr, "usage: boxer uninstall <harness>|all|git|conductor|paradev|codex-app [--user]")
 		return 2
 	}
-	// git and conductor are configured per repository and have no user layer; with --user and no
+	// git and the orchestrators are configured per repository and have no user layer; with --user and no
 	// repository, they acted on paths relative to wherever the command ran.
-	if *user && (pos[0] == "git" || pos[0] == "conductor") {
-		fmt.Fprintf(stderr, "boxer uninstall %s has no user layer: run it inside the repository, without --user\n", pos[0])
+	if i := slices.IndexFunc(pos, repositoryOnly); *user && i >= 0 {
+		fmt.Fprintf(stderr, "boxer uninstall %s has no user layer: run it inside the repository, without --user\n", pos[i])
 		return 2
 	}
 	wt, repo := cwdRoot()
@@ -1603,29 +1628,22 @@ func uninstallCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	switch pos[0] {
-	case "git":
-		r, err := install.UninstallGit(repo)
-		return report("git", r, err)
-	case "conductor":
-		r, err := install.UninstallConductor(wt)
-		return report("conductor", r, err)
-	}
-	names := pos
-	if pos[0] == "all" {
-		names = []string{"claude-code", "codex", "gemini-cli", "opencode", "grok", "kimi", "dsh", "pi"}
-		if *user {
-			names = []string{"claude-code", "codex", "copilot"}
-		}
-	}
+	names := installNames(pos, *user)
 	// Every harness or none, as install does.
 	var done []install.Result
 	for _, h := range names {
 		var r install.Result
 		var err error
-		if *user {
+		switch _, lifecycle := install.Lifecycles[h]; {
+		case *user:
 			r, err = install.UninstallUser(h)
-		} else {
+		case h == "git":
+			r, err = install.UninstallGit(repo)
+		case h == "conductor":
+			r, err = install.UninstallConductor(wt)
+		case lifecycle:
+			r, err = install.UninstallLifecycle(wt, h)
+		default:
 			r, err = install.Uninstall(h, wt)
 		}
 		if err != nil {
@@ -1794,6 +1812,18 @@ func task(e *box.Env, name string) (config.Task, error) {
 	}
 }
 
+// taskArgv is a task's command. env(1) sets its variables in the guest without quoting them into the line.
+func taskArgv(t config.Task) []string {
+	var argv []string
+	if len(t.Env) > 0 {
+		argv = append(argv, "env")
+		for _, k := range slices.Sorted(maps.Keys(t.Env)) {
+			argv = append(argv, k+"="+t.Env[k])
+		}
+	}
+	return append(argv, "sh", "-c", t.Cmd)
+}
+
 func tasksOrEmpty(m map[string]config.Task) map[string]string {
 	out := map[string]string{}
 	for n, t := range m {
@@ -1948,6 +1978,7 @@ func idleSince(name string, idle time.Duration) bool {
 func trustCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trust", flag.ContinueOnError)
 	show := fs.Bool("show", false, "print the host-affecting keys and exit without approving")
+	all := fs.Bool("repo", false, "approve for this repository's other worktrees too, where they start from merged code")
 	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -1965,6 +1996,9 @@ func trustCmd(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
+	}
+	if !*show {
+		box.AcceptGit(wt)
 	}
 	if len(st.Held) == 0 {
 		fmt.Fprintln(stdout, "boxer: this configuration sets nothing that reaches the host beyond your own settings; nothing to trust")
@@ -1993,6 +2027,18 @@ func trustCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "boxer trust:", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, "boxer: trusted; these keys now take effect for this worktree")
+	if !*all {
+		fmt.Fprintln(stdout, "boxer: trusted; these keys now take effect for this worktree (`boxer trust --repo` covers new ones too)")
+		return 0
+	}
+	g, err := scope.Detect(wt)
+	if err == nil {
+		err = box.TrustRepo(g.CommonDir, st.Config.HostDigest())
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "boxer trust --repo:", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "boxer: trusted; these keys now take effect here, and in every worktree of this repository with the same ones that starts from its default branch")
 	return 0
 }

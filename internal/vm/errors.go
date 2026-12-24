@@ -82,6 +82,10 @@ func IsNotRunning(err error) bool { return errors.Is(err, ErrNotRunning) }
 // test below is what will notice.
 func classifySmolvm(stderr string) error {
 	switch {
+	// A pack's first use unpacks it into a cache that every other smolvm prunes: with four worktrees
+	// starting on new packs at once, one in five lost its half-made copy to a neighbour.
+	case strings.Contains(stderr, "prepare packed image storage: No such file"):
+		return ErrBusy
 	case strings.Contains(stderr, "not found"):
 		return ErrNotFound
 	case strings.Contains(stderr, "already exists"):

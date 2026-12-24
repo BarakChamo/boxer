@@ -61,8 +61,9 @@ different scopes for the same worktree. One sandbox carries the harness and the 
 A pack is a snapshot of a guest after `image_setup` has run, taken with `smolvm pack create`. The
 next sandbox with the same environment starts from the snapshot and skips the rebuild.
 
-Packs exist on smolvm only. On other [backends](/docs/backends), `image_setup` runs once
-per sandbox.
+docker and podman get the same from an image that boxer commits after `image_setup`, named
+`boxer_env:<hash>`. `boxer gc` removes it when it has been unused for `idle_timeout` and no container is made
+from it. The other [backends](/docs/backends) run `image_setup` once per sandbox.
 
 ### The key
 
@@ -90,7 +91,8 @@ setup       = ["npm ci"]                          # changes the worktree, so it 
 ```
 
 A pack carries the guest's filesystem. The worktree is mounted from the host, so it is not in the
-snapshot.
+snapshot. To skip `setup` in the next worktree as well, set
+[`setup_inputs`](/docs/reference/configuration#setup_inputs), which clones what `setup` made.
 
 <Callout type="warn">
 Do not put `npm install` in `image_setup`. The second worktree starts from a pack that marks the

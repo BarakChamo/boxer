@@ -19,7 +19,7 @@ var Presets = map[string][]string{
 	"maven":    {"repo.maven.apache.org", "repo1.maven.org"},
 	"gradle":   {"services.gradle.org", "downloads.gradle.org", "plugins.gradle.org", "plugins-artifacts.gradle.org", "repo.maven.apache.org"},
 	"debian":   {"deb.debian.org", "security.debian.org"},
-	"alpine":   {"dl-cdn.alpinelinux.org"},
+	"alpine":   {"dl-cdn.alpinelinux.org", "cdn.alpinelinux.org"}, // images from 3.25 on use the second
 	"github":   {"github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com", "raw.githubusercontent.com"},
 }
 

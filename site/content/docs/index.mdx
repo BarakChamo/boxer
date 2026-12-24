@@ -3,7 +3,8 @@ title: What is boxer
 description: Install boxer into your coding agent once. Every workstream gets its own sandbox, automatically.
 ---
 
-boxer gives every agent workstream its own sandbox and runs the agent's commands in it. A
+boxer lets you run many coding agents at once and trust what they hand back. It gives every agent
+workstream its own sandbox and runs the agent's commands in it. A
 workstream is a git worktree by default, or a single agent session or subagent. A sandbox is a
 microVM by default, or a container. Install boxer into your agent once, then work as usual.
 
@@ -18,6 +19,9 @@ system. boxer gives each workstream its own sandbox:
 
 - **A sandbox per workstream**: per worktree by default, including worktrees the agent or an
   orchestrator creates, or per session or subagent.
+- **Ready at once.** A new worktree starts from [what `setup` made in the last one](/docs/use/worktrees#start-each-one-in-under-a-second).
+- **Checks the commit, not the claim.** [`boxer verify`](/docs/use/verify) runs the tests on what an agent
+  committed, or on what merging it would give, in a clean worktree and sandbox.
 - **Your agent doesn't change.** A hook runs `npm test` in the sandbox instead of on your machine.
 - **No port clashes.** Each worktree's dev servers get their own ports, or named URLs like
   `https://fix-ui.myapp.localhost`.
@@ -33,8 +37,8 @@ Probably, if either of these is true:
 - **You run more than one agent at a time.** Each one gets its own dev server, ports and installed
   tools, so they stop breaking each other.
 - **You let an agent run commands on its own.** Its builds, tests and installs run in the
-  sandbox instead of on your machine. Programs not on the `intercept` list, like `rm`, still run on
-  your machine unless you add them.
+  sandbox instead of on your machine. With the `boxer.toml` that `boxer init` writes, so does everything
+  else it runs, apart from `git`, `gh` and `ssh`.
 
 boxer does not protect the code in your project. The sandbox works on your real files, so an agent
 that deletes them deletes them. See [Security](/docs/concepts/security).
@@ -53,7 +57,7 @@ command, which is how boxer steps in. An *MCP server* gives an agent extra tools
 | You are | Start here |
 | --- | --- |
 | Using Claude Code or Codex | [Quickstart](/docs/quickstart) |
-| Running an orchestrator like Conductor or T3 Code | [Quickstart](/docs/quickstart) step 1, then [Orchestrators](/docs/orchestrators) |
+| Running an orchestrator like Conductor, Paradev or T3 Code | [Quickstart](/docs/quickstart) step 1, then [Orchestrators](/docs/orchestrators) |
 | Already managing containers with your own scripts and hooks | [Coming from your own scripts](/docs/configure/from-scripts) |
 | Set on Docker, or bringing your own images, services and devcontainer | [Bring your Docker setup](/docs/configure/docker) |
 | New to all of this | [Quickstart](/docs/quickstart) |
@@ -76,8 +80,9 @@ Once boxer is installed into your agent, this happens on its own:
    sandbox.
 4. **A worktree is deleted.** boxer removes its sandbox. Any command that uses a sandbox starts this cleanup in the background, at most every 6 hours (`auto_reclaim`). `boxer gc` runs it now.
 
-`git`, `gh` and `ssh` always run on your machine, with your credentials. Everything in the
-`intercept` list (`npm`, `node`, `python`, `go`, `make`, `cargo` and more) runs in the sandbox.
+`git`, `gh` and `ssh` run on your machine, with your credentials. With the `boxer.toml` that
+`boxer init` writes, everything else runs in the sandbox, git hooks included. Without one, only the default
+[`intercept`](/docs/reference/configuration#intercept) list does (`npm`, `node`, `python`, `go`, `make`, `cargo` and more).
 
 ## What `boxer install` sets up
 

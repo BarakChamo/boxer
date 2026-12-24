@@ -68,6 +68,8 @@ which cells were run and paste the report line.
 Conventional prose subject lines ("Wait for a concurrent creator when smolvm says the machine
 already exists"), a body that explains the why, and the eval evidence where behaviour changed.
 CI runs vet, lint, race, coverage, package and schema validation on Linux and macOS.
+On ext4, which cannot clone files, the `setup_inputs` tests skip and `internal/box` falls below its
+coverage floor: set `TMPDIR` to a directory on btrfs or XFS, as CI does.
 
 ## Security
 

@@ -35,12 +35,29 @@ Then do two things `boxer install` cannot:
    machine without Codex's sandbox around them. [Security](/docs/concepts/security) lists what stays
    on the host.
 
-These steps are tested with the Codex CLI. The Codex desktop app is not tested.
+These steps are tested with the Codex CLI.
 
 <Callout>
 Codex reads project configuration from the main checkout, not from a linked worktree. Run from a
 linked worktree, `boxer install codex` writes its hooks to both.
 </Callout>
+
+## The Codex app
+
+The app runs a local environment's scripts when it creates a worktree and when it cleans one up. This
+writes one that makes and removes the sandbox:
+
+```sh
+boxer install codex codex-app
+boxer trust --repo
+git add .codex .agents && git commit -m "Run Codex's commands in boxer"
+```
+
+Choose the environment **boxer** when you start a chat in a worktree. The file is
+`.codex/environments/environment.toml`. If you have one there already, boxer leaves it alone: add
+`boxer up` to its setup script and `boxer down` to its cleanup script.
+
+The file is written in the form the app reads. boxer has not been run in the app itself.
 
 ## Secrets
 

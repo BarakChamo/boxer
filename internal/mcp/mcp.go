@@ -24,6 +24,8 @@ import (
 
 	"github.com/BarakChamo/boxer/internal/box"
 	"github.com/BarakChamo/boxer/internal/config"
+	"github.com/BarakChamo/boxer/internal/decide"
+	"github.com/BarakChamo/boxer/internal/hook"
 	"github.com/BarakChamo/boxer/internal/obs"
 	"github.com/BarakChamo/boxer/internal/scope"
 )
@@ -58,6 +60,26 @@ type Server struct {
 	// it on stderr, which an MCP client never shows the model, so it goes in a result, once a
 	// session rather than on every call.
 	heldShown atomic.Bool
+
+	mu         sync.Mutex // the calls run side by side
+	client     string     // the harness on the other end, "" when it is not one boxer knows
+	began      time.Time
+	quietShown bool
+}
+
+// quiet is a warning for the model, once, when the harness's hooks have not run in this session. A tool
+// call proves the session is under way.
+func (s *Server) quiet(e *box.Env) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.quietShown || s.client == "" || s.began.IsZero() {
+		return ""
+	}
+	q := hook.Quiet(e, s.client, s.began)
+	if s.quietShown = true; q == "" {
+		return ""
+	}
+	return "boxer: warning: " + q + ". Run every command with this tool, and tell the person.\nboxer: fix: " + hook.QuietFix(s.client) + "\n"
 }
 
 // briefURI serves the same brief the hooks inject and `boxer brief` prints, so published content
@@ -205,6 +227,9 @@ func (s *Server) handle(req request) response {
 		version := protocolVersion
 		var p struct {
 			ProtocolVersion string `json:"protocolVersion"`
+			ClientInfo      struct {
+				Name string `json:"name"`
+			} `json:"clientInfo"`
 		}
 		if json.Unmarshal(req.Params, &p) == nil && slices.Contains([]string{"2025-06-18", "2025-03-26", "2024-11-05"}, p.ProtocolVersion) {
 			version = p.ProtocolVersion
@@ -218,7 +243,21 @@ func (s *Server) handle(req request) response {
 		// the rules before its first command, which is the only time they prevent a denial. Copilot
 		// has no session-start hook to inject them, so this is where it can learn them.
 		if e, err := s.Resolve("", s.Harness, scope.Identity{}); err == nil {
-			result["instructions"] = box.InstructionsFor(e.Cfg, "")
+			ins := box.InstructionsFor(e.Cfg, "")
+			s.mu.Lock()
+			if s.client = s.Harness; s.client == "" {
+				s.client = hook.ClientHarness(p.ClientInfo.Name)
+			}
+			s.began = time.Now()
+			client, began := s.client, s.began
+			s.mu.Unlock()
+			for _, q := range hook.QuietHarnesses(e) {
+				if strings.HasPrefix(q, client+" ") {
+					ins += "\nWarning: last time, " + q + ". Until `uname -s` in your shell says Linux, run every command with boxer_run, and tell the person: " + hook.QuietFix(client) + "."
+				}
+			}
+			result["instructions"] = ins
+			hook.WatchForQuiet(func() *box.Env { e, _ := s.Resolve("", s.Harness, scope.Identity{}); return e }, client, began)
 		}
 		res.Result = result
 	case "ping":
@@ -397,6 +436,7 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 			}
 		}()
 	}
+	note = s.quiet(e) + note
 	switch name {
 	case "boxer_status":
 		m, ok, err := e.Exists()
@@ -468,6 +508,10 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 		}
 		// The JUnit summary `boxer run` prints, from the task's reports or [results] auto.
 		code = e.WithTestResults(task, "", false, started, code, out)
+		// The sandbox has none of the person's logins, and git there says only that it could not read one.
+		if on := decide.NeedsHost(cmd, e.Cfg.Passthrough); code != 0 && len(on) > 0 {
+			fmt.Fprintf(out, "\nboxer: %s ran in the sandbox, without this machine's logins\nboxer: fix: run it with your shell tool, on a line of its own", strings.Join(on, ", "))
+		}
 		return fmt.Sprintf("%s%s\n[exit %d]", note, strings.TrimRight(out.String(), "\n"), code), code != 0
 	default:
 		return "unknown tool " + name, true

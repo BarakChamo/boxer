@@ -6,24 +6,25 @@ const base = process.env.BOXER_BASE_PATH ?? '';
 const install = 'curl -fsSL https://raw.githubusercontent.com/BarakChamo/boxer/main/install.sh | sh';
 
 const stats = [
+  { value: '0.4 s', label: 'to the next worktree’s sandbox with 350 MB of node_modules, against 11.4 s without boxer’s clone (docker)' },
+  { value: '1 command', label: 'to test what an agent committed, merged with main, in a clean sandbox' },
   { value: '22 ms', label: 'per command, against 29 ms for docker exec' },
-  { value: '16', label: 'agents and orchestrators, from Claude Code and Codex to Conductor' },
-  { value: '7.6 s', label: 'to a running Next.js dev server, 0.8 s more than without boxer' },
 ];
 
 const steps = [
   { title: 'Install it into your agent', body: 'One command: boxer install claude-code, codex, or whichever agent you use.' },
   { title: 'Work as usual', body: 'Each workstream gets its sandbox when it starts, with dependencies installed and your dev server running.' },
-  { title: 'Run as many as you want', body: 'Every new worktree, session or subagent can get its own sandbox. Finished ones are cleaned up.' },
+  { title: 'Check what you get', body: 'boxer verify runs the tests on the commit itself, or on what merging it would give. Not on the files an agent forgot to add.' },
 ];
 
 const highlights = [
   ['A sandbox per workstream', 'One per git worktree by default, or one per agent session or subagent. Created when the work starts, cleaned up after.'],
+  ['Ready at once', 'A new worktree starts from what setup made in the last one, copy-on-write, instead of installing everything again.'],
+  ['Checks the commit, not the claim', 'boxer verify tests a commit in a clean worktree and sandbox, and writes the result for the pull request.'],
   ['Your agent doesn’t change', 'npm test, pytest and make run in the sandbox. Output and exit codes come back as usual.'],
   ['No port clashes', 'Each worktree’s dev servers get their own ports, or named URLs like https://fix-ui.myapp.localhost.'],
   ['MicroVM or container', 'A smolvm microVM with its own kernel and a network allowlist by default. Docker, podman or Apple container if you prefer.'],
-  ['Works with your setup', 'Your own images and devcontainer, and services like Postgres running in the sandbox.'],
-  ['Local and open source', 'Runs on your Mac or Linux machine. No account. Apache-2.0.'],
+  ['Local and open source', 'Runs on your Mac or Linux machine, with your own images and devcontainer. No account. Apache-2.0.'],
 ];
 
 const compare = [
@@ -47,6 +48,7 @@ const tools = [
   ['DSH', 'setup/kimi-and-dsh'],
   ['fx', 'setup/other-agents'],
   ['Conductor', 'orchestrators/conductor'],
+  ['Paradev', 'orchestrators/paradev'],
   ['T3 Code', 'orchestrators/t3-code'],
   ['Paperclip', 'orchestrators/paperclip'],
   ['herdr', 'orchestrators/herdr'],
@@ -59,13 +61,13 @@ export default function HomePage() {
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-24 px-6 py-20">
       <section className="flex flex-col items-center gap-6 text-center">
         <h1 className="text-4xl font-bold tracking-tight sm:text-6xl">
-          Parallel coding agents,
+          Run many coding agents.
           <br />
-          each in its own sandbox
+          Trust what they hand back.
         </h1>
         <p className="text-fd-muted-foreground max-w-2xl text-lg sm:text-xl">
-          An isolated sandbox for every agent workstream, with its own dev server and URL. A microVM
-          or a container, set up once per agent.
+          Every git worktree gets its own sandbox, with its dependencies and dev server ready, so agents
+          stop breaking each other. Then boxer runs the tests on what they committed.
         </p>
         <pre className="bg-fd-card border-fd-border max-w-full overflow-x-auto rounded-lg border px-4 py-3 text-left text-sm">
           <code>{`curl -sSL https://smolmachines.com/install.sh | bash
@@ -175,6 +177,7 @@ ${install}`}</code>
         <pre className="bg-fd-card border-fd-border max-w-full overflow-x-auto rounded-lg border p-5 text-left text-sm">
           <code>{`curl -sSL https://smolmachines.com/install.sh | bash
 ${install}
+boxer init
 boxer install claude-code`}</code>
         </pre>
         <Link

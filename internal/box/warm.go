@@ -54,7 +54,7 @@ func (e *Env) warm(o RunOpts) bool {
 	}
 	b, err := os.ReadFile(warmPath(e.Scope.Key))
 	var r warmRecord
-	if err != nil || json.Unmarshal(b, &r) != nil || r.Backend != e.VM.Name() || r.Machine.Name != e.Scope.Key || len(e.Drift(r.Machine)) > 0 {
+	if err != nil || json.Unmarshal(b, &r) != nil || r.Backend != e.VM.Name() || r.Machine.Name != e.Scope.Key || len(e.Drift(r.Machine)) > 0 || e.replaced(r.Machine) {
 		return false
 	}
 	e.seen = &r.Machine

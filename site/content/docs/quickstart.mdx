@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/BarakChamo/boxer/main/install.sh | 
 smolvm runs the sandboxes. On Linux, smolvm needs `/dev/kvm` (`sudo usermod -aG kvm $USER`, then log in again).
 
 The script installs `boxer` into `~/.local/bin`, so that directory must be on your `PATH`, and it
-checks the download against the release's checksums. `BOXER_VERSION=v1.5.0` pins a version, and
+checks the download against the release's checksums. `BOXER_VERSION=v1.6.0` pins a version, and
 `BOXER_INSTALL_DIR=/usr/local/bin` changes where it goes (GUI apps such as Conductor need a
 directory they can see). Both go to the right of the pipe, where the script reads them:
 `curl -fsSL .../install.sh | sudo BOXER_INSTALL_DIR=/usr/local/bin sh`.
@@ -118,18 +118,24 @@ For other agents (Gemini CLI, Copilot CLI, OpenCode, pi, Grok, Kimi Code), see
 
 ## 3. Describe your project
 
-A `boxer.toml` tells boxer how to set up the sandbox. Without one:
+```sh
+boxer init                # writes boxer.toml
+boxer trust --repo        # shows which of its settings reach your machine, and approves them
+git add boxer.toml && git commit -m "Describe the sandbox"
+```
+
+`boxer init` writes a `boxer.toml` from what it finds: the image, the setup commands and the
+network your lockfile needs, on a backend you have installed. It sends every command to the sandbox except
+`git`, `gh` and `ssh`. Without a `boxer.toml`:
 
 - boxer picks an image from your lockfile and installs nothing, so the sandbox uses the
   `node_modules` or `.venv` built on your machine, which may not run on Linux.
 - The sandbox reaches only the image registry, so an agent's `npm install` fails.
+- Only the usual build tools (`npm`, `node`, `python`, `go`, `make` and more) run in the sandbox.
 
-`boxer init` writes a first `boxer.toml` from what it finds: the image, the setup commands and the
-network your lockfile needs, on a backend you have installed. Edit it from there. This one is for a
-Next.js app:
+Edit it from there. To give a Next.js app a dev server in every worktree, set these:
 
 ```toml title="boxer.toml"
-image = "mirror.gcr.io/library/node:24-alpine"
 setup = ["npm ci"]                                       # runs when a worktree's sandbox is created
 start = ["npx next dev --webpack -H 0.0.0.0 -p 3000"]    # starts with the sandbox
 ready = "wget -q -O /dev/null http://127.0.0.1:3000/"    # the sandbox is ready when this passes
@@ -144,7 +150,7 @@ on `0.0.0.0` for the forwarded port to reach it.
 
 `allow_hosts` and `ports` reach the host, so code in the sandbox must not be able to set them for
 itself: boxer holds back such settings until you approve the file, once, with `boxer trust`, and
-again whenever they change. `boxer trust --show` lists what is waiting. Until then the sandbox runs with boxer's defaults. See
+again whenever they change. `boxer trust --repo` covers new worktrees too. `boxer trust --show` lists what is waiting. Until then the sandbox runs with boxer's defaults. See
 [Repository configuration is executable input](/docs/concepts/security#repository-configuration-is-executable-input).
 
 To give each worktree a named URL instead of a port, install
@@ -161,10 +167,9 @@ worktree's sandbox, runs `npm ci`, starts the dev server, and tells the agent:
 
 ```text
 This repository runs commands inside a boxer sandbox: a microVM per worktree with the worktree
-mounted at /workspace. Files you edit on the host are the same files the sandbox sees.
-Shell commands that start with npm, npx, pnpm, yarn, bun, bunx, node, deno, python, python3, pip,
-uv, pytest, cargo, rustc, go, make, cmake are transparently executed in the sandbox; write them
-normally. git, gh, ssh, boxer, smolvm run on the host on their own; a line that also runs one of the programs above runs whole in the sandbox.
+mounted at /Users/you/your-repo. Files you edit on the host are the same files the sandbox sees.
+Shell commands are transparently executed in the sandbox; write them normally. git, gh, ssh, boxer,
+smolvm run on the host, with the person's logins, also in the middle of a line.
 ```
 
 On docker or podman, the first line says "a container" instead of "a microVM".
@@ -198,6 +203,14 @@ olive-comet  running  fix-ui    http://127.0.0.1:52388
 Open the `SERVES` address in your browser to see that worktree's dev server. To confirm a command
 really runs in the sandbox, ask the agent to run `node -p process.platform`. It prints `linux`, even
 on a Mac.
+
+When an agent says it is done, check what it committed instead of its worktree:
+
+```sh
+boxer verify --with origin/main
+```
+
+It runs the `test` task in `boxer.toml`, which `boxer init` writes when your project names its tests. See [Verify a commit](/docs/use/verify).
 
 ## Turn it off or remove it
 

@@ -59,6 +59,14 @@ type Packer interface {
 	PackFromVM(name, stub string) (ref string, err error)
 }
 
+// Committer keeps a machine's filesystem as an image others are created from: a container runtime's own
+// form of what Packer does with a file.
+type Committer interface {
+	Commit(name, tag string) error
+	// ImageID is what ref names now, "" when it is not here.
+	ImageID(ref string) string
+}
+
 // Puller fetches an image ahead of a create, so that a recreate learns the image cannot be had
 // before it deletes the sandbox that works. A Packer obtains its image by packing it instead.
 type Puller interface {
@@ -92,6 +100,7 @@ var (
 	_ Brancher       = Client{}
 	_ EgressReporter = Client{}
 	_ DiskReporter   = Client{}
+	_ Committer      = Docker{}
 )
 
 // Name identifies the backend in refusals and in doctor.
@@ -132,6 +141,9 @@ type Caps struct {
 	// ErrNotFound or ErrNotRunning, has run nothing and has read none of stdin. A warm run then
 	// goes straight to the exec instead of asking about the machine first.
 	ExecRefuses bool `json:"-"`
+	// Stale is how long a guest goes on seeing a file of the worktree as it last read it, after the
+	// host has changed it. 0 where both sides share a cache.
+	Stale time.Duration `json:"-"`
 }
 
 // Declarer supplies the facts CapsOf cannot derive. Optional: a backend shaped like smolvm needs
@@ -142,7 +154,10 @@ type Declarer interface{ Declare() Caps }
 func CapsOf(b Backend) Caps {
 	c := Caps{Backend: b.Name(), Boundary: "kernel", HostMounts: true, Allowlist: true,
 		SecretEnv: true, ProvesOwnership: true}
-	_, c.ExecRefuses = b.(Client) // checked on smolvm 1.16.1 and 1.45.0
+	if _, ok := b.(Client); ok {
+		c.ExecRefuses = true            // checked on smolvm 1.16.1 and 1.45.0
+		c.Stale = 70 * time.Millisecond // virtiofs: 42 to 61 ms measured on 1.45.0
+	}
 	if d, ok := b.(Declarer); ok {
 		got := d.Declare()
 		got.Backend = c.Backend

@@ -258,6 +258,7 @@ func Run(e *box.Env, name string, args []string, acp bool, o Options) (int, erro
 		argv = append(append([]string{}, h.ACP...), args...)
 	}
 	defer e.KeepAlive()()
+	defer e.ShareGit()()
 	return e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.GuestWorkdir(), Env: env, SecretEnv: secrets, TTY: o.TTY,
 		User: e.Cfg.User, Stdin: o.Stdin, Stdout: o.Stdout, Stderr: o.Stderr}, argv...)
 }
