@@ -26,10 +26,7 @@ func leaves(in Input, cmd string, depth int) string {
 		return ""
 	}
 	var files []target
-	cmds, subs, ok := lexInto(cmd, nil, &files)
-	if !ok {
-		return "" // unreadable: it went to the sandbox whole
-	}
+	cmds, subs, _ := lexInto(cmd, nil, &files) // an unreadable line has none: it went to the sandbox whole
 	for _, s := range subs {
 		if p := leaves(in, s, depth+1); p != "" {
 			return p
@@ -58,10 +55,15 @@ func leaves(in Input, cmd string, depth int) string {
 			break
 		}
 		words := cmds[i]
-		for j, w := range words {
+		for j := 0; j < len(words); j++ {
+			w := words[j]
 			name, rest := baseName(w), words[j+1:]
 			switch {
-			case keywords[w] || isAssignment(w) || hasKey(wrappers, name):
+			case keywords[w] || isAssignment(w):
+				continue
+			case hasKey(wrappers, name): // timeout 5 git ...
+				n, _ := skipWrapper(name, rest)
+				j += n
 				continue
 			case name == "git":
 				at, sure := dir, known
