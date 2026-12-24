@@ -1286,7 +1286,13 @@ func (e *Env) portsFree(m vm.Machine) (stopped bool, err error) {
 		if err := e.stopVM(); err != nil {
 			return false, e.backendError(err)
 		}
-		if busy = e.busyForRecreate(own); len(busy) == 0 {
+		// docker under OrbStack keeps listening for half a second and more after the container is gone.
+		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			if busy = e.busyForRecreate(own); len(busy) == 0 || time.Now().After(deadline) {
+				break
+			}
+		}
+		if len(busy) == 0 {
 			return true, nil // the recreate deletes it next
 		}
 		if err := e.restartKept(); err != nil {

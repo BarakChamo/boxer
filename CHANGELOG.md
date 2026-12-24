@@ -34,6 +34,8 @@ changed. Codex then asks you to trust them once more, with `/hooks`.
   that takes it out again.
 - A failed read of a file under a dot-directory of the home directory no longer suggests copying it into the
   worktree.
+- `boxer up --recreate` of a sandbox from boxer 1.4 no longer says its own port is another process's when the
+  backend is slow to give it up.
 - A `boxer verify` that ends in an error keeps the earlier result for that commit, `--markdown` says which
   settings were held back, and a refused one names a worktree that exists and the commands that approve it.
 - The receipt's `image_id` is the image that ran, with `image_setup` done.
