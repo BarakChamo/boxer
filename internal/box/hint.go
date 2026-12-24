@@ -66,6 +66,9 @@ func (e *Env) hintOnlyHere(w io.Writer, output string) {
 			}
 			said[p] = true
 			fix := "put the file in the worktree, " + e.Scope.Root + ", and use it from there"
+			if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(p, home+"/.") {
+				fix = "do without it: it is the person's own configuration, or a login. If the command cannot, ask the person running boxer"
+			}
 			if rel, err := filepath.Rel(e.Scope.Root, p); err == nil && filepath.IsLocal(rel) {
 				fix = "use " + filepath.ToSlash(filepath.Join(e.MountAt(), rel)) + ", which is where the sandbox has it"
 			}

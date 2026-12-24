@@ -3142,6 +3142,29 @@ func (e *Env) Checkout(dir string) bool {
 	return err == nil && g.Toplevel != ""
 }
 
+// Outside reports a path, absolute or from the caller's directory, that is not in the worktree once links
+// are followed, or that cannot be followed.
+func (e *Env) Outside(p string) bool {
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(e.CWD, p)
+	}
+	root, err := filepath.EvalSymlinks(e.Scope.Root)
+	if err != nil {
+		return true
+	}
+	for rest := ""; ; {
+		real, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			rel, err := filepath.Rel(root, filepath.Join(real, rest))
+			return err != nil || !filepath.IsLocal(rel)
+		}
+		if _, dangling := os.Lstat(p); dangling == nil || p == filepath.Dir(p) {
+			return true
+		}
+		p, rest = filepath.Dir(p), filepath.Join(filepath.Base(p), rest)
+	}
+}
+
 // RunOpts controls Run.
 type RunOpts struct {
 	Stdin   io.Reader

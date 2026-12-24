@@ -2,6 +2,8 @@ package box
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"os"
@@ -57,6 +59,26 @@ func (e *Env) GitHookEnv() ([]string, error) {
 	}
 	return env, nil
 }
+
+const hookSessions = "githook-sessions"
+
+func (e *Env) hookSession() string {
+	sum := sha256.Sum256([]byte(e.ID.SessionID))
+	return filepath.Join(stateRoot(), hookSessions, hex.EncodeToString(sum[:8]))
+}
+
+// HooksExported records that this session's shell was given GitHookEnv, and HaveHooks reads it. A session
+// that began before sandbox_git was approved, or whose start hook did not run, was not, and its git
+// commands ran the repository's hooks on this machine and said nothing.
+func (e *Env) HooksExported() error {
+	p := e.hookSession()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(p, []byte("1 "+dirID(e.Scope.Root)), 0o644)
+}
+
+func (e *Env) HaveHooks() bool { return e.ID.SessionID != "" && exists(e.hookSession()) }
 
 // Exports renders NAME=value settings as one shell command.
 func Exports(env []string) string {

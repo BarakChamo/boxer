@@ -2023,7 +2023,7 @@ func trustCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "boxer: not approved; these keys are held back until you run `boxer trust`")
 		return 1
 	}
-	if err := box.Trust(wt, st.Config.HostDigest()); err != nil {
+	if err := errors.Join(box.Trust(wt, st.Config.HostDigest()), box.AcceptFloor(wt, st.Config)); err != nil {
 		fmt.Fprintln(stderr, "boxer trust:", err)
 		return 1
 	}
