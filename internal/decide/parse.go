@@ -60,6 +60,11 @@ type op struct {
 
 // lexOps is lex that also records, in ops, each operator outside quotes and substitutions.
 func lexOps(cmd string, ops *[]op) (cmds [][]string, subs []string, ok bool) {
+	return lexInto(cmd, ops, nil)
+}
+
+// lexInto is lexOps that also records, in files, what each redirection names.
+func lexInto(cmd string, ops *[]op, files *[]target) (cmds [][]string, subs []string, ok bool) {
 	note := func(o op) {
 		if ops != nil {
 			*ops = append(*ops, o)
@@ -69,6 +74,7 @@ func lexOps(cmd string, ops *[]op) (cmds [][]string, subs []string, ok bool) {
 	var word strings.Builder
 	inWord := false
 	redirect := false // the next word is a redirection target
+	hereString := false
 	bad := false
 	var pending []heredoc // here-documents whose bodies start at the next newline
 	flushWord := func() {
@@ -88,6 +94,9 @@ func lexOps(cmd string, ops *[]op) (cmds [][]string, subs []string, ok bool) {
 		}
 		if redirect {
 			redirect = false
+			if files != nil && !hereString {
+				*files = append(*files, target{len(cmds), w})
+			}
 		} else {
 			words = append(words, w)
 		}
@@ -214,9 +223,11 @@ func lexOps(cmd string, ops *[]op) (cmds [][]string, subs []string, ok bool) {
 			} else {
 				flushWord()
 			}
+			from := i
 			for i+1 < len(r) && (r[i+1] == '>' || r[i+1] == '<' || r[i+1] == '&' || r[i+1] == '|') {
 				i++
 			}
+			hereString = string(r[from:i+1]) == "<<<"
 			// >&2 and <&- name a descriptor, not a file.
 			if i+1 < len(r) && (isDigit(r[i+1]) || r[i+1] == '-') && r[i] == '&' {
 				for i+1 < len(r) && (isDigit(r[i+1]) || r[i+1] == '-') {

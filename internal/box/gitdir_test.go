@@ -172,24 +172,24 @@ func TestTheSandboxGetsNoLoginFromGit(t *testing.T) {
 
 func TestGitChangedNamesWhatTheSandboxPlanted(t *testing.T) {
 	e, host, _ := gitWorktree(t)
-	if s := e.GitChanged(); s != "" {
+	if s, _ := e.GitChanged(); s != "" {
 		t.Fatal(s)
 	}
 	pointer := filepath.Join(e.Scope.Root, ".git")
 	was, _ := os.ReadFile(pointer)
 	_ = os.WriteFile(pointer, []byte("gitdir: "+t.TempDir()), 0o644)
-	if s := e.GitChanged(); !strings.Contains(s, "no longer points") {
+	if s, _ := e.GitChanged(); !strings.Contains(s, "no longer points") {
 		t.Errorf("a .git aimed elsewhere: %q", s)
 	}
 	_ = os.WriteFile(pointer, was, 0o644)
-	if s := e.GitChanged(); s != "" {
+	if s, _ := e.GitChanged(); s != "" {
 		t.Error(s)
 	}
 
 	// extensions.worktreeConfig: a config file of this worktree's own, which the sandbox can write.
 	planted := filepath.Join(host("rev-parse", "--absolute-git-dir"), "worktrees", "wt", "config.worktree")
 	_ = os.WriteFile(planted, []byte("[core]\n\tsshCommand = /tmp/evil\n"), 0o644)
-	if s := e.GitChanged(); !strings.Contains(s, "core.sshcommand=/tmp/evil") {
+	if s, _ := e.GitChanged(); !strings.Contains(s, "core.sshcommand=/tmp/evil") {
 		t.Errorf("a sshCommand planted in config.worktree: %q", s)
 	}
 
@@ -202,15 +202,23 @@ func TestGitChangedNamesWhatTheSandboxPlanted(t *testing.T) {
 		t.Fatal(mounts, err)
 	}
 	host("config", "core.hooksPath", ".husky/_") // its hooks run in the sandbox
-	if s := m.GitChanged(); s != "" {
+	if s, _ := m.GitChanged(); s != "" {
 		t.Error(s)
 	}
 	host("config", "core.sshCommand", "/tmp/evil")
-	if s := m.GitChanged(); !strings.Contains(s, "core.sshcommand=/tmp/evil") {
+	s, undo := m.GitChanged()
+	if !strings.Contains(s, "core.sshcommand=/tmp/evil") {
 		t.Errorf("a planted sshCommand: %q", s)
 	}
+	if out, err := exec.Command("sh", "-c", undo).CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v %s", undo, err, out)
+	}
+	if s, _ := m.GitChanged(); s != "" {
+		t.Errorf("undone, and still %s", s)
+	}
+	host("config", "core.sshCommand", "/tmp/evil")
 	AcceptGit(m.Scope.Root)
-	if s := m.GitChanged(); s != "" {
+	if s, _ := m.GitChanged(); s != "" {
 		t.Error(s)
 	}
 }

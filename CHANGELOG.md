@@ -27,10 +27,26 @@ changed. Codex then asks you to trust them once more, with `/hooks`.
 - Agents are told to reach a server from a command at `http://127.0.0.1:<its port>`, and that `boxer url`
   is for a browser and the host. A command that fails on the host's address is told the right one.
 
+- **A worktree keeps the strictest settings it has had.** Narrowing or deleting `boxer.toml`, or checking out
+  a commit from before it, used to bring back the defaults without a word, and `cat ~/.ssh/id_ed25519` then ran
+  on the host. boxer now keeps `intercept`, `passthrough`, the network mode and `hook_permission` as they were,
+  and says so, until a person runs `boxer trust`. Switching to a branch with a weaker `boxer.toml` asks too.
+- **With `intercept = ["*"]`, `git` and the shell no longer open files outside the worktree** for a line that
+  stays on the host: `git log > ~/x`, `git diff --no-index`, `--output`, `commit -F`. Such a line is refused.
+- A new page, [Leave an agent running](https://github.com/BarakChamo/boxer/blob/main/site/content/docs/use/unattended.mdx).
+
 ### Fixed
 - **Deleting a cached image frees all of its disk space.** smolvm keeps a ready-made disk for each one, which `boxer gc`
-  left behind, 19 GB on one machine. Those left by earlier versions stay; the
+  left behind. Those left by earlier versions stay; the
   [`boxer gc` reference](site/content/docs/reference/cli.mdx) says how to remove them.
+- With `sandbox_git`, a Claude Code session that began before the setting was approved ran the repository's git
+  hooks on the host. They now run in the sandbox.
+- After an agent sets a program in git's configuration, such as `core.editor`, the refusal gives the command
+  that takes it out again.
+- A failed read of a file under a dot-directory of the home directory no longer suggests copying it into the
+  worktree.
+- `boxer up --recreate` of a sandbox from boxer 1.4 no longer says its own port is another process's when the
+  backend is slow to give it up.
 - A `boxer verify` that ends in an error keeps the earlier result for that commit, `--markdown` says which
   settings were held back, and a refused one names a worktree that exists and the commands that approve it.
 - The receipt's `image_id` is the image that ran, with `image_setup` done.

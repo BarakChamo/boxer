@@ -231,6 +231,9 @@ type Input struct {
 	// Checkout reports whether a directory, as `cd` would be given it, is inside a git checkout on
 	// this machine. nil is no: then no `cd` is taken out of the sandboxed part of a line.
 	Checkout func(dir string) bool
+	// Outside reports a path, absolute or from the line's directory, that is not in the worktree once
+	// links are followed. nil judges by the path alone.
+	Outside func(p string) bool
 }
 
 // Decision is the outcome. Command is set only for Rewrite.
@@ -265,6 +268,25 @@ func Decide(in Input) Decision {
 			Fix: "run the command without the BOXER_ setting; if the configuration needs approving, ask the person to run `boxer trust` themselves",
 		}
 	}
+	out := decide(in, cmd)
+	run := cmd // what this machine's shell is given
+	switch {
+	case out.Action == Block && !out.Host || in.Opaque:
+		return out
+	case out.Action != Allow:
+		run = out.Command + out.Fix // one of them is the divided line
+	}
+	if p := leaves(in, run, 0); p != "" {
+		return Decision{
+			Action: Block,
+			Reason: "this line would open " + p + " on this machine and not in the sandbox, and boxer cannot see that it is in this worktree",
+			Fix:    "use a file in the worktree, by its path from here",
+		}
+	}
+	return out
+}
+
+func decide(in Input, cmd string) Decision {
 	if in.Opaque && len(in.Intercept) == 0 || !in.Opaque && !needsSandbox(cmd, in.Intercept, in.Passthrough) {
 		return Decision{Action: Allow, Hooks: !in.Opaque && runsHooks(cmd, 0)}
 	}

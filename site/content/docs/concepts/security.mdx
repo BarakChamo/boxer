@@ -43,6 +43,9 @@ the guest the same as from the host. The sandbox protects the rest of your machi
 agent is working on, boxer keeps a copy of uncommitted work before each command, which
 [`boxer restore`](/docs/use/troubleshooting#a-command-destroyed-uncommitted-work) puts back. That is for
 accidents: code that wants to can hide its files from git, and so from the copy.
+In a main checkout the
+worktree includes `.git`, so `rm -rf .git` there deletes the repository; give an agent a linked worktree. See
+[Leave an agent running](/docs/use/unattended).
 </Callout>
 
 ## What the guest can reach
@@ -83,7 +86,8 @@ settings, and put a proxy or firewall in front of the machine.
 
 Nothing stops an agent from editing boxer's own configuration either. A worktree's `boxer.toml`
 overrides the repository's, and an agent can write one, or edit `.claude/settings.json`, with its
-file tools. There is no layer an administrator controls that a repository cannot override. Review
+file tools. Settings that loosen the sandbox wait for `boxer trust`, but an agent that empties `.claude/settings.json` has
+taken boxer's hooks out from the next session on. Review
 changes to `boxer.toml` and the harness settings the way you review CI configuration (a CODEOWNERS
 entry, for one).
 
@@ -208,6 +212,13 @@ other worktrees too, and only for one whose commit is on the default branch or i
 boxer first sees it. The approval names the values: a worktree with any other value for one of those keys is held back as before.
 What you give up is a second look: a merged change to a file those settings point at, such as a script that
 `prep` runs, runs on your machine without a question. Leave `--repo` out if you do not review what is merged.
+
+A worktree's settings do not get weaker on their own either. boxer remembers the strictest `intercept`,
+`passthrough`, `network` mode, `network.enforce_sni` and `hook_permission` the repository's files have had in
+that worktree. When `boxer.toml` is narrowed or deleted, or a commit from before it is checked out, boxer keeps
+those, says so, and takes the weaker ones only after `boxer trust`. The record is per worktree: one the agent
+makes itself, from a commit without `boxer.toml`, starts from your own settings. Put `intercept = ["*"]` in
+`~/.config/boxer/boxer.toml` to cover those too.
 
 Not every change is held. `prep`, `build`, `smolfile`, `network.dns`, `telemetry.path`,
 `telemetry.endpoint`, `[harness.*]` and `[urls]` while it is on are held on any change from your

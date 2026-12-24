@@ -97,12 +97,14 @@ func (e *Env) firstSetup() bool {
 
 const firstSetups = "first-setup"
 
-// sweepWorktreeRecords removes the records, of a first setup and of an inherited approval, whose worktree
+// sweepWorktreeRecords removes the records, of a first setup, an inherited approval, a floor and a session, whose worktree
 // is gone.
 func sweepWorktreeRecords() (removed int) {
 	files, _ := filepath.Glob(filepath.Join(stateRoot(), firstSetups, "*"))
 	trust, _ := filepath.Glob(filepath.Join(stateRoot(), "trust", "sb-*"))
-	for _, p := range append(files, trust...) {
+	floors, _ := filepath.Glob(filepath.Join(stateRoot(), "floor", "sb-*"))
+	sessions, _ := filepath.Glob(filepath.Join(stateRoot(), hookSessions, "*"))
+	for _, p := range slices.Concat(files, trust, floors, sessions) {
 		b, _ := os.ReadFile(p)
 		_, root, _ := strings.Cut(strings.TrimSpace(string(b)), " /")
 		if root = "/" + root; root == "/" {

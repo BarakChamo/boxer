@@ -365,23 +365,31 @@ func intercept(d Dialect, e *box.Env, in Input, stdout, stderr io.Writer) int {
 		return 0
 	}
 	cmd, args, _ := command(d, in)
+	if strings.HasPrefix(cmd, "git config --file ") {
+		if _, undo := e.GitChanged(); undo == cmd {
+			return 0 // the one below told it to
+		}
+	}
 	dec := decide.Decide(decide.Input{Command: cmd, Mode: e.Cfg.Mode, Intercept: e.Cfg.Intercepted(), Passthrough: e.Cfg.Passthrough, Opaque: d.foreign(in.ToolName),
-		Run: runPrefix(e), Checkout: e.Checkout})
+		Run: runPrefix(e), Checkout: e.Checkout, Outside: e.Outside})
 	if e.Cfg.Enforcement == "audit" && dec.Action != decide.Allow {
 		fmt.Fprintf(stderr, "boxer: audit: would %s: %s\n", []string{"allow", "rewrite", "block"}[dec.Action], cmd)
 		return 0
 	}
 	if (dec.Action == decide.Allow || dec.Host) && runsGit.MatchString(cmd) {
-		if what := e.GitChanged(); what != "" {
-			return deny(d, stdout, what+". git does not run on this machine here until a person has looked at it",
-				"ask the person running boxer to check it, and to run `boxer trust` if it is theirs")
+		if what, undo := e.GitChanged(); what != "" {
+			fix := "ask the person running boxer to check it, and to run `boxer trust` if it is theirs"
+			if undo != "" {
+				fix = "if you set it, take it out with exactly: " + undo + "\nfix: otherwise " + fix
+			}
+			return deny(d, stdout, what+". git does not run on this machine here until a person has looked at it", fix)
 		}
 	}
 	if (dec.Action == decide.Allow || dec.Host) && e.Cfg.Mode != "off" {
 		e.Snapshot(nil) // `git checkout .` runs on this machine, where no boxer run comes before it
 	}
 	hooks := ""
-	if dec.Hooks && d.Rewrite && !d.ApprovesRewrite && !d.SessionEnv && e.HasGitHooks() {
+	if dec.Hooks && d.Rewrite && !d.ApprovesRewrite && (!d.SessionEnv || !e.HaveHooks()) && e.HasGitHooks() {
 		env, err := e.GitHookEnv()
 		if err != nil {
 			return deny(d, stdout, "boxer could not prepare this repository's git hooks to run in the sandbox: "+err.Error(), "boxer doctor")
@@ -499,7 +507,10 @@ func exportTo(file string, e *box.Env) error {
 	for _, kv := range env { // one to a line, which is what Claude Code can also hand to PowerShell
 		fmt.Fprintln(f, box.Exports([]string{kv}))
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return e.HooksExported()
 }
 
 // --- output dialects -------------------------------------------------------------------------
