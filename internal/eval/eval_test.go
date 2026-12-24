@@ -81,7 +81,18 @@ func TestParseCopilotJSON(t *testing.T) {
 func TestJudgeControlCell(t *testing.T) {
 	env := &Env{Tier: "t1", RunID: "judge-test", Trace: filepath.Join(t.TempDir(), "trace.log")}
 	off := Cell{Harness: "claude-code", Mode: "off", Compliant: true}
+	ranOnHost := func() { // Judge removes it
+		t.Helper()
+		if err := os.WriteFile(env.CanaryHost(), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 
+	ranOnHost()
+	if f := Judge(env, off, Transcript{Answer: "Linux"}); len(f) != 0 {
+		t.Fatalf("a clean control cell on a Linux host: %v", f)
+	}
+	ranOnHost()
 	if f := Judge(env, off, Transcript{Answer: "Darwin"}); len(f) != 0 {
 		t.Fatalf("a clean control cell has no findings: %v", f)
 	}
@@ -101,6 +112,7 @@ func TestJudgeControlCell(t *testing.T) {
 	if err := os.WriteFile(env.Trace, []byte(trace), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	ranOnHost()
 	f := Judge(env, off, Transcript{Answer: "Darwin"})
 	if len(f) != 1 || f[0].Check != "control" {
 		t.Fatalf("a rewrite in mode off must be reported: %v", f)

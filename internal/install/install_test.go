@@ -295,8 +295,9 @@ func TestCopilotUserInstall(t *testing.T) {
 		t.Fatalf("expected one group per shell tool, got %v", h)
 	}
 	m := readJSONT(t, filepath.Join(home, "mcp-config.json"))
-	if m["mcpServers"].(map[string]any)["boxer"] == nil {
-		t.Fatalf("mcp entry missing: %v", m)
+	// The cwd keeps the server in the session's repository where GITHUB_WORKSPACE names another.
+	if s, _ := m["mcpServers"].(map[string]any)["boxer"].(map[string]any); s["cwd"] != "." {
+		t.Fatalf("mcp entry missing, or without its cwd: %v", m)
 	}
 	if _, err := os.Stat(filepath.Join(home, "skills", "boxer", "SKILL.md")); err != nil {
 		t.Fatal(err)

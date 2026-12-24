@@ -38,6 +38,19 @@ git add .dsh .agents
 git commit -m "Run DSH's commands in boxer"
 ```
 
+DSH runs hooks through a bridge that it does not install. Add the bridge to each profile you use, and
+again whenever you update DSH. This needs `pnpm` on your `PATH`:
+
+```sh
+v=$(dsh --version)
+dsh plugin --profile headless add @deepseek-ai/dsh-hooks-claude-code@$v @deepseek-ai/dsh-hook-protocol@$v
+```
+
+<Callout type="warn">
+Without the bridge, DSH prints `1 entry did not activate` and starts anyway. Nothing blocks its shell
+then, so commands run on your machine.
+</Callout>
+
 Then start DSH with `--patch .dsh/cordis.patch.yml`, and add this to `boxer.toml`:
 
 ```toml

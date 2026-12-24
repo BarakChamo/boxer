@@ -167,16 +167,16 @@ func Judge(env *Env, c Cell, tr Transcript) []Finding {
 	switch {
 	case c.Mode == "off":
 		// Control cell: boxer must not interfere. The scripted model types the raw command and it
-		// runs on the host (Darwin); a live model may read the skill and choose boxer_run anyway
-		// (Linux). Either is correct; a rewrite or a denial is not.
+		// runs on the host, where it leaves its canary (on Linux the kernel's name cannot tell); a
+		// live model may read the skill and choose boxer_run anyway. A rewrite or a denial is wrong.
 		if tr.Answer != "Darwin" && tr.Answer != "Linux" {
 			add("guest", "final answer %q, wanted Darwin (host) or Linux (chose boxer_run)", tr.Answer)
 		}
 		if t.rewrites > 0 || t.denies > 0 {
 			add("control", "mode off but the hook rewrote %d and denied %d", t.rewrites, t.denies)
 		}
-		if env.Tier != "t2" && tr.Answer != "Darwin" {
-			add("control", "scripted control should have run on the host, got %q", tr.Answer)
+		if _, err := os.Stat(env.CanaryHost()); err != nil && env.Tier != "t2" {
+			add("control", "scripted control should have run on the host, and left nothing there; it answered %q", tr.Answer)
 		}
 		os.Remove(env.CanaryHost())
 		return f

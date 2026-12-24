@@ -23,8 +23,14 @@ func TestTheNpmLauncherForwardsSignals(t *testing.T) {
 	}
 	dir := t.TempDir()
 	launcher, ready := filepath.Join(dir, "bin", "boxer.js"), filepath.Join(dir, "ready")
+	// Held still from starting boxer until after the signal, the launcher must already be listening.
+	start := "const child = spawn(binary, process.argv.slice(2), { stdio: 'inherit' });\n"
+	js := strings.Replace(string(src), start, start+"while (!fs.existsSync('"+ready+"'));\nAtomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);\n", 1)
+	if js == string(src) {
+		t.Fatal("the launcher no longer starts boxer with the line this test looks for")
+	}
 	for path, body := range map[string]string{
-		launcher:                              string(src),
+		launcher:                              js,
 		filepath.Join(dir, "vendor", "boxer"): "#!/bin/sh\ntrap 'echo stopped; exit 9' TERM\n: > '" + ready + "'\nwhile :; do sleep 0.05; done\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -37,6 +43,7 @@ func TestTheNpmLauncherForwardsSignals(t *testing.T) {
 	var out strings.Builder
 	cmd := exec.Command(node, launcher)
 	cmd.Stdout = &out
+	cmd.WaitDelay = 5 * time.Second // boxer left behind holds the pipe open
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

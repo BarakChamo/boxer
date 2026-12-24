@@ -464,6 +464,7 @@ func Install(harness string, cfg config.Config, version, root string) (Result, e
 		r.copyTree(skill, filepath.Join(root, ".agents", "skills", "boxer"))
 		r.Notes = append(r.Notes,
 			"DSH has no project-level plugin config: boot it with the patch layer, `dsh --profile headless --patch .dsh/cordis.patch.yml \"<task>\"`, or copy those rows into $DSH_HOME/cordis.patch.yml to apply them to every profile.",
+			"DSH ships without the bridge that runs hooks, and without it every command runs on this machine. Add it, with pnpm on PATH, to each profile you use, and again when you update DSH: `v=$(dsh --version); dsh plugin --profile headless add @deepseek-ai/dsh-hooks-claude-code@$v @deepseek-ai/dsh-hook-protocol@$v`",
 			"The patch mounts @deepseek-ai/dsh-hooks-claude-code over .dsh/hooks.json; that bridge honours deny and ask but ignores updatedInput, so DSH cannot rewrite a command. Set [harness.dsh] mode = \"tool\" in boxer.toml, or run `boxer shim install` and prepend the directory to PATH.")
 	case "copilot":
 		return *r, fmt.Errorf("copilot has no project-level layer: .github/hooks load only from a trusted directory, which `copilot -p` does not grant; use `boxer install copilot --user`")
@@ -533,6 +534,9 @@ func User(harness string, cfg config.Config, version string) (Result, error) {
 		}); err != nil {
 			return *r, err
 		}
+		// Without a cwd, Copilot starts the server in $GITHUB_WORKSPACE when that is set, and
+		// boxer_run would work on that repository rather than on the session's.
+		server["cwd"] = "."
 		if err := r.mergeJSON(filepath.Join(home, "mcp-config.json"), func(m map[string]any) error {
 			return setIn(m, "mcpServers", "boxer", server)
 		}); err != nil {

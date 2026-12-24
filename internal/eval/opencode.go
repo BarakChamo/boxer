@@ -3,10 +3,12 @@ package eval
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -77,10 +79,23 @@ func (OpenCode) Run(env *Env, c Cell, prompt string) (Transcript, error) {
 		p, _ := gateway("opencode")
 		model = "eval/" + p.Model
 	}
+	// On Linux smolvm keeps its list of machines in the data directory too, and the oracle reads the
+	// real one.
+	data := filepath.Join(env.Work, "xdg-data")
+	if home, err := os.UserHomeDir(); err == nil && runtime.GOOS == "linux" && os.Getenv("XDG_DATA_HOME") == "" {
+		// smolvm cannot create its directory through a link to nothing.
+		real := filepath.Join(home, ".local", "share", "smolvm")
+		if err := errors.Join(os.MkdirAll(data, 0o755), os.MkdirAll(real, 0o755)); err != nil {
+			return Transcript{}, err
+		}
+		if err := os.Symlink(real, filepath.Join(data, "smolvm")); err != nil && !os.IsExist(err) {
+			return Transcript{}, err
+		}
+	}
 	cmd := exec.Command("opencode", "run", "--print-logs", "-m", model, prompt)
 	cmd.Dir = env.Repo
 	// Its own data directory: OpenCode 1 refuses a database that OpenCode 2 has made.
-	cmd.Env = append(env.BaseEnv(), "XDG_DATA_HOME="+filepath.Join(env.Work, "xdg-data"))
+	cmd.Env = append(env.BaseEnv(), "XDG_DATA_HOME="+data)
 	if c.Shims {
 		cmd.Env = prependPath(cmd.Env, filepath.Join(env.Work, "shims"))
 	}
