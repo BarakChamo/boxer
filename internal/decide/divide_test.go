@@ -36,6 +36,7 @@ func TestDivide(t *testing.T) {
 		{"set -e; npm test; git push", "set -e; boxer run -c 'set -e\nnpm test'; git push"},
 		{"export CI=1 && npm test && git push", "export CI=1 && boxer run -c 'export CI=1\nnpm test' && git push"},
 		{"git log --oneline | npm run changelog", "git log --oneline | boxer run -c 'npm run changelog'"},
+		{"sh -c 'npm test && git push'", "sh -c 'boxer run -c '\\''npm test'\\'' && git push'"},
 		{"npm test\ngit status\n", "boxer run -c 'npm test'\ngit status"},
 		{"npm test; echo \"exit $?\"; git status", "boxer run -c 'npm test; echo \"exit $?\"'; git status"},
 		{"npm test && git commit -m \"$(cat <<'EOF'\na & b; c\nEOF\n)\"", "boxer run -c 'npm test' && git commit -m \"$(cat <<'EOF'\na & b; c\nEOF\n)\""},
@@ -77,6 +78,9 @@ func TestLinesThatCannotBeDivided(t *testing.T) {
 		"cd /tmp && npm i && git push":                    Block,
 		"if npm test; then git commit -m x; fi":           Rewrite,
 		"for f in a b; do npm run $f && git add $f; done": Rewrite,
+		"sh -c \"npm test && git push\"":                  Block, // what is in double quotes may not be what runs
+		"bash -c 'if npm test; then git push; fi'":        Block,
+		"eval 'npm test; git push'":                       Block,
 	} {
 		d := Decide(listed(line))
 		if d.Action != want {
@@ -123,7 +127,7 @@ func TestADividedLineMeansWhatItDid(t *testing.T) {
 		return fmt.Sprintf("%s[%v]", b, err)
 	}
 	words := []string{"npm 0 a", "npm 0 b", "npm 1 c", "git 0 d", "git 0 e", "git 2 f", "echo hi", "echo \"s=$?\"", "cd a", "cd b", "cd ..",
-		"true", "false", "npm 0 'x; y && z'", "git 0 \"$(echo q)\"", "X=1", "npm 0 $X", "git 0 $X", "{ npm 0 g; }", "( npm 1 h )", "exit 4", "export E=5",
+		"true", "false", "npm 0 'x; y && z'", "git 0 \"$(echo q)\"", "X=1", "npm 0 $X", "git 0 $X", "{ npm 0 g; }", "( npm 1 h )", "exit 4", "export E=5", "sh -c 'npm 0 o && git 1 p'",
 		"set -e", "for i in 1 2; do npm 0 $i; done", "npm 0 i | cat", "git 1 j | cat", "Y=$(npm 0 k)", "git 0 $Y", "if npm 1 l; then npm 0 m; fi", "! npm 0 n"}
 	glue := []string{" && ", " && ", " && ", "; ", "; ", " || ", " | ", "\n"}
 	rng := rand.New(rand.NewSource(1))

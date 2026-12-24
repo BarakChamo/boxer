@@ -294,6 +294,15 @@ func needsHost(in Input, cmd string) []string {
 					}
 				} else if p != "boxer" && p != "smolvm" && containsFold(in.Passthrough, p) {
 					add(p)
+				} else if rest := words[i+1:]; p == "eval" {
+					read(strings.Join(rest, " "), depth+1)
+				} else if shells[p] {
+					for k := 0; k+1 < len(rest); k++ {
+						if shortFlag.MatchString(rest[k]) && strings.HasSuffix(rest[k], "c") {
+							read(rest[k+1], depth+1)
+							break
+						}
+					}
 				}
 				break
 			}
@@ -349,6 +358,12 @@ func divide(in Input, cmd string) (string, outcome) {
 	ps, ok := parts(cmd)
 	if !ok {
 		return "", fail
+	}
+	// `bash -c 'npm test && git push'`: the line is the one in the quotes.
+	if w := ps[0].words; len(ps) == 1 && len(w) == 3 && (w[1] == "-c" || w[1] == "-lc") && (w[0] == "sh" || w[0] == "bash" || w[0] == "zsh") &&
+		cmd == w[0]+" "+w[1]+" "+sh.Quote(w[2]) {
+		out, how := divide(in, w[2])
+		return w[0] + " " + w[1] + " " + sh.Quote(out), how
 	}
 	r := []rune(cmd)
 	text := func(a, b int) string { return string(r[ps[a].from:ps[b].to]) }

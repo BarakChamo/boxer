@@ -39,6 +39,9 @@ Then ask Claude to run `node -p process.platform`. It prints `linux`.
 
 ## Options
 
+- **Lines that also run git:** Claude's `npm test && git push` becomes `boxer run -c 'npm test' && git push`,
+  and Claude Code's own rules decide about it, so a rule against `git push` still holds. If it asks about the
+  `boxer run` part, add `"Bash(boxer run:*)"` to `permissions.allow` in `.claude/settings.json`.
 - **Every repository, not just this one:** `boxer install claude-code --user` writes the same hooks
   to `~/.claude/settings.json`.
 - **Run Claude itself in the sandbox:** `boxer shell claude`. See [Inside mode](/docs/use/inside).
