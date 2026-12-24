@@ -55,12 +55,18 @@ passed, something the commit needs is missing from it.
 
 ## Reaching a dev server
 
-A server the sandbox runs is forwarded to the host, but not to the port it listens on: every
-worktree gets its own host port, so `localhost:3000` is wrong in all but at most one of them.
-Ask where it landed:
+A server the sandbox runs has two addresses, and which one works depends on where you ask from:
+
+- **From a command in the sandbox** (your `curl`, a test): `http://127.0.0.1:<its port>`, the port
+  the server listens on. `boxer run -c 'curl -s http://127.0.0.1:3000/'` always asks from there.
+- **From the host** (the person's browser, a browser tool you drive): the address `boxer url`
+  prints. Every worktree gets its own host port, so it is not `localhost:3000`, and nothing answers
+  there inside the sandbox.
+
+Run `boxer url` as a command of its own, not as `curl $(boxer url)`: there is no `boxer` inside.
 
 ```sh
-boxer url                    # the address of this worktree's server, and nothing else
+boxer url                    # the host's address of this worktree's server, and nothing else
 boxer url 8080               # of a particular guest port
 scripts/status               # JSON: `urls` (guest port to URL) when this repository names them,
                              # `ports` (guest port to host port) always
@@ -68,7 +74,7 @@ scripts/status               # JSON: `urls` (guest port to URL) when this reposi
 
 Use `urls` when it is present — a stable name such as `https://fix-ui.myapp.localhost:1355`,
 the same for as long as the sandbox exists — and `ports` otherwise, as `http://127.0.0.1:<host>`.
-Use the same address in a browser, a test, and a `curl`.
+Both are for the host: give one of them to the person, never the sandbox's own address.
 
 If `BOXER_INSIDE` is set, you are running inside the sandbox and there is no `boxer` to ask. A
 server you started is at `http://127.0.0.1:<its port>` from where you are; `$BOXER_URLS` (or

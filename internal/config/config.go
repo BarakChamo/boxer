@@ -441,6 +441,21 @@ func LoadWithoutHostEnv(worktreeRoot, repoRoot string) (Config, error) {
 	return loadWith(worktreeRoot, repoRoot, func(string) (string, bool) { return "", false }, onceEach(readConfigFile))
 }
 
+// LoadCommitted is LoadWithoutHostEnv for a commit: show returns a file of it, by its path from the top,
+// and root is where the commit would be checked out.
+func LoadCommitted(root string, show func(rel string) ([]byte, error)) (Config, error) {
+	return loadWith(root, root, func(string) (string, bool) { return "", false }, onceEach(func(p, in string) ([]byte, error) {
+		if in == "" { // the person's own file, which no commit has
+			return readConfigFile(p, in)
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return nil, err
+		}
+		return show(filepath.ToSlash(rel))
+	}))
+}
+
 func loadWith(worktreeRoot, repoRoot string, hostEnv func(string) (string, bool), read reader) (Config, error) {
 	cfg, err := loadUnvalidated(worktreeRoot, repoRoot, hostEnv, read)
 	if err != nil {

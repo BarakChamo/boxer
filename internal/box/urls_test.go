@@ -358,7 +358,7 @@ func TestBriefSaysWhereServersAre(t *testing.T) {
 		t.Fatalf("ports without names: %s", b)
 	}
 	cfg.URLs.Enabled = true
-	if b := Instructions(cfg); !strings.Contains(b, "`urls`") || !strings.Contains(b, "not localhost") {
+	if b := Instructions(cfg); !strings.Contains(b, "`urls`") || strings.Contains(b, "`ports`") {
 		t.Fatalf("named ports: %s", b)
 	}
 	if b := Instructions(cfg); !strings.Contains(b, "a microVM per") {
@@ -391,6 +391,13 @@ func TestURLsAreFoundWithoutTheRegistry(t *testing.T) {
 	}
 	if got := MachineURLs(m); got["3000"] != "https://fix-ui.myapp.localhost:1355" {
 		t.Fatalf("MachineURLs: %v", got)
+	}
+	// Its proxy is on this machine, so a command in the sandbox that used the name is told the guest's address.
+	var hint bytes.Buffer
+	e.seen = &m
+	e.hintHostAddress(&hint, "curl -sk https://fix-ui.myapp.localhost:1355/")
+	if !strings.Contains(hint.String(), "fix: use http://127.0.0.1:3000") {
+		t.Fatalf("no hint for a name: %q", hint.String())
 	}
 	// A port with no route has no URL, rather than someone else's.
 	if got := e.URLs(machineWith(e.Scope.Key, map[string]string{"3000": "51099"})); len(got) != 0 {

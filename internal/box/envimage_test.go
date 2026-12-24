@@ -76,6 +76,9 @@ func TestImageSetupRunsOnceForEveryWorktreeOnAContainerRuntime(t *testing.T) {
 		t.Fatalf("the second: from %s (%s), %d commits", m.Image, m.Labels[vm.ImageLabel], c.commits)
 	}
 	tag := m.Image
+	if got := e.ImageID(); got != c.images[tag] {
+		t.Errorf("it ran in %s, and says %s", c.images[tag], got)
+	}
 	if _, m = up(true); m.Image != "alpine" || c.commits != 2 {
 		t.Fatalf("a rebuild: from %s, %d commits", m.Image, c.commits)
 	}

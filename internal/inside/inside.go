@@ -329,7 +329,7 @@ func install(e *box.Env, name string, h Harness) error {
 	}
 	if err != nil || code != 0 {
 		return &box.Error{Reason: fmt.Sprintf("installing %s failed (exit %d): %s", name, code, LastLines(msg, 3)), Cause: "HARNESS_INSTALL_FAILED", Scope: e.Scope,
-			Fix: "add registry.npmjs.org to network.allow_hosts, then: boxer up --recreate && boxer shell " + name}
+			Fix: e.AllowFix([]string{"registry.npmjs.org"}) + ", then: boxer shell " + name}
 	}
 	return nil
 }

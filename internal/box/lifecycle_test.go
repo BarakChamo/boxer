@@ -149,7 +149,7 @@ func TestTheRunEgressFixNamesTheRecreate(t *testing.T) {
 	if _, err := e.Run([]string{"sh", "-c", refused}, RunOpts{Stdin: strings.NewReader(""), Stderr: &errb}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(errb.String(), `fix: add "registry.npmjs.org" to network.allow_hosts in boxer.toml, then: boxer up --recreate`) {
+	if !strings.Contains(errb.String(), `fix: add "registry.npmjs.org" to network.allow_hosts in boxer.toml, ask the person running boxer to approve it with `+"`boxer trust`"+`, then: boxer up --recreate`) {
 		t.Fatalf("stderr: %s", errb.String())
 	}
 }

@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -56,6 +58,7 @@ type doctorReport struct {
 	Warnings     []string        `json:"warnings"`
 	Error        string          `json:"error,omitempty"`
 	resolved     bool            // Env exists (config could be loaded)
+	deniedFix    string          // the fix printed under Denied
 }
 
 // scopeJSON is scope.Scope with the field names the JSON API promises.
@@ -243,6 +246,9 @@ func collectDoctor(e *box.Env, resolveErr error) *doctorReport {
 		// whole report with it.
 		// No since: doctor is asked what is wrong here, not what went wrong in one command.
 		r.Denied = box.DeniedHosts(client, e.Scope.Key, e.Cfg)
+		if r.deniedFix = e.HeldAllow(r.Denied); r.deniedFix == "" {
+			r.deniedFix = "add what the build needs to network.allow_hosts in boxer.toml, then: boxer trust && boxer up --recreate"
+		}
 	}
 	if e.Cfg.Enforcement == "shim" || e.Cfg.Enforcement == "both" {
 		sh := &doctorShims{OnPath: []string{}, Missing: []string{}}
@@ -277,6 +283,11 @@ func collectDoctor(e *box.Env, resolveErr error) *doctorReport {
 	for _, q := range hook.QuietHarnesses(e) {
 		name, _, _ := strings.Cut(q, " ")
 		r.Warnings = append(r.Warnings, q+": "+hook.QuietFix(name))
+	}
+	for _, h := range slices.Sorted(maps.Keys(harnessCLIs)) {
+		if install.Status(h, e.Git.Toplevel) == "partial" {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("%s is only partly installed in this repository, so commands typed in its shell may run on this machine; fix: boxer install %s", h, h))
+		}
 	}
 	r.Signals = hook.Signals(e.Cfg.Isolation, install.GitInstalled(e.Scope.Root))
 	// Installed content is published verbatim and never edited afterwards, so the drift check is
@@ -373,7 +384,7 @@ func printDoctor(r *doctorReport, w io.Writer) int {
 	}
 	if len(r.Denied) > 0 {
 		fmt.Fprintf(w, "denied:    %s — refused by the egress allowlist\n", strings.Join(r.Denied, ", "))
-		fmt.Fprintf(w, "           fix: add what the build needs to network.allow_hosts in boxer.toml\n")
+		fmt.Fprintf(w, "           fix: %s\n", r.deniedFix)
 	}
 	if st := r.Storage; st != nil {
 		fmt.Fprintf(w, "storage:   %d sandbox(es), %d pack(s) %s cached, %s free (boxer gc --all reclaims the packs)\n",
@@ -418,7 +429,7 @@ func printCaps(w io.Writer, c *vm.Caps) {
 		{"worktree mount", c.HostMounts, "the guest gets a copy, not the same files"},
 		{"egress allowlist", c.Allowlist, "network.mode = \"allowlist\" is refused; use \"off\" or \"on\""},
 		{"secrets by name", c.SecretEnv, "secret values reach the backend's argument vector"},
-		{"environment cache", c.Packs, "image_setup runs again for every worktree"},
+		{"environment cache", c.Packs || c.Commits, "image_setup runs again for every sandbox"},
 		{"fork", c.Branch, "needs a backend that can branch a running machine"},
 		{"egress log", c.Egress, "denials are not recorded, so a short allowlist is silent"},
 		{"disk usage", c.DiskUsage, "sizes report as unmeasured"},

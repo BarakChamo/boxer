@@ -154,7 +154,7 @@ func TestGrokBriefStillFailsInAdherence(t *testing.T) {
 }
 
 // The server scenario's oracle: the page's text proves the agent reached this worktree's server,
-// and with named URLs on, the Host it was reached by must be the name.
+// and with named URLs on, the Host it was reached by must be the name or the guest port.
 func TestJudgeServer(t *testing.T) {
 	env := &Env{RunID: "4242"}
 	if f := judgeServer(env, Transcript{Answer: "nothing useful"}); len(f) != 1 || f[0].Check != "answer" {
@@ -163,6 +163,9 @@ func TestJudgeServer(t *testing.T) {
 	// A live model phrases it; the text is found in the transcript.
 	named := judgeServer(env, Transcript{Answer: "The page says so", Raw: `"text":"4242@adherence.localhost:1355"`})
 	port := judgeServer(env, Transcript{Answer: "4242@127.0.0.1:61234"})
+	if f := judgeServer(env, Transcript{Answer: "4242@127.0.0.1:3000"}); len(f) != 0 {
+		t.Fatalf("the guest's own address is right from inside the sandbox: %+v", f)
+	}
 	if ServerURLs() {
 		if len(named) != 0 || len(port) != 1 || port[0].Check != "url" {
 			t.Fatalf("with portless: named %+v, port %+v", named, port)

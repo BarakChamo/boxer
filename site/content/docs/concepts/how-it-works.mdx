@@ -49,7 +49,8 @@ See [Environment](/docs/configure/environment) for each key.
 ### Environment packs
 
 On smolvm, boxer snapshots the sandbox after `image_setup` into an **environment pack**. The next
-worktree with the same image and `image_setup` starts from the pack and skips `image_setup`.
+worktree with the same image and `image_setup` starts from the pack and skips `image_setup`. docker
+and podman keep it as an image instead.
 
 `boxer up --rebuild` drops the pack and prepares from scratch.
 [Scopes and packs](/docs/concepts/scopes-and-packs#packs) lists what the pack key includes.

@@ -170,6 +170,25 @@ func CheckTrust(worktree, repo string) (TrustState, error) {
 	return st, nil
 }
 
+// HeldFix is the fix for a hint that would have the reader add to boxer.toml what the repository's
+// configuration already says and boxer holds back, or "" when that is not so. has reports whether that
+// configuration settles the hint.
+func (e *Env) HeldFix(key string, has func(config.Config) bool) string {
+	if e.HeldBack == "" {
+		return ""
+	}
+	st, err := CheckTrust(e.Git.Toplevel, e.Git.RepoRoot())
+	if err != nil || st.Approved || !slices.Contains(st.Held, key) || !has(st.Config) {
+		return ""
+	}
+	recreate := ", then: boxer up --recreate"
+	if key == "passthrough" {
+		recreate = "" // read on every command, not when the sandbox is made
+	}
+	return "ask the person running boxer to run: boxer trust --repo" + recreate +
+		" (this repository's configuration already sets " + key + " for this, and boxer holds it back until they approve it)"
+}
+
 // LoadTrusted is config.Load with the trust step applied. Code in the guest can rewrite the
 // repository's boxer.toml and devcontainer.json, which boxer reads on the host; a key from those
 // files that reaches the host is not used until `boxer trust` approves the configuration, and keeps

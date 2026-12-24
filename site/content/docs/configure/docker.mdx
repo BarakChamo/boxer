@@ -20,14 +20,17 @@ with the default, you give up three things:
 
 - **A kernel per sandbox.** All containers share one kernel.
 - **The egress allowlist.** The network is either on or off.
-- **Environment packs and forks.** `image_setup` runs again in every new worktree, instead of
-  once.
+- **Forks and saved packs.** `boxer fork` and `boxer pack` need smolvm. `image_setup` still runs
+  once: boxer keeps its result as an image, and the next worktree starts from it. With `build`, it
+  runs again for every sandbox, so put those lines in the Dockerfile.
 
 boxer limits each container to 4096 processes and drops the `NET_RAW` capability, so tools that open
 raw sockets, such as `tcpdump`, do not work in it.
 
 To make docker your default for every repository, put `backend = "docker"` and
-`[network] mode = "on"` in `~/.config/boxer/boxer.toml`. [Backends](/docs/backends) compares them all.
+`[network] mode = "on"` in `~/.config/boxer/boxer.toml`. Do this when smolvm is not installed: a
+worktree whose `boxer.toml` you have not [approved](/docs/reference/cli#boxer-trust) uses your own
+backend, and boxer refuses to run when that is missing. [Backends](/docs/backends) compares them all.
 
 ## Build your Dockerfile
 
@@ -116,8 +119,8 @@ DATABASE_URL = "postgres://postgres@127.0.0.1:5432/postgres"
 REDIS_URL = "redis://127.0.0.1:6379"
 ```
 
-- `image_setup` installs the services once. On smolvm, the result is cached, so the next worktree
-  boots in about 2 seconds instead of reinstalling.
+- `image_setup` installs the services once. The result is cached, so the next worktree does not
+  reinstall them. On smolvm it boots in about 2 seconds.
 - `volumes` keeps the database's files on your machine, one directory per worktree. They survive
   `boxer rm`, `--recreate` and idle reclaim. They are deleted a week after the worktree is gone, or
   by `boxer rm --volumes`.

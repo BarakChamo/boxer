@@ -3,7 +3,7 @@
   "skills": [
     {
       "description": "Run build, test, install and script commands inside this repository's boxer sandbox, a microVM or container mounted on the git worktree. Use before running any command that compiles, installs, downloads or executes project code, and whenever a command was refused with a line starting `boxer:`.",
-      "digest": "sha256:c772d3c8876efbddba77e1cd433af69fba2b43fe38ae08d5ead2f9353e73833b",
+      "digest": "sha256:fdaa0dcadabffc92a2d561f9c1df91d8f0b28c1fe422c775dbcec13cd2062033",
       "name": "boxer",
       "url": "https://boxer.sh/.well-known/agent-skills/boxer/SKILL.md",
       "version": "dev"

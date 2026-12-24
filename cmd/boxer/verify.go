@@ -11,13 +11,17 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/BarakChamo/boxer/internal/box"
+	"github.com/BarakChamo/boxer/internal/config"
 	"github.com/BarakChamo/boxer/internal/scope"
+	"github.com/BarakChamo/boxer/internal/sh"
 	"github.com/BarakChamo/boxer/internal/vm"
 )
 
@@ -40,11 +44,26 @@ type receipt struct {
 	Started  time.Time     `json:"started"`
 	Seconds  float64       `json:"seconds"`
 	Path     string        `json:"-"`
+
+	// Compared is the ref whose settings the commit's were compared with, and Changed what differs: a
+	// branch can make its check easier.
+	Compared *verifiedWith    `json:"compared_with,omitempty"`
+	Changed  []changedSetting `json:"changed_settings,omitempty"`
 }
 
 type verifiedWith struct {
 	Ref    string `json:"ref"`
 	Commit string `json:"commit"`
+}
+
+// changedSetting is a setting that decides what verify runs, or in what. Here and There are empty where
+// it is not set, and both are for an environment, whose values may be the person's own.
+type changedSetting struct {
+	Name  string `json:"name"`
+	Here  string `json:"here,omitempty"`
+	There string `json:"there,omitempty"`
+
+	hidden bool
 }
 
 type verifiedRun struct {
@@ -141,8 +160,21 @@ func verifyCmd(args []string, stdout, stderr io.Writer) int {
 // verify fills in the receipt. It returns the signal that ended it, if one did.
 func (r *receipt) verify(wt, names string, sigs chan os.Signal, stdout, stderr io.Writer) (stopped os.Signal) {
 	r.Result = "error"
+	dir := ""
 	fail := func(err error) os.Signal {
+		var be *box.Error
+		if errors.As(err, &be) { // the worktree it names is gone when this is read
+			named := *be
+			named.Scope = scope.Scope{Root: wt}
+			if be.Cause == "UNTRUSTED_CONFIG" {
+				named.Fix = r.trustFix(wt, dir, names)
+			}
+			err = &named
+		}
 		r.Error = err.Error()
+		if dir != "" {
+			r.Error = strings.ReplaceAll(r.Error, dir+string(filepath.Separator), "")
+		}
 		return nil
 	}
 	env, programs := withoutPrograms(wt)
@@ -178,12 +210,16 @@ func (r *receipt) verify(wt, names string, sigs chan os.Signal, stdout, stderr i
 		at = strings.TrimSpace(out)
 	}
 	base := filepath.Join(box.StateDir(), "verify")
-	discardVerified(base, wt)
-	// Named for the process, so that one that was killed is told from one at work.
-	dir := filepath.Join(base, strconv.Itoa(os.Getpid())+"-"+at[:12])
 	if err := os.MkdirAll(base, 0o755); err != nil {
 		return fail(err)
 	}
+	// An approval is kept by the worktree's real path, which is not this one under a link such as /tmp.
+	if real, err := filepath.EvalSymlinks(base); err == nil {
+		base = real
+	}
+	discardVerified(base, wt)
+	// Named for the process, so that one that was killed is told from one at work.
+	dir = filepath.Join(base, strconv.Itoa(os.Getpid())+"-"+at[:12])
 	defer discard(wt, dir)
 	if _, err := git("worktree", "add", "--detach", "--quiet", dir, at); err != nil {
 		return fail(err)
@@ -206,20 +242,18 @@ func (r *receipt) verify(wt, names string, sigs chan os.Signal, stdout, stderr i
 	}
 	e.Stderr = stderr
 	if r.HeldBack = e.HeldBack; r.HeldBack != "" {
-		fmt.Fprintln(stderr, "boxer: warning:", r.HeldBack)
+		fmt.Fprintf(stderr, "boxer: warning: %s\nboxer: fix: %s\n", r.HeldBack, r.trustFix(wt, dir, names))
 	}
 	tasks := strings.FieldsFunc(names, func(c rune) bool { return c == ',' || c == ' ' })
 	if len(tasks) == 0 {
-		tasks = []string{"test"}
-		if _, ok := e.Cfg.Tasks["verify"]; ok {
-			tasks = []string{"verify"}
-		}
+		tasks = []string{defaultTask(e.Cfg)}
 	}
 	for _, n := range tasks {
 		if _, err := task(e, n); err != nil {
 			return fail(err)
 		}
 	}
+	r.compare(wt, dir, e.Git.RepoRoot(), tasks, names == "", git, stderr)
 	image, _ := e.Image()
 	r.Backend, r.Image = e.VM.Name(), image
 	defer func() {
@@ -233,9 +267,7 @@ func (r *receipt) verify(wt, names string, sigs chan os.Signal, stdout, stderr i
 		}
 		return fail(err)
 	}
-	if c, ok := e.VM.(vm.Committer); ok {
-		r.ImageID = c.ImageID(image)
-	}
+	r.ImageID = e.ImageID()
 	r.Result = "pass"
 	for _, n := range tasks {
 		t, _ := task(e, n)
@@ -264,6 +296,139 @@ func (r *receipt) verify(wt, names string, sigs chan os.Signal, stdout, stderr i
 		}
 	}
 	return nil
+}
+
+// defaultTask is the task verify runs when none is named.
+func defaultTask(c config.Config) string {
+	if _, ok := c.Tasks["verify"]; ok {
+		return "verify"
+	}
+	return "test"
+}
+
+// compare says which settings that shape the check are not those of the ref it is verified against. Both
+// sides are what the files say, so a setting held back here is not also called changed.
+func (r *receipt) compare(wt, dir, repo string, tasks []string, byDefault bool, git func(...string) (string, error), stderr io.Writer) {
+	at := r.With
+	if at == nil {
+		name, commit := box.DefaultBranch(wt)
+		if commit == "" {
+			return
+		}
+		at = &verifiedWith{Ref: name, Commit: commit}
+	}
+	there, err := config.LoadCommitted(dir, func(rel string) ([]byte, error) {
+		out, err := git("cat-file", "blob", at.Commit+":"+rel)
+		if err != nil {
+			return nil, os.ErrNotExist
+		}
+		return []byte(out), nil
+	})
+	var here config.Config
+	if err == nil {
+		here, err = config.LoadWithoutHostEnv(dir, repo)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "boxer: warning: the settings of this check were not compared with those of %s: %v\n", at.Ref, err)
+		return
+	}
+	r.Compared = at
+	// A branch that drops the verify task is checked by its test task instead.
+	if n := defaultTask(there); byDefault && !slices.Contains(tasks, n) && n == "verify" {
+		tasks = append(slices.Clone(tasks), n)
+	}
+	was := checkSettings(there, tasks)
+	for i, s := range checkSettings(here, tasks) {
+		if s.Here == was[i].Here {
+			continue
+		}
+		s.There = was[i].Here
+		if s.hidden {
+			s.Here, s.There = "", ""
+		}
+		r.Changed = append(r.Changed, s)
+		fmt.Fprintf(stderr, "boxer: warning: this check is not the one %s has: %s\n", at.Ref, s.words(at.Ref))
+	}
+}
+
+// checkSettings are the settings that decide what verify runs and in what, in one order for every
+// configuration.
+func checkSettings(c config.Config, tasks []string) (s []changedSetting) {
+	add := func(name string, v any) {
+		text := fmt.Sprintf("%q", v)
+		if t, ok := v.(string); ok {
+			text = t
+		} else if text == "[]" {
+			text = ""
+		}
+		_, env := v.(map[string]string)
+		s = append(s, changedSetting{Name: name, Here: text, hidden: env})
+	}
+	for _, n := range tasks {
+		t := c.Tasks[n]
+		add("tasks."+n, t.Cmd)
+		add("tasks."+n+".junit", t.JUnit)
+		add("tasks."+n+".timeout", t.Timeout)
+		add("tasks."+n+".env", t.Env)
+	}
+	add("setup", c.Setup)
+	add("setup_inputs", c.SetupInputs)
+	add("image", c.Image)
+	add("image_setup", c.ImageSetup)
+	add("build", c.Build)
+	add("smolfile", c.Smolfile)
+	add("start", c.Start)
+	add("user", c.User)
+	add("env", c.Env)
+	return s
+}
+
+// words says how the setting differs. The values are the branch's to write, so nothing in them reaches a
+// terminal or a comment as anything but text.
+func (s changedSetting) words(ref string) string {
+	if s.Here == "" && s.There == "" {
+		return s.Name + " differs"
+	}
+	code := func(v string) string {
+		if v == "" {
+			return "not set"
+		}
+		return "`" + strings.Map(func(c rune) rune {
+			switch {
+			case c == '`':
+				return '\''
+			case !unicode.IsPrint(c):
+				return ' '
+			}
+			return c
+		}, v) + "`"
+	}
+	return fmt.Sprintf("%s is %s here, and %s in %s", s.Name, code(s.Here), code(s.There), ref)
+}
+
+// trustFix is the line that approves the configuration of the commit in dir, which is gone when a person
+// reads it. The approval of the caller's worktree counts when its settings are the same. Otherwise the
+// person needs a worktree that has them.
+func (r *receipt) trustFix(wt, dir, names string) string {
+	again := "boxer verify "
+	if r.With != nil {
+		again += "--with " + r.With.Commit[:12] + " "
+	}
+	if names != "" {
+		again += "--task " + sh.Quote(names) + " "
+	}
+	again += r.Commit[:12]
+	const ask, agent = "ask the person running boxer to run: ", " (an agent cannot approve the configuration)"
+	_, repo := cwdRoot()
+	a, errA := box.CheckTrust(wt, repo)
+	b, errB := box.CheckTrust(dir, repo)
+	if errA == nil && errB == nil && a.Config.HostDigest() == b.Config.HostDigest() {
+		return ask + "cd " + sh.Quote(wt) + " && boxer trust && " + again + agent
+	}
+	at, _ := scope.GitCommand(dir, "rev-parse", "HEAD").Output()
+	commit := strings.TrimSpace(string(at))
+	to := sh.Quote(filepath.Clean(wt) + "-" + commit[:min(12, len(commit))])
+	return ask + "git -C " + sh.Quote(wt) + " worktree add --detach " + to + " " + commit + " && cd " + to + " && boxer trust && " + again + agent
 }
 
 // withoutPrograms is the environment in which git runs none of the filters and merge drivers that the
@@ -320,13 +485,22 @@ func discardVerified(base, wt string) {
 	}
 }
 
-// save keeps the receipt, by commit.
+// save keeps the receipt, by commit. An error says nothing about the commit, so it does not replace a
+// receipt that does.
 func (r *receipt) save(stderr io.Writer) {
 	name := r.Commit[:12]
 	if r.With != nil {
 		name += "-with-" + r.With.Commit[:12]
 	}
 	r.Path = filepath.Join(box.StateDir(), "receipts", name+".json")
+	if r.Result == "error" {
+		var had receipt
+		if b, err := os.ReadFile(r.Path); err == nil && json.Unmarshal(b, &had) == nil && had.Result != "error" && had.verdict() != "" {
+			fmt.Fprintf(stderr, "boxer: kept the earlier receipt, which says the commit %s: %s\n", had.verdict(), r.Path)
+			r.Path = ""
+			return
+		}
+	}
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err == nil {
 		if err = os.MkdirAll(filepath.Dir(r.Path), 0o755); err == nil {
@@ -374,7 +548,12 @@ func (r receipt) text() string {
 	if r.Error != "" {
 		fmt.Fprintln(&b, r.Error)
 	}
-	fmt.Fprintf(&b, "  receipt    %s\n", r.Path)
+	for _, s := range r.Changed {
+		fmt.Fprintf(&b, "  changed    %s\n", s.words(r.Compared.Ref))
+	}
+	if r.Path != "" {
+		fmt.Fprintf(&b, "  receipt    %s\n", r.Path)
+	}
 	return b.String()
 }
 
@@ -395,6 +574,16 @@ func (r receipt) markdown() string {
 	}
 	if r.Error != "" {
 		fmt.Fprintf(&b, "```\n%s\n```\n", strings.ReplaceAll(r.Error, "```", "'''"))
+	}
+	if len(r.Changed) > 0 {
+		fmt.Fprintf(&b, "**This check is not the one `%s` has:**\n\n", r.Compared.Ref)
+		for _, s := range r.Changed {
+			fmt.Fprintf(&b, "- %s\n", s.words("`"+r.Compared.Ref+"`"))
+		}
+		b.WriteString("\n")
+	}
+	if r.HeldBack != "" {
+		fmt.Fprintf(&b, "Settings held back: %s\n\n", r.HeldBack)
 	}
 	if r.Backend != "" {
 		fmt.Fprintf(&b, "Run on a clean checkout, in a new %s sandbox from `%s`, by boxer %s. Reported by the machine that ran it, and not signed.\n", r.Backend, r.Image, r.Boxer)

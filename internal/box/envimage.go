@@ -47,6 +47,20 @@ func (e *Env) envImage(image string) (tag, record string) {
 	return "", record
 }
 
+// ImageID is the id of the image this sandbox's filesystem is: the committed environment where there is
+// one. "" on a backend that has no ids.
+func (e *Env) ImageID() string {
+	c, ok := e.VM.(vm.Committer)
+	if !ok {
+		return ""
+	}
+	image, _ := e.Image()
+	if tag, _ := e.envImage(image); tag != "" {
+		image = tag
+	}
+	return c.ImageID(image)
+}
+
 // commitEnv keeps the sandbox's filesystem, image_setup done, as an image.
 func (e *Env) commitEnv(image string) {
 	c, ok := e.VM.(vm.Committer)

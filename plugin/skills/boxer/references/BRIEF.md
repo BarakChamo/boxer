@@ -39,7 +39,8 @@ run a server on 3000. `boxer status --json` says where: `ports` maps each guest 
 port, and `urls`, when the repository enables `[urls]`, maps it to a stable name served by
 [portless](https://github.com/vercel-labs/portless) — `https://<branch>.<repo>.localhost`, or the
 sandbox's own two-word name in place of the branch for a detached worktree. Prefer the URL; it
-does not change when the sandbox restarts. From inside the sandbox none of that applies: the server is at
+does not change when the sandbox restarts. All of these are for a browser or a program on the host.
+From inside the sandbox, where your commands run, none of them answers: the server is at
 `127.0.0.1:<port>` there, and `$BOXER_URLS` / `$BOXER_PORTS` carry the host-side addresses.
 
 ## Reading a refusal

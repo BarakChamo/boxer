@@ -91,3 +91,34 @@ func TestLogsIgnoresAnUnapprovedTelemetryPath(t *testing.T) {
 		t.Fatalf("logs read the unapproved telemetry.path:\n%s", out)
 	}
 }
+
+// A sandbox made while the keys were held back still lacks them after the approval, and trust said
+// only that they now take effect.
+func TestTrustSaysTheSandboxNeedsARecreate(t *testing.T) {
+	vmtest.Install(t)
+	vmtest.RepoIn(t, vmtest.NoWorktreeCheck+"[network]\nallow_hosts = [\"registry.npmjs.org\"]\nports = [\"auto:3000\"]\n")
+	t.Setenv("BOXER_TRUST", "")
+	const again = "fix: boxer up --recreate"
+	for _, cmd := range [][]string{{"trust"}, {"trust", "--repo"}} {
+		if code, out := call(t, nil, cmd...); code != 0 || strings.Contains(out, again) {
+			t.Fatalf("no sandbox, nothing to recreate: %d %s", code, out)
+		}
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir()) // as before the approval
+	if code, out := call(t, nil, "up"); code != 0 {
+		t.Fatal(out)
+	}
+	// The hint for a sandbox without ports is the same approval, not an edit the file already has.
+	if code, out := call(t, nil, "url"); code != 1 || !strings.Contains(out, "boxer trust --repo, then: boxer up --recreate") {
+		t.Errorf("%d %s", code, out)
+	}
+	vmtest.SetEgress(t, `[{"timestamp":"2099-01-01T00:00:00Z","operation":"resolve","dest":"registry.npmjs.org"}]`)
+	if _, out := call(t, nil, "doctor"); !strings.Contains(out, "fix: ask the person running boxer to run: boxer trust --repo") {
+		t.Errorf("doctor's fix for a denied host: %s", out)
+	}
+	for _, cmd := range [][]string{{"trust"}, {"trust", "--repo"}} {
+		if code, out := call(t, nil, cmd...); code != 0 || !strings.Contains(out, again) {
+			t.Errorf("%v: %d %s", cmd, code, out)
+		}
+	}
+}

@@ -287,8 +287,9 @@ boxer url --all
 boxer open --all
 ```
 
-Prints the address of this worktree's server, which is its [`[urls]`](/docs/configure/urls) name or else
+Prints the address where your machine reaches this worktree's server, which is its [`[urls]`](/docs/configure/urls) name or else
 `http://127.0.0.1:<host port>`, or the address the forward names, such as `http://[::1]:<host port>`.
+It does not answer inside the sandbox: a command there uses `http://127.0.0.1:<guest port>`.
 A fork child forwards no ports of its own. `PORT` is the guest port. The default is the first forwarded port, sorted as text.
 `open` also opens the address in a browser when a person is at the terminal. The command exits 4
 when this scope has no sandbox. It exits 1 when the sandbox forwards no ports, or not the one you
@@ -390,6 +391,8 @@ that was never added, or a branch that breaks once it is merged. See
 It runs the task called `verify` in [`[tasks]`](/docs/configure/tasks), or else `test`. It exits 0
 when every task passed, and 1 when one failed, the merge has conflicts or boxer could not run them.
 The receipt is saved in `$XDG_STATE_HOME/boxer/receipts` (`~/.local/state/boxer/receipts`) for 90 days.
+A run that ends in `error` does not replace an earlier receipt that has a result. When the commit
+[changes its own check](/docs/use/verify#what-it-does-not-check), a warning says so.
 
 | Flag | Default | |
 | --- | --- | --- |
@@ -464,6 +467,9 @@ you. A worktree takes that approval only when its keys are the ones you approved
 already on the default branch or in the main checkout. A branch with commits of its own is not
 covered until they are merged, but a worktree that was covered once stays so while its keys are the
 same. Either way, a changed set of those keys has to be approved again.
+
+A sandbox made before the approval keeps the settings it was made with. When this worktree has one,
+`boxer trust` names what it lacks and says to run `boxer up --recreate`.
 
  `up` and `run` print a warning naming the keys while they are
 held back, and the MCP server puts it at the top of the first tool result of a session. `BOXER_TRUST=1` approves every configuration without a prompt, for CI and other places
@@ -612,9 +618,11 @@ harnesses: when one of `all`, or of `claude-code codex`, is refused, none is ins
 names the file and the command to run again.
 
 boxer's section in `AGENTS.md` or `GEMINI.md` is found by its heading and release line, so an
-install replaces one an older release wrote, in place. boxer's hook is recognised by the exact
-command it writes, `boxer hook` followed by one of the harness names boxer's hook speaks
-(`boxer hook claude-code`, `boxer hook gemini-cli`), so a hook of yours that mentions boxer, or a
+install replaces one an older release wrote, in place. In a repository, the hook that runs before a
+command and the one at session start begin with `command -v boxer`: where boxer is missing, the first
+refuses the command and the second says why. `BOXER_MODE=off` turns both off. boxer's hook is recognised
+by the exact command it writes, with that check or, as earlier releases wrote it, without: `boxer hook`
+followed by one of the harness names boxer's hook speaks (`boxer hook claude-code`, `boxer hook gemini-cli`). So a hook of yours that mentions boxer, or a
 `boxer hook audit` wrapper of your own, is left alone.
 
 `git` honours `core.hooksPath`. When that names something other than a directory, such as

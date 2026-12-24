@@ -1106,6 +1106,10 @@ func TestSetupOutOfMemoryExplainsItself(t *testing.T) {
 	if strings.Contains(other.Reason, "out of memory") {
 		t.Fatalf("an ordinary failure is not an OOM: %q", other.Reason)
 	}
+	// A lockfile that disagrees with package.json is no fault of the setup list.
+	if !strings.HasPrefix(other.Fix, "correct what the command reports, or change the `setup` list") {
+		t.Errorf("the fix blames the list: %q", other.Fix)
+	}
 }
 
 // boxer.toml is committed, so every worktree of a repository asks for the same host port. The

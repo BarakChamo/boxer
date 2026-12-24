@@ -26,7 +26,7 @@ Check these causes in order:
 | Codex in a linked worktree. Codex reads project config from the main repository, so it never reads a `.codex/` in the worktree alone. | Run `boxer install codex` from the worktree, which writes both. Or run `boxer install codex --user`. |
 | Project hooks are not trusted. Codex and Grok ignore project hooks until the folder is trusted. | Run `/hooks` once in Codex, or launch Grok once with `--trust`. |
 | The integration is not on the branch. An orchestrator cut the worktree from a branch without the `boxer install` files. | Commit them on the branch the orchestrator starts from. |
-| The orchestrator cannot find `boxer`. A GUI app may not see your shell's `PATH`. | Run `boxer doctor` in the task's worktree. See [Orchestrators](/docs/orchestrators#put-boxer-on-the-orchestrators-path). |
+| The harness or orchestrator cannot find `boxer`. A GUI app may not see your shell's `PATH`. Project hooks written by an earlier release let commands through then; the current ones [refuse them](/docs/setup#when-a-teammate-clones-the-repository). | Run `boxer install <harness>` again and commit it, and run `boxer doctor` in the task's worktree. See [Orchestrators](/docs/orchestrators#put-boxer-on-the-orchestrators-path). |
 
 ## The sandbox will not start
 
@@ -57,10 +57,11 @@ The guest shows an ordinary DNS or connect error, and boxer adds a line after it
 $ boxer run -c 'npm ci'
 npm error network request to https://registry.npmjs.org/... failed
 boxer: the egress allowlist refused registry.npmjs.org during this command
-boxer: fix: add "registry.npmjs.org" to network.allow_hosts in boxer.toml, then: boxer up --recreate (the allowlist is set when the sandbox is created)
+boxer: fix: add "registry.npmjs.org" to network.allow_hosts in boxer.toml, ask the person running boxer to approve it with `boxer trust`, then: boxer up --recreate (the allowlist is set when the sandbox is created)
 ```
 
-**Cause.** The allowlist refused the host.
+**Cause.** The allowlist refused the host. In a fresh clone, `boxer.toml` may already allow it, and
+boxer holds that back until you approve it. The `fix:` line then says `boxer trust --repo`.
 
 **Fix.** Follow the `fix:` line. `boxer doctor` lists every host the allowlist refused, under
 `denied:`.
@@ -96,8 +97,8 @@ the guest, and boxer quotes its tail in the error.
 **Cause.** The agent could not reach the server you told it about. Inside the guest the server is
 at `127.0.0.1:<guest port>`. The host-forwarded port does not exist there.
 
-**Fix.** Give the agent the guest port. Or turn on [`[urls]`](/docs/configure/urls) and have the
-agent run `boxer url`.
+**Fix.** Give the agent the guest port, for its own commands. The address `boxer url` prints is for your
+browser. When a command in the sandbox fails on that address, boxer names the one to use.
 
 ### A `[urls]` name refuses the connection
 

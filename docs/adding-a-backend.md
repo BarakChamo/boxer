@@ -16,7 +16,7 @@ backends refuse what they cannot honour, by name, rather than degrading:
 | boundary | a kernel per sandbox | **a kernel per sandbox** | one shared kernel |
 | worktree | mounted | mounted | mounted |
 | `network.mode = "allowlist"` | enforced | **refused** | **refused** — see rule 3 |
-| environment cache (packs) | yes | refused | refused; `image_setup` re-runs per worktree |
+| environment cache (packs) | yes | refused; `image_setup` re-runs per sandbox | no packs; the result of `image_setup` is kept as an image |
 | fork / branch | yes | refused | refused |
 | egress denials reported | yes | refused | refused |
 | secrets kept out of argv | `--secret-env` | a 0600 `--env-file` | a 0600 `--env-file` |

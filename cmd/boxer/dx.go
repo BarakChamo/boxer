@@ -1079,7 +1079,11 @@ func urlCmd(open bool, e *box.Env, args []string, stdout, stderr io.Writer) int 
 			fmt.Fprintln(stderr, "boxer: this sandbox was created before network.ports, and forwards none of them\nboxer: fix: boxer up --recreate")
 			return 1
 		}
-		fmt.Fprintln(stderr, "boxer: this sandbox forwards no ports\nboxer: fix: add network.ports = [\"auto:3000\"] to boxer.toml, then boxer up --recreate")
+		fix := e.HeldFix("network.ports", func(c config.Config) bool { return len(c.Network.Ports) > 0 })
+		if fix == "" {
+			fix = "add network.ports = [\"auto:3000\"] to boxer.toml, ask the person running boxer to approve it with `boxer trust`, then: boxer up --recreate"
+		}
+		fmt.Fprintln(stderr, "boxer: this sandbox forwards no ports\nboxer: fix: "+fix)
 		return 1
 	}
 	guest := sortedMapKeys(urls)[0]

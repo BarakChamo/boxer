@@ -107,7 +107,7 @@ Three keys install things:
 
 | key | runs | how often | use it for |
 | --- | --- | --- | --- |
-| `image_setup` | in the guest, as root | once per sandbox. On smolvm, once per host, because the result goes into the [environment pack](/docs/concepts/scopes-and-packs#packs) | system packages, global tools, compilers |
+| `image_setup` | in the guest, as root | once per host on smolvm, docker and podman, which keep the result as an [environment pack](/docs/concepts/scopes-and-packs#packs) or an image. Once per sandbox on unkernel and Apple `container`, and with `build` on docker and podman | system packages, global tools, compilers |
 | `setup` | in the guest, in the mounted worktree | once per worktree, and again after the list changes | `npm ci`, `uv sync`, anything that writes into the worktree |
 | `[prep] commands` | on the host, in the worktree | once per worktree, and again after the list changes | installing packages that ship prebuilt binaries, faster than the guest can |
 

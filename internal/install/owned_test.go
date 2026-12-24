@@ -252,6 +252,7 @@ func TestOnlyDialectHooksAreBoxers(t *testing.T) {
 	for cmd, want := range map[string]bool{
 		"boxer hook claude-code": true, "boxer hook gemini-cli": true, " boxer hook codex ": true,
 		"boxer hook audit": false, "boxer hook mylogger": false, "boxer hook claude-code --x": false,
+		hookGuard + "boxer hook codex; exit 2": true, "boxer hook codex; ./mine": false, hookGuard + "boxer hook audit; exit 2": false,
 	} {
 		if got := isBoxerHook(map[string]any{"type": "command", "command": cmd}); got != want {
 			t.Errorf("%q: %v", cmd, got)

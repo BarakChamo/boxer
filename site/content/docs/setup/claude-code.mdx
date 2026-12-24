@@ -39,6 +39,9 @@ Then ask Claude to run `node -p process.platform`. It prints `linux`.
 
 ## Options
 
+- **Permission prompts:** a command that boxer rewrites into the sandbox is approved without a prompt, even one
+  Claude Code would have asked you about. To keep the prompt, set
+  [`hook_permission = "ask"`](/docs/reference/configuration#hook_permission) in `boxer.toml`.
 - **Lines that also run git:** Claude's `npm test && git push` becomes `boxer run -c 'npm test' && git push`,
   and Claude Code's own rules decide about it, so a rule against `git push` still holds. If it asks about the
   `boxer run` part, add `"Bash(boxer run:*)"` to `permissions.allow` in `.claude/settings.json`.
