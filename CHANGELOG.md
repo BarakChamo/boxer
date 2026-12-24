@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
   only prints a warning. `boxer install dsh` and the setup page now say how to add it. If you use DSH, do that.
 - **Paperclip's new runner does not load boxer's hooks**, so commands run on the host. The Paperclip page now
   says to use its `legacy` runner, which does.
+- **Copilot's `boxer_run` could work on the wrong repository.** Where `GITHUB_WORKSPACE` is set, Copilot
+  starts MCP servers there, whatever folder it works in itself. Run `boxer install copilot --user` again.
+- The CI page says how to let Gemini CLI pass `BOXER_TRUST` to boxer in GitHub Actions.
 
 ## [1.6.0] - 2026-12-24
 

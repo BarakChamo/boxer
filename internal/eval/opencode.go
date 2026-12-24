@@ -3,6 +3,7 @@ package eval
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -82,10 +83,12 @@ func (OpenCode) Run(env *Env, c Cell, prompt string) (Transcript, error) {
 	// real one.
 	data := filepath.Join(env.Work, "xdg-data")
 	if home, err := os.UserHomeDir(); err == nil && runtime.GOOS == "linux" && os.Getenv("XDG_DATA_HOME") == "" {
-		if err := os.MkdirAll(data, 0o755); err != nil {
+		// smolvm cannot create its directory through a link to nothing.
+		real := filepath.Join(home, ".local", "share", "smolvm")
+		if err := errors.Join(os.MkdirAll(data, 0o755), os.MkdirAll(real, 0o755)); err != nil {
 			return Transcript{}, err
 		}
-		if err := os.Symlink(filepath.Join(home, ".local", "share", "smolvm"), filepath.Join(data, "smolvm")); err != nil && !os.IsExist(err) {
+		if err := os.Symlink(real, filepath.Join(data, "smolvm")); err != nil && !os.IsExist(err) {
 			return Transcript{}, err
 		}
 	}

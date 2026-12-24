@@ -51,7 +51,8 @@ func (d Gemini) Prepare(env *Env, c Cell) error {
 	if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o755); err != nil {
 		return err
 	}
-	settings := `{"security":{"auth":{"selectedType":"gemini-api-key"}},"general":{"disableAutoUpdate":true,"disableUpdateNag":true},"privacy":{"usageStatisticsEnabled":false}}` + "\n"
+	// Where GITHUB_SHA is set, Gemini keeps every variable it is not told of from its hooks.
+	settings := `{"security":{"auth":{"selectedType":"gemini-api-key"},"environmentVariableRedaction":{"allowed":["BOXER_TRUST","BOXER_TRACE","BOXER_PACKS","XDG_CONFIG_HOME","XDG_STATE_HOME"]}},"general":{"disableAutoUpdate":true,"disableUpdateNag":true},"privacy":{"usageStatisticsEnabled":false}}` + "\n"
 	if err := os.WriteFile(filepath.Join(home, ".gemini", "settings.json"), []byte(settings), 0o644); err != nil {
 		return err
 	}

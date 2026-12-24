@@ -534,6 +534,9 @@ func User(harness string, cfg config.Config, version string) (Result, error) {
 		}); err != nil {
 			return *r, err
 		}
+		// Without a cwd, Copilot starts the server in $GITHUB_WORKSPACE when that is set, and
+		// boxer_run would work on that repository rather than on the session's.
+		server["cwd"] = "."
 		if err := r.mergeJSON(filepath.Join(home, "mcp-config.json"), func(m map[string]any) error {
 			return setIn(m, "mcpServers", "boxer", server)
 		}); err != nil {
