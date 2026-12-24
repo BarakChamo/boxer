@@ -249,6 +249,29 @@ configuration, and `boxer trust` only confirms that a person saw it, not that it
 Treat a repository's boxer configuration like its `Makefile` or its `package.json` install
 scripts. boxer never fetches configuration or content from the network.
 
+## New package releases
+
+Most malicious releases of a popular package are found within days. In an npm project `boxer init` writes:
+
+```toml
+[env]
+NPM_CONFIG_MIN_RELEASE_AGE = "3"   # days
+```
+
+`npm install <package>` in the sandbox then picks the newest release that is at least three days old. It
+needs npm 11.10 or later; an older npm ignores it without a word. `npm ci` still installs exactly what the lockfile
+names, however new. It is a default for the agent's own installs: a command in the sandbox can unset it.
+
+Set it in the project's own files for the others, because their variable does harm or does not exist:
+
+| Tool | Setting | Why boxer does not set it |
+| --- | --- | --- |
+| pnpm | `minimumReleaseAge` (minutes) in `pnpm-workspace.yaml` | It also refuses a lockfile that names a newer release |
+| Yarn 4.10+ | `npmMinimalAgeGate: 3d` in `.yarnrc.yml` | Earlier versions stop at a setting they do not know |
+| Bun | `minimumReleaseAge` (seconds) under `[install]` in `bunfig.toml` | It has no variable |
+| uv | `exclude-newer = "3 days"` under `[tool.uv]` | The variable makes uv resolve an existing lockfile again |
+| pip 26+ | `--uploaded-prior-to=P3D` | A requirement pinned to a newer release fails |
+
 ## Forwarded ports and URLs
 
 A port in `network.ports` lets the host reach the guest. boxer binds it to `127.0.0.1` on every

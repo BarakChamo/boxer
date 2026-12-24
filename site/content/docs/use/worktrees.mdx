@@ -69,6 +69,26 @@ memory = "2G"
 
 See [Manage sandboxes](/docs/use/managing) for the rest.
 
+## Start each one in under a second
+
+Without help, every worktree pays for its own `npm ci`. Name the files that install depends on, and the next
+worktree gets a copy-on-write clone of the first one's `node_modules` instead:
+
+```toml
+setup        = ["npm ci"]
+setup_inputs = ["**/package.json", "package-lock.json", ".npmrc"]
+```
+
+[`boxer init`](/docs/reference/cli#boxer-init) writes both. On an M-series Mac, `boxer up` in a new worktree with Next.js, TypeScript,
+ESLint and Vitest (350 MB, 10,500 files) took:
+
+| Backend | first worktree | the next ones |
+| --- | --- | --- |
+| docker (OrbStack) | 11.4 s | 0.4 s |
+| smolvm | 25.1 s | 0.65 s |
+
+See [`setup_inputs`](/docs/reference/configuration#setup_inputs) for when a result is reused and when it is not.
+
 ## Orchestrators
 
 Tools that cut a worktree per task (Conductor, T3 Code, Paperclip, herdr) get a sandbox per task.

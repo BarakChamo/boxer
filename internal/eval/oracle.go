@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/BarakChamo/boxer/internal/config"
@@ -308,6 +309,8 @@ func judgeVM(env *Env, c Cell, expectDeny bool) []Finding {
 		m, ok, err := client.Status(sc.Key)
 		if err != nil {
 			add("vm", "%v", err)
+		} else if !ok && expectDeny && !startsASession(c.Harness) {
+			// Its only command was refused, and nothing else of its had asked for a sandbox.
 		} else if !ok {
 			add("vm", "no VM %s after the run", sc.Key)
 		} else if m.Labels["boxer.root"] != root {
@@ -370,4 +373,10 @@ func usedRunTool(tr Transcript) bool {
 		}
 	}
 	return false
+}
+
+// startsASession reports a harness that tells boxer when a session begins, which is when boxer makes
+// the sandbox unasked.
+func startsASession(harness string) bool {
+	return slices.ContainsFunc(hook.Signals("worktree", false), func(s hook.Signal) bool { return s.Harness == harness && s.SessionStart })
 }

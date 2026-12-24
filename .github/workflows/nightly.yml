@@ -1,0 +1,80 @@
+name: nightly
+# A harness can update and stop calling boxer's hooks without an error: its commands then run on the
+# host. So every night each one's newest release goes through the scripted-model tier.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  newest:
+    # Runs programs published today, so it holds no secret and can write nothing.
+    name: ${{ matrix.harness }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { harness: claude-code, bin: claude, package: "@anthropic-ai/claude-code" }
+          - { harness: codex, bin: codex, package: "@openai/codex" }
+          - { harness: copilot, bin: copilot, package: "@github/copilot" }
+          - { harness: gemini-cli, bin: gemini, package: "@google/gemini-cli" }
+          - { harness: kimi, bin: kimi, package: "@moonshot-ai/kimi-code" }
+          - { harness: opencode, bin: opencode, package: opencode-ai }
+          - { harness: pi, bin: pi, package: "@earendil-works/pi-coding-agent" }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - run: go build -o bin/ ./cmd/boxer ./cmd/boxer-eval
+      - name: Install smolvm
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/smol-machines/smolvm/releases/download/v1.45.0/smolvm-1.45.0-linux-x86_64.tar.gz
+          echo "60bd4643109cc05b4fd0dac786981dfaac569dbd435dd00103e46164b50ccce4  smolvm-1.45.0-linux-x86_64.tar.gz" | sha256sum -c
+          tar xzf smolvm-1.45.0-linux-x86_64.tar.gz
+          dirname "$(find "$PWD" -type f -name smolvm | head -1)" >> "$GITHUB_PATH"
+          sudo chmod 666 /dev/kvm
+      - name: Install the newest ${{ matrix.harness }}
+        run: npm install -g --no-audit --no-fund "${{ matrix.package }}@latest"
+      # The evaluator skips a harness it cannot find, and a skip would pass.
+      - run: ${{ matrix.bin }} --version
+      - name: Scripted-model tier
+        run: |
+          export PATH="$PWD/bin:$PATH"
+          boxer-eval --tier t1 --harness "${{ matrix.harness }}" --out report.md
+      - name: Report
+        if: always()
+        run: if [ -f report.md ]; then cat report.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+  tell:
+    # Apart from the jobs above, because it can write issues.
+    needs: newest
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: "nightly: the newest release of a harness fails with boxer"
+    steps:
+      - name: Open one issue, or add to the one that is open
+        run: |
+          {
+            echo "Failed: $(gh run view "$GITHUB_RUN_ID" --json jobs --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(", ")')"
+            echo
+            echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > body.md
+          open=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number,title --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          if [ -n "$open" ]; then gh issue comment "$open" --body-file body.md; else gh issue create --title "$TITLE" --body-file body.md; fi

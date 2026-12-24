@@ -84,6 +84,15 @@ func SweepState(live map[string]bool, now time.Time) int {
 			}
 		}
 	}
+	// Which harness's hooks ran where: by repository, so no scope's removal takes one with it.
+	old, _ := filepath.Glob(filepath.Join(root, "heard", "*"))
+	for _, p := range old {
+		if st, err := os.Stat(p); err == nil && now.Sub(st.ModTime()) > staleAfter {
+			_ = os.Remove(p)
+			removed++
+		}
+	}
+	removed += sweepFirstSetups()
 	stale := func(key string, info os.FileInfo) bool {
 		if live[key] {
 			return false

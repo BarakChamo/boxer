@@ -20,6 +20,7 @@ Check these causes in order:
 | Cause | Fix |
 | --- | --- |
 | No integration is in effect. `boxer doctor` shows whether one is installed for this harness and enforcing. | Run `boxer install <harness>`. |
+| The harness stopped calling boxer. An update can break its hooks without an error. boxer notices when a session starts its MCP server and no hook runs: it tells the model on its first `boxer_run`, and `boxer status` and `boxer doctor` repeat the warning until a hook runs again. | Restart the harness and trust the project if it asks. Then run `boxer install <harness>` again. |
 | The program is not on `intercept`. Only listed programs are sandboxed. | Add it to `intercept` in `boxer.toml`. |
 | The harness uses a login shell. `zsh -lc` rebuilds `PATH` and puts system binaries ahead of shims. `boxer doctor` reports this. | Switch to hooks or tool mode. See [integration levels](/docs/setup/integration-levels). |
 | Codex in a linked worktree. Codex reads project config from the main repository, so it never reads a `.codex/` in the worktree alone. | Run `boxer install codex` from the worktree, which writes both. Or run `boxer install codex --user`. |
@@ -201,8 +202,9 @@ The first `boxer up` in a repository takes minutes, and so does the second.
 the second run is also slow, the pack key changed. The key includes `image_setup`, `env`, `mounts`,
 `start` and `ready`. See [packs](/docs/concepts/scopes-and-packs#the-key).
 
-**Fix.** Keep those keys stable. Packs exist on smolvm only. On other backends `image_setup` runs
-once per sandbox.
+**Fix.** Keep those keys stable. If a new worktree is what is slow, set
+[`setup_inputs`](/docs/reference/configuration#setup_inputs). On unkernel and Apple `container`, `image_setup` runs once
+per sandbox.
 
 ## The disk is full
 

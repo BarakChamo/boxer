@@ -341,6 +341,7 @@ func Run(harness string, stdin io.Reader, stdout, stderr io.Writer, resolve Reso
 		}
 		return 0
 	}
+	heard(e, harness)
 	switch purpose {
 	case "intercept":
 		return intercept(d, e, in, stdout, stderr)

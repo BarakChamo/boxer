@@ -737,7 +737,14 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	// over — and a pack boot is ~1.6s of otherwise dead time to install into. Joined before
 	// `setup`, which is the first step that could observe what prep wrote.
 	prep := make(chan error, 1)
-	go func() { prep <- e.Prep() }()
+	var cloned time.Time // when an earlier setup's result was put in the worktree
+	go func() {
+		err := e.Prep()
+		if err == nil && e.reuseSetup() {
+			cloned = time.Now()
+		}
+		prep <- err
+	}()
 	var prepErr error
 	var prepOnce sync.Once
 	joinPrep := func() error {
@@ -918,6 +925,9 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	// the two running at once is a race over one directory.
 	if err := joinPrep(); err != nil {
 		return created, err
+	}
+	if stale := vm.CapsOf(e.VM).Stale; !cloned.IsZero() && time.Since(cloned) < stale {
+		e.freshen(stale, stale-time.Since(cloned))
 	}
 	if err := e.setup(); err != nil {
 		var intr *vm.Interrupted
@@ -1484,6 +1494,12 @@ func (e *Env) create() (err error) {
 			}
 		}
 	}
+	if tag, record := e.envImage(image); tag != "" && from == "" && e.Cfg.Smolfile == "" {
+		labels[vm.ImageLabel] = image
+		image = tag
+		now := time.Now()
+		_ = os.Chtimes(record, now, now)
+	}
 	var unlockPack func()
 	releasePack := func() { // once: a second unlock would act on a descriptor since reused
 		if unlockPack != nil {
@@ -1787,9 +1803,13 @@ func (e *Env) DropEnvPack() (string, error) {
 	// there is a pack to drop. This was once removed only alongside a pack, so on docker, podman
 	// and Apple container, or with no image_setup, `--rebuild` never ran `setup` again.
 	_ = os.Remove(setupMarkerPath(e.Scope.Root, e.worktreeKey(), e.Cfg))
+	e.dropSetup()
 	image, _ := e.Image()
 	if image == "" || len(e.Cfg.ImageSetup) == 0 {
 		return "", nil
+	}
+	if tag, record := e.envImage(image); tag != "" {
+		return tag, os.Remove(record) // the tag moves to what is made next
 	}
 	// On smolvm a built image boots from an archive, and the pack is keyed by the archive's path,
 	// which is known only after the build. Every archive of this Dockerfile is a candidate.
@@ -1852,6 +1872,7 @@ func (e *Env) PackEnv() {
 	// refusing, the same as every other reason this function declines.
 	packer, ok := e.VM.(vm.Packer)
 	if !ok {
+		e.commitEnv(image)
 		return
 	}
 	side := PackPath(EnvKey(image, e.Cfg))
@@ -2657,6 +2678,7 @@ func (e *Env) setup() error {
 	if _, err := os.Stat(marker); err == nil {
 		return nil
 	}
+	keep := e.keepSetup()
 	for _, cmd := range e.Cfg.Setup {
 		fmt.Fprintf(e.Stderr, "boxer: setup: %s\n", firstLineOf(cmd))
 		denied := e.egressMark()
@@ -2674,6 +2696,7 @@ func (e *Env) setup() error {
 			return e.fail(e.setupError("setup", "`setup`", code, cmd, hosts))
 		}
 	}
+	keep()
 	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
 		return err
 	}

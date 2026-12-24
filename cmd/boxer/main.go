@@ -803,6 +803,10 @@ func statusCmd(e *box.Env, asJSON bool, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	for _, q := range hook.QuietHarnesses(e) {
+		name, _, _ := strings.Cut(q, " ")
+		fmt.Fprintf(stderr, "boxer: warning: %s\nboxer: fix: %s\n", q, hook.QuietFix(name))
+	}
 	img, why := e.Image()
 	s := statusJSON{
 		Scope: e.Scope.Key, Name: e.Scope.Slug(), Isolation: e.Scope.Isolation, Worktree: e.Scope.Root, MountAt: e.MountAt(),
@@ -880,8 +884,10 @@ type gcJSON struct {
 
 	// Leftover is set for a smolvm pack machine or boot process that outlived its machine.
 	Leftover string `json:"leftover,omitempty"`
-	// Tag is set for a build tag no sandbox and no worktree is left to use.
+	// Tag is set for a build tag no sandbox and no worktree is left to use, or a cached image_setup.
 	Tag string `json:"tag,omitempty"`
+	// Setups is how many kept results of setup went.
+	Setups int `json:"setups,omitempty"`
 }
 
 func gcCmd(args []string, stdout, stderr io.Writer) int {
@@ -1083,6 +1089,22 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "%s image %s (%s)\n", map[bool]string{false: "deleted", true: "would delete"}[*dry], tag, row.Reason)
 		}
 	}
+	envIdle := idle
+	if *all {
+		envIdle = time.Nanosecond
+	}
+	for _, tag := range box.SweepEnvImages(envIdle, *dry) {
+		rows = append(rows, gcJSON{Tag: tag, Reason: "cached image_setup, unused", Deleted: !*dry})
+		if !*asJSON {
+			fmt.Fprintf(stdout, "%s image %s (cached image_setup, unused)\n", map[bool]string{false: "deleted", true: "would delete"}[*dry], tag)
+		}
+	}
+	if n := box.SweepSetups(*all, *dry); n > 0 {
+		rows = append(rows, gcJSON{Setups: n, Reason: "kept results of setup, unused", Deleted: !*dry})
+		if !*asJSON {
+			fmt.Fprintf(stdout, "%s %d kept result(s) of setup\n", map[bool]string{false: "deleted", true: "would delete"}[*dry], n)
+		}
+	}
 	// The throwaway machine of a `pack create` that was killed, and a boot process smolvm left
 	// running for a deleted machine: neither shows in any listing, so this is the only place a
 	// person or a script can see them go.
@@ -1162,7 +1184,7 @@ func gcCmd(args []string, stdout, stderr io.Writer) int {
 		if r.Pack != "" {
 			packs++
 			freed += r.Bytes
-		} else if r.Volumes == "" && r.Leftover == "" && r.Tag == "" && !r.stop {
+		} else if r.Volumes == "" && r.Leftover == "" && r.Tag == "" && r.Setups == 0 && !r.stop {
 			machines++
 		}
 	}

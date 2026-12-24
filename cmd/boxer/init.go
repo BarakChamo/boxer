@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -124,6 +125,43 @@ func installedBackend(def string) string {
 	return def
 }
 
+// setupInputs are the files the starter setup's result depends on. For a JavaScript project whose
+// packages run nothing of their own on install those are the manifests and the lockfile; for any other,
+// everything git tracks, which is always right and makes only worktrees of the same content share.
+func setupInputs(e *box.Env, lockfile string) []string {
+	all := []string{"*"}
+	more, js := map[string][]string{
+		"package-lock.json": nil,
+		"bun.lock":          {"**/bunfig.toml", "patches/**"},
+		"bun.lockb":         {"**/bunfig.toml", "patches/**"},
+		"pnpm-lock.yaml":    {"pnpm-workspace.yaml", ".pnpmfile.cjs", "patches/**"},
+		"yarn.lock":         {".yarnrc", ".yarnrc.yml", ".yarn/**"},
+	}[lockfile]
+	if !js {
+		return all
+	}
+	out, err := scope.GitCommand(e.Scope.Root, "ls-files", "-z", "--", ":(top,glob)**/package.json").Output()
+	if err != nil {
+		return all
+	}
+	for _, p := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		b, err := config.ReadGuestFile(filepath.Join(e.Scope.Root, p), e.Scope.Root, 4<<20)
+		var pkg struct {
+			Scripts map[string]string `json:"scripts"`
+		}
+		if err != nil || json.Unmarshal(b, &pkg) != nil {
+			return all
+		}
+		for _, name := range []string{"preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"} {
+			// husky's writes one folder and a git setting, whatever is in the repository.
+			if run := pkg.Scripts[name]; run != "" && run != "husky" && run != "husky install" {
+				return all
+			}
+		}
+	}
+	return append([]string{"**/package.json", lockfile, "**/.npmrc"}, more...)
+}
+
 func starterConfig(e *box.Env, backend string) string {
 	var b strings.Builder
 	b.WriteString("# How boxer runs this project's commands in a sandbox per worktree.\n" +
@@ -193,6 +231,12 @@ func starterConfig(e *box.Env, backend string) string {
 		}
 		list("image_setup", st.imageSetup)
 		list("setup", st.setup)
+		// A Python environment names its own path, which mount_at = "host" makes another in each worktree.
+		movable := !slices.Contains([]string{"uv.lock", "requirements.txt", "pyproject.toml"}, file) || !config.Mountable(e.Scope.Root)
+		if in := setupInputs(e, file); len(st.setup) > 0 && movable {
+			b.WriteString("# Another worktree with the same copies of these gets a clone of what setup made, and skips it.\n")
+			list("setup_inputs", in)
+		}
 	}
 	b.WriteString("\n# Every command runs in the sandbox, at the path it has here, and git works there. The programs in\n" +
 		"# passthrough run on this machine, with your logins; the hooks git runs go to the sandbox.\nintercept = [\"*\"]\n")
@@ -209,7 +253,11 @@ func starterConfig(e *box.Env, backend string) string {
 	}
 	list("passthrough", here)
 	b.WriteString("\n# A dev server in every worktree. It must listen on 0.0.0.0, and needs `ports` below.\n" +
-		"# start = [\"npm run dev -- --host 0.0.0.0 --port 3000\"]\n\n[network]\n")
+		"# start = [\"npm run dev -- --host 0.0.0.0 --port 3000\"]\n")
+	if file == "package-lock.json" && !inDevcontainer {
+		b.WriteString("\n[env]\nNPM_CONFIG_MIN_RELEASE_AGE = \"3\"  # days: `npm install <new package>` skips a release younger than this\n")
+	}
+	b.WriteString("\n[network]\n")
 	if d, err := vm.Default(backend); err == nil && !vm.CapsOf(d).Allowlist {
 		fmt.Fprintf(&b, "mode = \"on\"  # %s cannot limit the network to a list of hosts; \"off\" cuts it\n", backend)
 	} else {

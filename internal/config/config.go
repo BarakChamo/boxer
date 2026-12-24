@@ -269,6 +269,10 @@ type Config struct {
 	// onCreateCommand and postCreateCommand.
 	ImageSetup []string `toml:"image_setup"`
 	Setup      []string `toml:"setup"`
+	// SetupInputs are the tracked files setup's result depends on, as git globs from the top of the
+	// worktree; "*" is every one. A worktree whose copies are the same as an earlier one's gets that
+	// one's result instead of running setup. See internal/box/reuse.go.
+	SetupInputs []string `toml:"setup_inputs"`
 	// MountAt is where the worktree appears in the guest: a path, or "host" for the path it has on
 	// this machine, so a line that names one means the same on both sides.
 	MountAt string `toml:"mount_at"`
@@ -1134,6 +1138,11 @@ func (c Config) Validate() error {
 	for _, p := range c.Network.AllowPresets {
 		if _, ok := Presets[p]; !ok {
 			return fmt.Errorf("network.allow_presets contains %q; allowed: %s", p, strings.Join(PresetNames(), " | "))
+		}
+	}
+	for _, v := range c.SetupInputs {
+		if v == "" || strings.HasPrefix(v, "/") || slices.Contains(strings.Split(v, "/"), "..") {
+			return fmt.Errorf("setup_inputs entry %q: want a path or glob from the top of the worktree, such as \"**/package.json\", or \"*\" for every tracked file", v)
 		}
 	}
 	seen := map[string]bool{}

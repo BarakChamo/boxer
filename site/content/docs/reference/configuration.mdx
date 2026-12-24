@@ -584,9 +584,10 @@ See [environment](/docs/configure/environment) for when to use each.
 
 `[]string`, default `[]`.
 
-Commands that change the image, run in the guest as root, once per sandbox (on smolvm, once per host). On smolvm the result is
-saved in the environment [pack](/docs/concepts/scopes-and-packs#packs), so the next worktree skips
-them. A failure is `SETUP_FAILED`.
+Commands that change the image, run in the guest as root. The result is kept, so the next worktree
+skips them: in the environment [pack](/docs/concepts/scopes-and-packs#packs) on smolvm, and as an image
+(`boxer_env:<hash>`) on docker and podman. On unkernel and Apple `container`, in inside mode, and
+with [`build`](#build) on docker and podman, they run once per sandbox. A failure is `SETUP_FAILED`.
 
 ```toml
 image_setup = ["apt-get update && apt-get install -y build-essential"]
@@ -607,6 +608,38 @@ with cause `INTERRUPTED`, and the `setup` runs again on the next command.
 ```toml
 setup = ["npm ci"]
 ```
+
+### `setup_inputs`
+
+`[]string`, default `[]`.
+
+The tracked files the result of `setup` depends on, as globs from the top of the worktree. `"*"` is every
+tracked file. When a new worktree's copies of them are the same as those of a worktree where `setup` has
+run, boxer clones what `setup` made there and skips `setup`. The clone shares its disk blocks with the
+original until one of them changes.
+
+```toml
+setup        = ["npm ci"]
+setup_inputs = ["**/package.json", "package-lock.json", ".npmrc"]
+```
+
+If a package runs a script of your repository on install (`postinstall: prisma generate`), name the files
+that script reads too, or use `["*"]`. A list that leaves one out gives a worktree an old result.
+[`boxer init`](/docs/reference/cli#boxer-init) looks at your `package.json` files and picks the narrow list or `["*"]`.
+
+What is kept is everything git does not track that `setup` added, and what it wrote to empty
+[`volumes`](#volumes). Stop a database at the end of `setup`, so its files are complete. The key also has
+`setup` itself, the image, `image_setup`, `env`, `mounts`, `user` and the backend.
+
+A result is kept only when nobody else can have changed it: the first time `setup` runs in a worktree, with
+no file changed or added, at a commit that is in the default branch (`origin/HEAD`, or what the main checkout is on
+when there is no remote). It is cloned only into a worktree that has none of those files yet. Otherwise
+`setup` runs as usual, and boxer prints `the next worktree runs setup again:` with the reason.
+
+It needs a filesystem that clones: APFS on macOS, btrfs or XFS on Linux. On ext4 `setup` always runs. A
+result that names its own worktree, such as a Python `.venv` with `mount_at = "host"`, is not kept.
+`boxer gc` keeps the three newest results of each repository, for 14 days after their last use.
+`boxer up --rebuild` drops this one.
 
 ### `start`
 

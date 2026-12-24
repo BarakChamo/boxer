@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,6 +52,31 @@ func TestInitWritesAConfigThatLoads(t *testing.T) {
 	if _, err := os.Stat(path); err == nil {
 		t.Error("--print wrote the file")
 	}
+	os.Remove(filepath.Join(dir, "pom.xml"))
+	// What setup makes is shared by worktrees with the same manifests, unless a package runs a script of
+	// the repository's own when it is installed.
+	lock, manifest := filepath.Join(dir, "package-lock.json"), filepath.Join(dir, "package.json")
+	os.WriteFile(lock, nil, 0o644)
+	for scripts, want := range map[string]string{
+		`{}`:                          `setup_inputs = ["**/package.json", "package-lock.json", "**/.npmrc"]`,
+		`{"prepare": "husky"}`:        `setup_inputs = ["**/package.json", "package-lock.json", "**/.npmrc"]`,
+		`{"postinstall": "prisma x"}`: `setup_inputs = ["*"]`,
+	} {
+		os.WriteFile(manifest, []byte(`{"scripts": `+scripts+`}`), 0o644)
+		if err := exec.Command("git", "-C", dir, "add", "package.json").Run(); err != nil {
+			t.Fatal(err)
+		}
+		if _, out := call(t, nil, "init", "--print"); !strings.Contains(out, want) || !strings.Contains(out, "NPM_CONFIG_MIN_RELEASE_AGE") {
+			t.Errorf("%s: %s", scripts, out)
+		}
+	}
+	os.Remove(lock)
+	os.WriteFile(filepath.Join(dir, "uv.lock"), nil, 0o644)
+	if _, out := call(t, nil, "init", "--print"); strings.Contains(out, "setup_inputs") {
+		t.Errorf("a .venv that names its worktree is to be reused: %s", out)
+	}
+	os.Remove(filepath.Join(dir, "uv.lock"))
+	os.WriteFile(filepath.Join(dir, "pom.xml"), nil, 0o644)
 	// On a backend with no allowlist the default network mode is refused, so init names another.
 	t.Setenv("BOXER_BACKEND", "docker")
 	if code, out := call(t, nil, "init", "--print"); code != 0 || !strings.Contains(out, `mode = "on"`) || strings.Contains(out, "allow_presets") {

@@ -76,7 +76,9 @@ commands and the network presets. It sends every command to the sandbox
 ([`mount_at = "host"`](/docs/reference/configuration#mount_at)), with git working there
 ([`sandbox_git`](/docs/reference/configuration#sandbox_git)). `passthrough` gets `docker` where there is
 a Dockerfile or compose file, and Xcode's tools where there is an Xcode or Swift project. It picks a [backend](/docs/backends) that is
-installed, and prints what to do next. It never overwrites a `boxer.toml` (cause `CONFIG_EXISTS`).
+installed. A new worktree gets a clone of the first one's dependencies
+([`setup_inputs`](/docs/reference/configuration#setup_inputs)), and in an npm project `npm install` skips releases younger than
+[three days](/docs/concepts/security#new-package-releases). It prints what to do next. It never overwrites a `boxer.toml` (cause `CONFIG_EXISTS`).
 
 | Flag | Default | |
 | --- | --- | --- |
@@ -104,7 +106,7 @@ interrupted `start` step had launched stopped and ones already running left runn
 | --- | --- | --- |
 | `--detach` | `false` | Provision in a background boxer and return at once |
 | `--recreate` | `false` | Delete and recreate the sandbox |
-| `--rebuild` | `false` | Drop the cached environment pack, then recreate. Implies `--recreate` |
+| `--rebuild` | `false` | Drop what is kept of `image_setup` and `setup`, then recreate. Implies `--recreate` |
 | `--json` | `false` | Print a refusal to resolve the scope as [JSON](/docs/reference/json#errors) on stdout. Provisioning failures are text on stderr only |
 
 ## `boxer run`
@@ -266,11 +268,12 @@ create ended partway leaves, with any boot process still running from it, and sm
 `pack-staging-*` directories over an hour old, with any half-pulled image in them, while no `pack create` is running. boxer cleans up
 the same way itself when it is interrupted while caching an image or creating a sandbox, and `down`
 removes such a directory for its own sandbox and ends a boot process still running from it, whether
-or not smolvm still lists the machine. Only smolvm's own processes are ended. It removes a per-worktree build tag (`boxer-<hash>-<key>`) whose sandbox and worktree are both gone, which an interrupted build or a failed create leaves. With nothing to take, it prints `nothing to reclaim`.
+or not smolvm still lists the machine. Only smolvm's own processes are ended. It removes kept results of
+[`setup`](/docs/reference/configuration#setup_inputs) and images of `image_setup` that nothing uses. It removes a per-worktree build tag (`boxer-<hash>-<key>`) whose sandbox and worktree are both gone, which an interrupted build or a failed create leaves. With nothing to take, it prints `nothing to reclaim`.
 
 | Flag | Default | |
 | --- | --- | --- |
-| `--all` | `false` | Ignore `idle_timeout`. Also take every stopped sandbox and every unreferenced pack. Running sandboxes are kept |
+| `--all` | `false` | Ignore `idle_timeout`. Also take every stopped sandbox, every unreferenced pack and every kept `setup`. Running sandboxes are kept |
 | `--dry-run` | `false` | Print what it would delete |
 | `--json` | `false` | The [decision array](/docs/reference/json#boxer-gc---json) |
 
@@ -351,8 +354,8 @@ boxer doctor [--json]
 
 Prints the version, the backend's capabilities, the git checkout, every configuration file read,
 each resolved setting with the file or variable it came from, the scope, the image, the sandbox,
-the environment pack, shims, hook signals, disk use, refused hosts, and warnings about configurations
-that look correct but do not work. Exit 1 when the configuration could not be resolved.
+the environment pack, shims, hook signals, disk use, refused hosts, a harness whose hooks have stopped running, and warnings about
+configurations that look correct but do not work. Exit 1 when the configuration could not be resolved.
 
 ## `boxer brief`
 

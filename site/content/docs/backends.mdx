@@ -33,7 +33,8 @@ backend = "smolvm"     # smolvm | container | docker | podman | unkernel
 - **Egress allowlist.** smolvm and unkernel enforce `network.mode = "allowlist"`, the default. The
   other backends refuse it. Set `network.mode` to `"on"` or `"off"` for them.
 - **Packs.** smolvm caches each [environment pack](/docs/concepts/scopes-and-packs#packs), so
-  `image_setup` runs once per host. On the other backends it runs once per sandbox.
+  `image_setup` runs once per host. docker and podman keep its result as an image. On unkernel and Apple
+  `container` it runs once per sandbox.
 - **Fork.** `boxer fork` needs copy-on-write VM branching. Only smolvm has it.
 - **File watchers.** A dev server reloads when its file watcher sees an edit. On smolvm, unkernel,
   Apple `container` and podman's Mac VM, most watchers miss edits you make on your machine, so boxer sets

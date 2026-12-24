@@ -27,6 +27,14 @@ All notable changes to this project are documented here. The format follows
   repository's git hooks run in the sandbox instead of on the host.
 - `mount_at = "host"` mounts the worktree at the path it has on this machine.
 - A command that fails for want of a program or file that is only on this machine says so, with a fix.
+- **`setup_inputs`: a new worktree starts in under a second.** boxer clones what `setup` made in an earlier
+  worktree with the same inputs, copy-on-write, and skips `setup`. With 350 MB of `node_modules`, `up` went
+  from 11.4 to 0.4 s on docker and from 25.1 to 0.65 s on smolvm. `boxer init` writes it.
+- docker and podman keep the result of `image_setup` as an image, so it runs once per host, as on smolvm.
+- **A harness that stops calling boxer's hooks is noticed.** Its MCP server warns the model, and `status` and
+  `doctor` warn you, instead of commands running on the host in silence. A nightly job runs the newest release of
+  seven harnesses against boxer.
+- `boxer init` sets a minimum age of three days for new releases in npm projects.
 
 ### Changed
 - `boxer init` writes `intercept = ["*"]`, `mount_at = "host"` and `sandbox_git = true`: everything but

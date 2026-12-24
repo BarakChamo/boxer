@@ -79,7 +79,8 @@ func (OpenCode) Run(env *Env, c Cell, prompt string) (Transcript, error) {
 	}
 	cmd := exec.Command("opencode", "run", "--print-logs", "-m", model, prompt)
 	cmd.Dir = env.Repo
-	cmd.Env = env.BaseEnv()
+	// Its own data directory: OpenCode 1 refuses a database that OpenCode 2 has made.
+	cmd.Env = append(env.BaseEnv(), "XDG_DATA_HOME="+filepath.Join(env.Work, "xdg-data"))
 	if c.Shims {
 		cmd.Env = prependPath(cmd.Env, filepath.Join(env.Work, "shims"))
 	}
