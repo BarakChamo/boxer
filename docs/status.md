@@ -12,8 +12,22 @@ What [CHANGELOG.md](../CHANGELOG.md) lists under 1.6.0, on an Apple M6 Mac with 
 | Parallel first starts, smolvm | 40 of 40; 13 of 16 before the retry |
 | Linux | unit tests of the new parts in a container, arm64 and amd64 |
 
-Not run: podman (not installed on this Mac; CI runs it on Linux), the nightly workflow on GitHub, `install
-paradev` and `install codex-app` in those apps, Grok, DSH and the orchestrator cells since 1.5.0, T2, adherence and flow.
+After the release, with the published 1.6.0 binary on the same Mac:
+
+| Gate | Result |
+| --- | --- |
+| smoke | smolvm 96, docker 85, Apple `container` 85, unkernel 89; no failures |
+| T1, the seven harnesses above, twice | 41 pass, 0 fail, both times |
+| T1, Grok 1.0.116, herdr 0.9.5, OpenHands SDK 1.73.1 | 7 of 7 |
+| T1, inside mode (8 harnesses) and ACP (6) | 14 of 14 |
+| T1, DSH 0.3.0-rc.4 | **a command ran on the host**: DSH no longer installs the hook bridge. 3 of 3 with the bridge added |
+| T1, Paperclip 2026.1221.0 | **a command ran on the host**: its new runner loads none of boxer's hooks. Passes with the `legacy` runner, and on 2026.916.0 |
+| T1, T3 Code | 0.0.42: 2 of 2. 0.1.17: the driver cannot connect to its new protocol, so nothing is known about it |
+| flow | the scaffold cell passes; the agent cell needs a gateway key |
+| nightly on GitHub | failed in all seven jobs. All seven failed the `off` cell, and OpenCode its other three, on faults of the evaluator on Linux; Copilot's tool cell is the known early exit; one Gemini cell saw no denial, though nothing ran on the host, and is not explained (3 of 3 denied in a Linux container) |
+
+Not run: T2, adherence and the flow agent cell (no `AI_GATEWAY_API_KEY`), Multica (needs an account), podman on this
+Mac (CI runs it on Linux), and `install paradev` and `install codex-app` in those apps.
 
 ## 1.5.0 (2026-10-08)
 

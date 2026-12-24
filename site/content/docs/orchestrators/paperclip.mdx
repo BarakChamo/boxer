@@ -12,7 +12,17 @@ boxer install claude-code
 git add .claude .mcp.json && git commit -m "Run agent commands in boxer"
 ```
 
-`claude-agent-acp` loads the project layer, so this is enough.
+Then have the agent use Paperclip's `legacy` runner, which loads the project layer:
+
+1. Set the agent's `runner` to `legacy`, with the adapter `claude_local`.
+2. If Paperclip says its bundled Claude Code is too old for the model, set `CLAUDE_CODE_EXECUTABLE` in
+   the agent's environment to the path of a newer one.
+
+<Callout type="warn">
+Newer versions of Paperclip have a runner of their own, and it may be the default. With it, boxer's
+hooks do not load, neither from the project nor from `--user`, and commands run on your machine
+(tested with 2026.1221.0). [Check it](#check-it) before you rely on the sandbox.
+</Callout>
 
 ## Codex
 

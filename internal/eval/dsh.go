@@ -14,7 +14,7 @@ import (
 // no project-level plugin config, so boxer's MCP row and its hook bridge ride in the patch layer
 // `boxer install dsh` writes, and a second patch points the provider at the model under test.
 // Hooks exist only through @deepseek-ai/dsh-hooks-claude-code, which ignores updatedInput, so DSH
-// is tool-mode only (verified 2026-09-18 against 0.1.5-rc.2).
+// is tool-mode only (verified 2026-12-24 against 0.3.0-rc.4).
 type DSH struct{}
 
 func (DSH) Name() string { return "dsh" }
@@ -51,6 +51,17 @@ func (d DSH) Prepare(env *Env, c Cell) error {
 	}
 	if out, err := env.boxer(env.Repo, "install", "dsh"); err != nil {
 		return fmt.Errorf("boxer install dsh: %v\n%s", err, out)
+	}
+	// What the installer's note and the setup page tell a user to do: DSH ships without its bridge.
+	v, err := exec.Command("dsh", "--version").Output()
+	if err != nil {
+		return fmt.Errorf("dsh --version: %v", err)
+	}
+	at := "@" + strings.TrimSpace(string(v))
+	add := exec.Command("dsh", "plugin", "--profile", "headless", "add", "@deepseek-ai/dsh-hooks-claude-code"+at, "@deepseek-ai/dsh-hook-protocol"+at)
+	add.Env = append(env.BaseEnv(), "DSH_HOME="+d.home(env), "DSH_TELEMETRY_MODE=DISABLED")
+	if out, err := add.CombinedOutput(); err != nil {
+		return fmt.Errorf("dsh plugin add (it needs pnpm): %v\n%s", err, out)
 	}
 	base, model := env.LLMURL, "fake-model"
 	if env.Tier == "t2" {

@@ -55,6 +55,15 @@ jobs:
       - name: Report
         if: always()
         run: if [ -f report.md ]; then cat report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: What the failed cells left
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.harness }}
+          path: |
+            /tmp/boxer-eval-*/transcript.txt
+            /tmp/boxer-eval-*/trace.log
+            /tmp/boxer-eval-*/llm.jsonl
 
   tell:
     # Apart from the jobs above, because it can write issues.

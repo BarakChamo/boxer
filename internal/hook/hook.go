@@ -105,10 +105,10 @@ var Dialects = map[string]Dialect{
 	"grok": {Name: "grok", MCP: true, ShellTool: "run_terminal_command", Rewrite: true, ApprovesRewrite: true, Family: "claude", Events: claudeEvents,
 		RunToolHint: "the boxer_run tool: find it with search_tool, then call it with use_tool", NoSessionContext: true},
 	"kimi": {Name: "kimi", MCP: true, ShellTool: "Bash", ShellTool2: "Shell", Rewrite: false, Family: "claude", Events: claudeEvents},
-	// DSH has no hooks of its own; the shipped @deepseek-ai/dsh-hooks-claude-code bridge runs a
+	// DSH has no hooks of its own; the @deepseek-ai/dsh-hooks-claude-code bridge, which a user adds, runs a
 	// Claude Code hooks.json, so the payloads and the output shape are Claude Code's. It honours
 	// deny and ask but logs and ignores updatedInput, and it does not implement SessionEnd. Its
-	// shell tool is named `bash` (verified 2026-09-18 against 0.1.5-rc.2).
+	// shell tool is named `bash` (verified 2026-12-24 against 0.3.0-rc.4).
 	"dsh": {Name: "dsh", MCP: true, ShellTool: "bash", Rewrite: false, Family: "claude", Events: dshEvents},
 	"gemini-cli": {Name: "gemini-cli", MCP: true, ShellTool: "run_shell_command", Rewrite: true, Family: "gemini", Events: map[string]string{
 		"BeforeTool":   "intercept",

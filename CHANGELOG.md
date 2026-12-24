@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **DSH ran every command on the host.** DSH 0.3 no longer installs the bridge that runs boxer's hooks, and
+  only prints a warning. `boxer install dsh` and the setup page now say how to add it. If you use DSH, do that.
+- **Paperclip's new runner does not load boxer's hooks**, so commands run on the host. The Paperclip page now
+  says to use its `legacy` runner, which does.
+
 ## [1.6.0] - 2026-12-24
 
 1.5.0 was never published, so this release also carries everything under 1.5.0 below. It adds to stable

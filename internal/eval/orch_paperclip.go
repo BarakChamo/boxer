@@ -105,7 +105,12 @@ func (d *Paperclip) Run(env *Env, c Cell, prompt string) (Transcript, error) {
 		k, v, _ := strings.Cut(kv, "=")
 		agentEnv[k] = v
 	}
-	patch := map[string]any{"adapterConfig": map[string]any{"env": agentEnv}}
+	// Paperclip's own runner loads none of the hooks boxer installs, so commands run on the host; its
+	// legacy one does, and wants a newer Claude Code than it bundles (2026.1221.0).
+	if bin, err := exec.LookPath("claude"); err == nil {
+		agentEnv["CLAUDE_CODE_EXECUTABLE"] = bin
+	}
+	patch := map[string]any{"adapterType": "claude_local", "runner": "legacy", "adapterConfig": map[string]any{"env": agentEnv}}
 	if err := httpJSON("PATCH", api+"/agents/"+aid, nil, patch, nil); err != nil {
 		return Transcript{Raw: d.srv.output()}, err
 	}
