@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-24
+
+If you use Copilot CLI, run `boxer install copilot --user` again after upgrading. If you use DSH or
+Paperclip, follow the steps below: without them an agent's commands run on the host.
+
 ### Fixed
 - **DSH ran every command on the host.** DSH 0.3 no longer installs the bridge that runs boxer's hooks, and
   only prints a warning. `boxer install dsh` and the setup page now say how to add it. If you use DSH, do that.
