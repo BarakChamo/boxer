@@ -50,6 +50,8 @@ same path first (`git worktree add`, `git clone`), then restore. Without that yo
 
 - Files git ignores, such as `.env`, and files over 64 MB. `boxer restore` names the large ones.
 - Commits, the stash, submodules, and repositories inside the worktree.
+- The content of Git LFS files you had not changed. They come back as pointers, and `git checkout -- <file>` brings
+  back the content. LFS files you had changed or added come back whole.
 - Work written just before the command. After looking, boxer does not look again for ten times as long as that
   took: about a tenth of a second in a small repository, and half a second with 20,000 files.
 - What one command makes and then destroys. boxer looks again every two minutes while a command, or an agent
