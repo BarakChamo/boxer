@@ -26,6 +26,16 @@ jobs:
       - run: go vet ./...
       - name: Dependencies are tidy
         run: go mod tidy -diff
+      # The runner's ext4 cannot clone files, and the tests of setup_inputs skip where that is so.
+      - name: A temporary directory that can clone files
+        if: runner.os == 'Linux'
+        run: |
+          truncate -s 4G "$RUNNER_TEMP/xfs.img"
+          mkfs.xfs -q "$RUNNER_TEMP/xfs.img"
+          sudo mkdir /mnt/clone
+          sudo mount -o loop "$RUNNER_TEMP/xfs.img" /mnt/clone
+          sudo chmod 1777 /mnt/clone
+          echo "TMPDIR=/mnt/clone" >> "$GITHUB_ENV"
       - name: Tests with the race detector and coverage
         run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
       - name: Coverage floor
