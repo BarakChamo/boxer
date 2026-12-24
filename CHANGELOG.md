@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
   says to use its `legacy` runner, which does.
 - **Copilot's `boxer_run` could work on the wrong repository.** Where `GITHUB_WORKSPACE` is set, Copilot
   starts MCP servers there, whatever folder it works in itself. Run `boxer install copilot --user` again.
+- A signal that reached the npm launcher just as it started boxer ended the launcher and left boxer running.
 - The CI page says how to let Gemini CLI pass `BOXER_TRUST` to boxer in GitHub Actions.
 
 ## [1.6.0] - 2026-12-24

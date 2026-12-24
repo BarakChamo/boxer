@@ -25,6 +25,7 @@ After the release, with the published 1.6.0 binary on the same Mac:
 | T1, T3 Code | 0.0.42: 2 of 2. 0.1.17: the driver cannot connect to its new protocol, so nothing is known about it |
 | flow | the scaffold cell passes; the agent cell needs a gateway key |
 | nightly on GitHub | failed in all seven jobs. All seven failed the `off` cell, and OpenCode its other three, on faults of the evaluator on Linux; Gemini's noncompliant cell was denied but its trace was lost, because Gemini keeps variables from its hooks where `GITHUB_SHA` is set; Copilot's tool cell found **a bug of boxer's**: its MCP server ran in `GITHUB_WORKSPACE`, not in the session's repository |
+| nightly on GitHub, with those faults fixed | 41 of 41 cells, all seven harnesses |
 
 Not run: T2, adherence and the flow agent cell (no `AI_GATEWAY_API_KEY`), Multica (needs an account), podman on this
 Mac (CI runs it on Linux), and `install paradev` and `install codex-app` in those apps.
