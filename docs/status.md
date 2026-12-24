@@ -1,6 +1,6 @@
-# Status: unreleased, after 1.5.0 (2026-12-24)
+# Status: 1.6.0 (2026-12-24)
 
-What [CHANGELOG.md](../CHANGELOG.md) lists under Unreleased, on an Apple M6 Mac with macOS 27.2.
+What [CHANGELOG.md](../CHANGELOG.md) lists under 1.6.0, on an Apple M6 Mac with macOS 27.2.
 
 | Gate | Result |
 | --- | --- |
@@ -13,7 +13,7 @@ What [CHANGELOG.md](../CHANGELOG.md) lists under Unreleased, on an Apple M6 Mac 
 | Linux | unit tests of the new parts in a container, arm64 and amd64 |
 
 Not run: podman (not installed on this Mac; CI runs it on Linux), the nightly workflow on GitHub, `install
-paradev` and `install codex-app` in those apps, Grok, DSH and the orchestrator cells since 1.5.0, T2 and adherence.
+paradev` and `install codex-app` in those apps, Grok, DSH and the orchestrator cells since 1.5.0, T2, adherence and flow.
 
 ## 1.5.0 (2026-10-08)
 

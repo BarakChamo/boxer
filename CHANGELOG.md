@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-24
+
+1.5.0 was never published, so this release also carries everything under 1.5.0 below. It adds to stable
+contracts, so it is a minor release under [docs/release.md](docs/release.md). Upgrading from 1.4.2: run
+`boxer trust` once in each repository (or `boxer trust --repo`; in CI, `BOXER_TRUST=1`), run
+`boxer install opencode` again if you use OpenCode, and `boxer up --recreate` where a second harness is
+to run inside the same sandbox.
+
 ### Added
 - **unkernel backend (experimental).** `backend = "unkernel"` runs each sandbox on a Linux kernel
   compiled to WebAssembly, in a Node process: a kernel per sandbox and the egress allowlist, with no
@@ -82,6 +90,7 @@ All notable changes to this project are documented here. The format follows
 - An allowed host that did not resolve during `up` stayed unreachable for the sandbox's life. boxer
   retries it, and says which hosts were left out.
 - yarn's cache was mounted where yarn does not look for it.
+- Messages from `prep` and from creating a sandbox could garble each other in what the MCP server returns.
 
 ## [1.5.0] - 2026-10-08
 
