@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-24
+
 Run `boxer install <agent>` again in each repository and commit the result: the hooks themselves have
 changed. Codex then asks you to trust them once more, with `/hooks`.
 
@@ -26,7 +28,6 @@ changed. Codex then asks you to trust them once more, with `/hooks`.
   and the exit code are as before.
 - Agents are told to reach a server from a command at `http://127.0.0.1:<its port>`, and that `boxer url`
   is for a browser and the host. A command that fails on the host's address is told the right one.
-
 - **A worktree keeps the strictest settings it has had.** Narrowing or deleting `boxer.toml`, or checking out
   a commit from before it, used to bring back the defaults without a word, and `cat ~/.ssh/id_ed25519` then ran
   on the host. boxer now keeps `intercept`, `passthrough`, the network mode and `hook_permission` as they were,

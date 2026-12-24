@@ -1,4 +1,19 @@
-# Status: 1.6.1 (2026-12-24)
+# Status: 1.7.0 (2026-12-24)
+
+What [CHANGELOG.md](../CHANGELOG.md) lists under 1.7.0, on an Apple M6 Mac with macOS 27.2.
+
+| Gate | Result |
+| --- | --- |
+| smoke | smolvm 1.45.0: 96, no failures; the URL cell is skipped without portless |
+| T1, the seven harnesses listed under 1.6.0, twice, on smolvm | 41 pass, 0 fail, both times, with the same verdicts |
+| nightly on GitHub, on the merged code | 41 of 41 cells, the newest release of all seven harnesses |
+| CI on the merged code | all jobs pass, smoke on docker, podman, smolvm and unkernel included |
+| `boxer restore` | its tests also pass in a SHA-256 repository. In one with reftable it restores the same, with one more git process per command. With a clean and smudge filter, which is how Git LFS works, changed and new files come back whole and unchanged ones as pointers |
+
+Not run for 1.7.0: T2, adherence and flow (no `AI_GATEWAY_API_KEY`), Git LFS itself, smoke on docker, Apple `container`
+and unkernel on this Mac, and the orchestrators, DSH and inside mode, last run on 1.6.0.
+
+## 1.6.1 (2026-12-24)
 
 What [CHANGELOG.md](../CHANGELOG.md) lists under 1.6.1, on an Apple M6 Mac with macOS 27.2.
 
