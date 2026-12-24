@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -108,7 +109,7 @@ func initCmd(args []string, stdout, stderr io.Writer) int {
 	if err == nil && !vm.Installed(b) {
 		fmt.Fprintf(stdout, "  %s\n", box.InstallBackend(backend, runtime.GOOS))
 	}
-	fmt.Fprint(stdout, "  boxer trust             read the settings that reach your machine, and approve them\n"+
+	fmt.Fprint(stdout, "  boxer trust --repo      read the settings that reach your machine, and approve them for every worktree\n"+
 		"  boxer up                create this worktree's sandbox\n"+
 		"  boxer install <agent>   connect your agent: claude-code, codex, ... (boxer integrations lists them)\n")
 	return 0
@@ -160,6 +161,52 @@ func setupInputs(e *box.Env, lockfile string) []string {
 		}
 	}
 	return append([]string{"**/package.json", lockfile, "**/.npmrc"}, more...)
+}
+
+// testCommand is what runs the project's tests, or "" when nothing here says so.
+func testCommand(root, lockfile string) string {
+	has := func(name, text string) bool {
+		b, err := config.ReadGuestFile(filepath.Join(root, name), root, 4<<20)
+		return err == nil && strings.Contains(string(b), text)
+	}
+	or := func(wrapper, program string) string {
+		if has(wrapper, "") {
+			return "./" + wrapper + " test"
+		}
+		return program + " test"
+	}
+	switch lockfile {
+	case "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb":
+		b, _ := config.ReadGuestFile(filepath.Join(root, "package.json"), root, 4<<20)
+		var pkg struct {
+			Scripts map[string]string `json:"scripts"`
+		}
+		// `npm init` writes a test script that only fails.
+		if json.Unmarshal(b, &pkg) != nil || pkg.Scripts["test"] == "" || strings.Contains(pkg.Scripts["test"], "no test specified") {
+			return ""
+		}
+		pm := map[string]string{"package-lock.json": "npm", "pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn"}[lockfile]
+		return cmp.Or(pm, "bun run") + " test" // `bun test` is bun's own runner
+	case "uv.lock":
+		if has(lockfile, "name = \"pytest\"") {
+			return "uv run pytest"
+		}
+	case "requirements.txt", "pyproject.toml":
+		if has(lockfile, "pytest") {
+			return ".venv/bin/python -m pytest"
+		}
+	case "go.sum", "go.mod":
+		return "go test ./..."
+	case "Cargo.lock":
+		return "cargo test"
+	case "mix.lock":
+		return "mix test"
+	case "pom.xml":
+		return or("mvnw", "mvn")
+	case "build.gradle", "build.gradle.kts":
+		return or("gradlew", "gradle")
+	}
+	return ""
 }
 
 func starterConfig(e *box.Env, backend string) string {
@@ -256,6 +303,12 @@ func starterConfig(e *box.Env, backend string) string {
 		"# start = [\"npm run dev -- --host 0.0.0.0 --port 3000\"]\n")
 	if file == "package-lock.json" && !inDevcontainer {
 		b.WriteString("\n[env]\nNPM_CONFIG_MIN_RELEASE_AGE = \"3\"  # days: `npm install <new package>` skips a release younger than this\n")
+	}
+	b.WriteString("\n[tasks]\n")
+	if test := testCommand(e.Scope.Root, file); test != "" {
+		fmt.Fprintf(&b, "test = %q  # what `boxer verify` runs on a commit\n", test)
+	} else {
+		b.WriteString("# test = \"...\"  # what `boxer verify` runs on a commit\n")
 	}
 	b.WriteString("\n[network]\n")
 	if d, err := vm.Default(backend); err == nil && !vm.CapsOf(d).Allowlist {

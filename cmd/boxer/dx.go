@@ -933,6 +933,8 @@ func orchestratorStates(root string) []integrationJSON {
 	}
 	rows := []integrationJSON{
 		{Name: "conductor", Kind: "orchestrator", Project: install.ConductorStatus(root), User: "n/a", Skill: "no"},
+		{Name: "paradev", Kind: "orchestrator", Project: install.LifecycleStatus(root, "paradev"), User: "n/a", Skill: "no"},
+		{Name: "codex-app", Kind: "orchestrator", Project: install.LifecycleStatus(root, "codex-app"), User: "n/a", Skill: "no"},
 		{Name: "git-hook", Kind: "orchestrator", Project: state(install.GitInstalled(root)), User: "n/a", Skill: "no"},
 	}
 	for i := range rows {
@@ -1005,8 +1007,8 @@ func integrationsAdd(args []string, stdout, stderr io.Writer) int {
 		}
 		cmd = exec.Command("npx", a...)
 	default:
-		if _, ok := harnessCLIs[what]; !ok && what != "all" && what != "git" && what != "conductor" {
-			fmt.Fprintf(stderr, "boxer: unknown integration %q; harnesses: %s, or skill, plugin, git, conductor\n", what, strings.Join(sortedKeys(harnessCLIs), ", "))
+		if _, ok := harnessCLIs[what]; !ok && what != "all" && !repositoryOnly(what) {
+			fmt.Fprintf(stderr, "boxer: unknown integration %q; harnesses: %s, or skill, plugin, git, conductor, paradev, codex-app\n", what, strings.Join(sortedKeys(harnessCLIs), ", "))
 			return 2
 		}
 		a := []string{"install", what}

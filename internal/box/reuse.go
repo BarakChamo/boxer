@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/BarakChamo/boxer/internal/obs"
@@ -82,14 +81,9 @@ func (e *Env) setupKey() (key, why string) {
 // away the marker in the worktree's git directory, and leave a file for the next setup to pick up; it
 // cannot reach this record. A worktree made again at the same path is another directory, and so new.
 func (e *Env) firstSetup() bool {
-	st, err := os.Stat(e.Scope.Root)
-	if err != nil {
-		return false
-	}
 	sum := sha256.Sum256([]byte(e.Scope.Root))
-	p := filepath.Join(stateRoot(), firstSetups, hex.EncodeToString(sum[:8]))
-	want := fmt.Sprintf("%d %s", st.Sys().(*syscall.Stat_t).Ino, e.Scope.Root)
-	if had, _ := os.ReadFile(p); string(had) == want {
+	p, want := filepath.Join(stateRoot(), firstSetups, hex.EncodeToString(sum[:8])), dirID(e.Scope.Root)
+	if had, _ := os.ReadFile(p); want == "" || string(had) == want {
 		return false
 	}
 	return os.MkdirAll(filepath.Dir(p), 0o755) == nil && os.WriteFile(p, []byte(want), 0o644) == nil
@@ -97,12 +91,17 @@ func (e *Env) firstSetup() bool {
 
 const firstSetups = "first-setup"
 
-// sweepFirstSetups removes the records of worktrees that are gone.
-func sweepFirstSetups() (removed int) {
+// sweepWorktreeRecords removes the records, of a first setup and of an inherited approval, whose worktree
+// is gone.
+func sweepWorktreeRecords() (removed int) {
 	files, _ := filepath.Glob(filepath.Join(stateRoot(), firstSetups, "*"))
-	for _, p := range files {
+	trust, _ := filepath.Glob(filepath.Join(stateRoot(), "trust", "sb-*"))
+	for _, p := range append(files, trust...) {
 		b, _ := os.ReadFile(p)
-		_, root, _ := strings.Cut(string(b), " ")
+		_, root, _ := strings.Cut(strings.TrimSpace(string(b)), " /")
+		if root = "/" + root; root == "/" {
+			continue // a person's approval names no directory, and stays
+		}
 		if _, err := os.Stat(root); os.IsNotExist(err) && os.Remove(p) == nil {
 			removed++
 		}
@@ -133,19 +132,20 @@ func (e *Env) untracked() (paths []string, stray int, ok bool) {
 	return paths, stray, true
 }
 
-// merged reports whether the worktree's commit is in the repository's default branch: the remote's, or
-// without one what the main checkout is on.
-func (e *Env) merged() bool {
-	branch := "refs/remotes/origin/HEAD"
-	if scope.GitCommand(e.Scope.Root, "rev-parse", "--verify", "--quiet", branch).Run() != nil {
-		out, err := scope.GitCommand(e.Scope.Root, "worktree", "list", "--porcelain").Output()
-		_, rest, found := strings.Cut(string(out), "\nHEAD ")
-		if err != nil || !found {
-			return false
-		}
-		branch, _, _ = strings.Cut(rest, "\n")
+// merged reports whether the commit the worktree at root is on is in the repository's default branch:
+// the remote's, or what the main checkout has, which may be ahead of it.
+func merged(root string) bool {
+	in := func(branch string) bool {
+		return scope.GitCommand(root, "merge-base", "--is-ancestor", "HEAD", branch).Run() == nil
 	}
-	return scope.GitCommand(e.Scope.Root, "merge-base", "--is-ancestor", "HEAD", branch).Run() == nil
+	if in("refs/remotes/origin/HEAD") {
+		return true
+	}
+	out, err := scope.GitCommand(root, "worktree", "list", "--porcelain").Output()
+	main, _, more := strings.Cut(string(out), "\n\n")
+	_, rest, found := strings.Cut(main, "\nHEAD ")
+	head, _, _ := strings.Cut(rest, "\n")
+	return err == nil && more && found && in(head)
 }
 
 // fingerprint is a record of what setup finds in place, so that a change to it can be told afterwards.
@@ -197,7 +197,7 @@ func (e *Env) keepSetup() (after func()) {
 	if exists(filepath.Join(dir, "list")) {
 		return func() {}
 	}
-	if !e.merged() {
+	if !merged(e.Scope.Root) {
 		return func() {
 			not("this commit is not in the default branch, and only what setup makes from there is reused")
 		}

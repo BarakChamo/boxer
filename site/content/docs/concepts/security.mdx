@@ -200,6 +200,12 @@ clone: a repository you have not looked at is exactly the case. Until then the k
 value, so a configuration the guest planted cannot run a host command or widen the sandbox on its
 own, and the sandbox still runs. A change to any of those keys has to be approved again.
 
+`boxer trust` approves one worktree. `boxer trust --repo` approves the same values for the repository's
+other worktrees too, and only for one whose commit is on the default branch or in the main checkout when
+boxer first sees it. The approval names the values: a worktree with any other value for one of those keys is held back as before.
+What you give up is a second look: a merged change to a file those settings point at, such as a script that
+`prep` runs, runs on your machine without a question. Leave `--repo` out if you do not review what is merged.
+
 Not every change is held. `prep`, `build`, `smolfile`, `network.dns`, `telemetry.path`,
 `telemetry.endpoint`, `[harness.*]` and `[urls]` while it is on are held on any change from your
 value, a tightening included. `mounts`, `secrets`, `env_passthrough`, `network.ports`,

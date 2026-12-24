@@ -190,6 +190,8 @@ func GitCommand(dir string, args ...string) *exec.Cmd {
 		}
 	}
 	cmd := exec.Command("git", append(base, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat")
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat",
+		// In a partial clone, reading a missing object would run the transport the configuration names.
+		"GIT_NO_LAZY_FETCH=1")
 	return cmd
 }

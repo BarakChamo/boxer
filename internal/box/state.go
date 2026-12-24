@@ -28,6 +28,9 @@ import (
 // stateRoot is the directory every piece of boxer's host state lives under.
 func stateRoot() string { return filepath.Dir(LastUsedDir()) }
 
+// StateDir is stateRoot, for the commands that keep files of their own there.
+func StateDir() string { return stateRoot() }
+
 // ForgetScope removes the machine state of a sandbox that has just been deleted on backend.
 // Worktree state is kept: see the package comment above. The scope's sandbox on another backend
 // stays in the record of where it was created, so the warning about it outlives this one.
@@ -86,13 +89,18 @@ func SweepState(live map[string]bool, now time.Time) int {
 	}
 	// Which harness's hooks ran where: by repository, so no scope's removal takes one with it.
 	old, _ := filepath.Glob(filepath.Join(root, "heard", "*"))
-	for _, p := range old {
-		if st, err := os.Stat(p); err == nil && now.Sub(st.ModTime()) > staleAfter {
+	receipts, _ := filepath.Glob(filepath.Join(root, "receipts", "*"))
+	for _, p := range append(old, receipts...) {
+		keep := staleAfter
+		if filepath.Base(filepath.Dir(p)) == "receipts" {
+			keep = 90 * 24 * time.Hour
+		}
+		if st, err := os.Stat(p); err == nil && now.Sub(st.ModTime()) > keep {
 			_ = os.Remove(p)
 			removed++
 		}
 	}
-	removed += sweepFirstSetups()
+	removed += sweepWorktreeRecords()
 	stale := func(key string, info os.FileInfo) bool {
 		if live[key] {
 			return false

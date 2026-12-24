@@ -12,6 +12,7 @@ There are three things people use today to keep agents apart.
 | Follows worktrees the agent creates | yes | not applicable | no, you start each one | no |
 | Your agent keeps its normal shell | yes | yes | no, it has to exec in | no, it uses an SDK |
 | Code stays on your machine | yes | yes | yes | no |
+| Tests a commit in a clean checkout | yes, `boxer verify` | no | if you script it | if you script it |
 | Cost of one command | 22 ms | ~8 ms | ~29 ms (`docker exec`) | a network round trip |
 | Setup | `boxer install <agent>` | built in | a container definition, started per worktree | an account, an API key and an SDK |
 

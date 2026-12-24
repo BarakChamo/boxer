@@ -23,6 +23,17 @@ Running several agents? `boxer install all` sets up all of the project-level one
 If an orchestrator starts your agent (Conductor, T3 Code and others), set up the agent here, then
 follow its [orchestrator page](/docs/orchestrators).
 
+## How well each is supported
+
+| | Agents | What you can expect |
+| --- | --- | --- |
+| **Supported** | Claude Code, Codex | Tested with a scripted model on every backend change and with real models before a release. A break is fixed first |
+| **Best effort** | Gemini CLI, Copilot CLI, OpenCode, pi, Kimi Code | Tested with a scripted model. A break is fixed when it can be |
+| **Best effort, tested by hand** | Grok, DSH, fx | Tested on the versions the [matrix](/docs/evals/matrix) names |
+
+Every night, the newest release of the first two rows' agents runs against boxer, because an agent can change its hooks in an
+update without saying so. If yours stops calling boxer, [`boxer status` and `boxer doctor` say so](/docs/use/troubleshooting).
+
 ## What every setup has in common
 
 1. **Commit what `boxer install` writes.** A worktree is cut from a branch. If the integration is
@@ -36,9 +47,8 @@ follow its [orchestrator page](/docs/orchestrators).
    `python3 -c 'import sys; print(sys.platform)'`). It prints `linux` from the sandbox, even on a
    Mac.
 
-Only the programs in `intercept` go to the sandbox. The default list covers the usual build tools
-(`npm`, `node`, `python`, `go`, `make`, `cargo` and more). `git`, `gh` and `ssh` always stay on your
-machine. See [what gets sandboxed](/docs/reference/configuration#what-gets-sandboxed).
+`boxer init` writes a `boxer.toml` that sends every command to the sandbox except `git`, `gh` and `ssh`. Without
+one, only the usual build tools go there (`npm`, `node`, `python`, `go`, `make`, `cargo` and more). See [what gets sandboxed](/docs/reference/configuration#what-gets-sandboxed).
 
 ## Skill or plugin only
 

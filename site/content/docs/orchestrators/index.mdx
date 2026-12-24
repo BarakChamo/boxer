@@ -10,6 +10,7 @@ is gone.
 | Orchestrator | Setup | Tested |
 | --- | --- | --- |
 | [Conductor](/docs/orchestrators/conductor) | committed project layer, or `boxer install conductor` | `boxer install conductor` by hand; project layer not tested |
+| [Paradev](/docs/orchestrators/paradev) (formerly Superset) | committed project layer, and `boxer install paradev` | the file it writes; not run in the app |
 | [T3 Code](/docs/orchestrators/t3-code) | committed project layer | matrix, 2 of 2 |
 | [Paperclip](/docs/orchestrators/paperclip) | committed project layer (Claude Code), user layer (Codex) | matrix, 2 of 2 |
 | [herdr](/docs/orchestrators/herdr) | committed project layer | matrix, 2 of 2 |
@@ -36,7 +37,19 @@ This adds a `post-checkout` hook that runs `boxer up --detach` in every new work
 sandbox is booting before the agent starts. Without it, the first command waits for a cold boot.
 T3 Code times out on that and needs it. For the others it only saves time. `boxer install all` does not do this, so run it separately.
 
-**3. Put `boxer` on the orchestrator's `PATH`.** Hooks and shims call `boxer`, and boxer calls
+Paradev and the [Codex app](/docs/setup/codex#the-codex-app) have a place for such commands. There, use
+`boxer install paradev` or `boxer install codex-app` instead, which also remove the sandbox with the
+worktree.
+
+**3. Approve the configuration for new worktrees.** If your `boxer.toml` sets something that reaches
+your machine, such as ports, each new worktree would wait for `boxer trust`. Approve it once for all of
+them:
+
+```sh
+boxer trust --repo
+```
+
+**4. Put `boxer` on the orchestrator's `PATH`.** Hooks and shims call `boxer`, and boxer calls
 your backend's program (`smolvm`, `docker`), so both must be where the orchestrator looks. See below.
 
 ## Put boxer on the orchestrator's PATH

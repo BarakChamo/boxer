@@ -35,6 +35,14 @@ All notable changes to this project are documented here. The format follows
   `doctor` warn you, instead of commands running on the host in silence. A nightly job runs the newest release of
   seven harnesses against boxer.
 - `boxer init` sets a minimum age of three days for new releases in npm projects.
+- **`boxer verify` runs the tests on the commit, not on the agent's worktree.** In a new worktree and sandbox, both
+  removed after; `--with origin/main` tests what merging would give. It keeps a receipt, and `--markdown` prints it
+  for a pull request.
+- **`boxer trust --repo`** approves the configuration for every worktree that starts from the default branch. Until
+  now each new worktree waited for a `boxer trust` of its own.
+- `boxer init` writes a `test` task when the project names its tests.
+- `boxer install paradev` and `boxer install codex-app` have those apps create the sandbox with a worktree and
+  remove it with the worktree.
 
 ### Changed
 - `boxer init` writes `intercept = ["*"]`, `mount_at = "host"` and `sandbox_git = true`: everything but
@@ -50,6 +58,11 @@ All notable changes to this project are documented here. The format follows
 - Built with Go 1.26.12, which clears three standard-library vulnerabilities that `govulncheck` reports.
 
 ### Fixed
+- **Several worktrees starting at once on smolvm could fail with `CREATE_FAILED`**, about one in five when each was
+  the first to use a cached environment. boxer now waits and tries again.
+- **Alpine 3.25 images could install nothing on smolvm.** They fetch from `cdn.alpinelinux.org`, which the
+  `alpine` preset left out.
+- `boxer install all git` and `boxer install conductor claude-code` left out all but the first name.
 - **A run right after another could read old files.** For up to 60 ms on smolvm and on docker for Mac, and
   up to a second on unkernel and Apple `container`, the sandbox still saw a file as it was before the host
   changed it. A run that follows another within that time now waits it out, or drops the cache.

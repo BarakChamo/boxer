@@ -1,0 +1,58 @@
+---
+title: Verify a commit
+description: Run the tests on what was committed, or on what merging it would give, in a clean worktree and sandbox.
+---
+
+An agent says the tests pass. They passed in its worktree, with the files it forgot to add and the
+packages it installed by hand. `boxer verify` runs them on the commit alone:
+
+```sh
+boxer verify                      # HEAD
+boxer verify --with origin/main   # HEAD merged with main
+```
+
+It checks the commit out in a new worktree, makes a sandbox for it, runs your test task, prints the
+result and removes both. Your own checkout and the agent's are not touched. An exit code of 0 means
+every task passed.
+
+## Say what to run
+
+boxer runs the task called `verify`, or else `test`. `boxer init` writes `test` when it can tell what runs your tests.
+
+```toml title="boxer.toml"
+[tasks]
+test = "npm test"
+verify = "npm run lint && npm test && npm run build"
+```
+
+`--task lint,test` runs others.
+
+With [`setup_inputs`](/docs/reference/configuration#setup_inputs), the new worktree starts from what
+`setup` made before, so the check costs little more than the tests. Without it, `setup` runs each time.
+
+## Before you merge several branches
+
+Two branches can each pass and fail together. `--with` merges the other one in first, without
+touching any checkout, and names the files when they conflict:
+
+```sh
+git fetch
+for b in fix-ui add-auth; do boxer verify --with origin/main "$b"; done
+```
+
+## Put the result on the pull request
+
+```sh
+boxer verify --with origin/main --markdown | gh pr comment -F -
+```
+
+The comment says which commit, which commands, how many tests, and in which sandbox. It is not signed:
+it says what your machine found. It does not replace CI for people who do not trust your machine.
+
+## What it does not check
+
+- Submodules are not checked out.
+- Filters and merge drivers from the repository's own `.git/config` do not run, because a sandbox may
+  have written that file. boxer names the ones it left out. Those in your global git configuration, such as Git LFS, do run.
+- Settings of the commit that [need approval](/docs/reference/cli#boxer-trust) take effect only when they are the
+  ones already approved here. The receipt says when some were held back.

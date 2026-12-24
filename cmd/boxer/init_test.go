@@ -89,3 +89,32 @@ func TestInitWritesAConfigThatLoads(t *testing.T) {
 		t.Fatalf("unkernel: %d %s", code, out)
 	}
 }
+
+// boxer verify runs the task init wrote, so init writes one only where the project says it has tests.
+func TestInitWritesTheTestTask(t *testing.T) {
+	for _, tc := range []struct{ lock, file, text, want string }{
+		{"package-lock.json", "package.json", `{"scripts":{"test":"vitest run"}}`, "npm test"},
+		{"bun.lock", "package.json", `{"scripts":{"test":"vitest run"}}`, "bun run test"},
+		{"pnpm-lock.yaml", "package.json", `{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}`, ""},
+		{"yarn.lock", "package.json", `{}`, ""},
+		{"requirements.txt", "requirements.txt", "flask\npytest==8\n", ".venv/bin/python -m pytest"},
+		{"requirements.txt", "requirements.txt", "flask\n", ""},
+		{"go.mod", "go.mod", "module x\n", "go test ./..."},
+		{"pom.xml", "mvnw", "#!/bin/sh\n", "./mvnw test"},
+		{"pom.xml", "pom.xml", "", "mvn test"},
+		{"Gemfile.lock", "Gemfile.lock", "", ""},
+	} {
+		dir := t.TempDir()
+		for name, text := range map[string]string{tc.lock: "", tc.file: tc.text} {
+			if name == tc.lock && tc.lock == tc.file {
+				text = tc.text
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := testCommand(dir, tc.lock); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.lock, got, tc.want)
+		}
+	}
+}
