@@ -1,0 +1,61 @@
+---
+title: Leave an agent running
+description: What to set before an agent works for hours without you, and what boxer still does not stop.
+---
+
+An agent you watch and an agent you leave overnight need different settings. This page is for the second.
+
+## Before you leave
+
+1. **Send every command to the sandbox, from your own file.** Put this in `~/.config/boxer/boxer.toml`:
+
+   ```toml
+   intercept = ["*"]
+   require_worktree = "require"
+   ```
+
+   A repository's file cannot narrow `intercept` below yours unless you approve it with `boxer trust`. The second
+   line refuses to work in your main checkout. A repository's `boxer.toml` can set that one back; start the agent
+   with `BOXER_REQUIRE_WORKTREE=require` in its environment and it cannot.
+
+2. **Give the agent a linked worktree.** `git worktree add ../task -b task`, and start it there. In a main
+   checkout the sandbox can write `.git` itself, so `rm -rf .git` in it deletes your repository. In a linked
+   worktree the repository is somewhere else.
+
+3. **Have it commit often, and push.** The worktree is mounted read-write, and boxer has no undo: a file the
+   agent deletes there is gone unless it was committed. A pushed branch survives everything on this page.
+
+4. **Close the agent's file tools.** boxer sandboxes commands. Claude Code's Read, Write and Edit, and the same
+   in other agents, open files on your machine directly. Deny what matters in the agent's own settings, which
+   for Claude Code is `~/.claude/settings.json`:
+
+   ```json
+   { "permissions": { "deny": ["Read(~/.ssh/**)", "Read(~/.aws/**)", "Edit(~/.ssh/**)", "Edit(~/.claude/**)"] } }
+   ```
+
+5. **Check it.** Ask the agent to run `uname -a && ls ~/.ssh`. It should name Linux and find nothing.
+
+## Or put the agent itself in the sandbox
+
+With [inside mode](/docs/use/inside) there is no agent on your machine at all, so its file tools and its `git`
+are in the sandbox too:
+
+```sh
+boxer shell claude
+```
+
+It is the stronger choice for unattended work, and it has costs. The agent's own login and its configuration
+directory are in there with it, readable and writable. Its `git push` has only the logins you give it. The
+model's API is reachable, and so are the package registries.
+
+## What boxer still does not stop
+
+| | |
+| --- | --- |
+| Anything `git`, `gh` and `ssh` can do | They run on your machine with your logins. With `intercept = ["*"]` boxer refuses a line that has `git` or the shell open a file outside the worktree, for the options that commonly name one. It does not judge what `gh` or `ssh` do. |
+| Deleting the agent's own work | See step 3. |
+| Editing `.claude/settings.json`, or the hooks file of another agent | An agent that empties it has no hooks from the next session on. The deny rule above covers only your own file; review the project's as you would CI configuration. |
+| A host agent that means to get out | boxer is for a careless agent. For a hostile one, use inside mode on the default backend. |
+
+`rm -rf` on a path outside the project succeeds and changes nothing: the sandbox deleted its own copy of that
+path. That is boxer working.

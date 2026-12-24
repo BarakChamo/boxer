@@ -24,6 +24,7 @@ import (
 	"github.com/BarakChamo/boxer/internal/config"
 	"github.com/BarakChamo/boxer/internal/decide"
 	"github.com/BarakChamo/boxer/internal/scope"
+	"github.com/BarakChamo/boxer/internal/sh"
 )
 
 // A linked worktree's .git is a file naming a directory inside the main repository's .git, which is
@@ -662,14 +663,15 @@ func (rec gitRecord) programs() (out []string) {
 
 // GitChanged says how the sandbox changed what git on this machine would run here, or "". The worktree
 // is the sandbox's to write, its .git included: a planted core.sshCommand, or a .git file aimed at a
-// directory with one, ran on the host with the agent's next `git push`.
-func (e *Env) GitChanged() string {
+// directory with one, ran on the host with the agent's next `git push`. undo is the command that takes the
+// setting out again: an agent that set core.editor itself was left without git.
+func (e *Env) GitChanged() (what, undo string) {
 	if !e.Cfg.SandboxGit {
-		return ""
+		return "", ""
 	}
 	rec, ok := readRecord(e.gitDir())
 	if !ok || rec.Root != e.Scope.Root {
-		return ""
+		return "", ""
 	}
 	if rec.Gitdir != "" {
 		gitdir, common, ok := linkedGit(e.Scope.Root)
@@ -679,15 +681,26 @@ func (e *Env) GitChanged() string {
 			at = filepath.Join(rec.Gitdir, at)
 		}
 		if !ok || gitdir != rec.Gitdir || common != rec.Common || err != nil || filepath.Clean(at) != rec.Common {
-			return "this worktree's .git no longer points at its repository, " + rec.Common
+			return "this worktree's .git no longer points at its repository, " + rec.Common, ""
 		}
 	}
 	for _, p := range rec.programs() {
 		if !slices.Contains(rec.Runs, p) {
-			return "since the sandbox was made, git's configuration here names a program that git on this machine would run: " + p
+			return "since the sandbox was made, git's configuration here names a program that git on this machine would run: " + p, undoGit(p)
 		}
 	}
-	return ""
+	return "", ""
+}
+
+// undoGit is the command that removes a setting programs named, "" for a file git cannot read. Unsetting one
+// runs nothing.
+func undoGit(p string) string {
+	path, setting, _ := strings.Cut(p, ": ")
+	key, _, ok := strings.Cut(setting, "=")
+	if !ok {
+		return ""
+	}
+	return "git config --file " + sh.Quote(path) + " --unset-all " + sh.Quote(key)
 }
 
 // AcceptGit takes the repository's git configuration as it is now: `boxer trust` calls it.

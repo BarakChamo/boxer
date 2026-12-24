@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -633,7 +634,7 @@ func TestGitOnTheHostRunsTheRepositorysHooksInTheSandbox(t *testing.T) {
 		if h == "opencode" {
 			event = "tool.execute.before"
 		}
-		out, _, _ := call(t, h, map[string]any{"hook_event_name": event, "tool_name": Dialects[h].ShellTool, "tool_input": map[string]any{"command": cmd}, "cwd": dir})
+		out, _, _ := call(t, h, map[string]any{"hook_event_name": event, "tool_name": Dialects[h].ShellTool, "tool_input": map[string]any{"command": cmd}, "cwd": dir, "session_id": "s1"})
 		if h == "opencode" {
 			return out["command"]
 		}
@@ -662,10 +663,14 @@ func TestGitOnTheHostRunsTheRepositorysHooksInTheSandbox(t *testing.T) {
 		}
 	}
 	// Claude Code's shell gets it once, from the session's start, and its lines stay as typed.
+	// A session that began before sandbox_git was approved never got it, and ran the hooks on this machine.
+	if got := ask("claude-code", "git commit -m x"); got != pre+"git commit -m x" {
+		t.Errorf("claude-code, not given it: %v", got)
+	}
+	call(t, "claude-code", map[string]any{"hook_event_name": "SessionStart", "cwd": dir, "session_id": "s1"})
 	if got := ask("claude-code", "git commit -m x"); got != nil {
 		t.Errorf("claude-code: %v", got)
 	}
-	call(t, "claude-code", map[string]any{"hook_event_name": "SessionStart", "cwd": dir})
 	b, _ := os.ReadFile(file)
 	if want := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(pre, "export "), "; "), " ", "\nexport "); string(b) != "export "+want+"\n" {
 		t.Errorf("the session's environment is\n%s", b)
@@ -689,6 +694,11 @@ func TestGitOnTheHostRunsTheRepositorysHooksInTheSandbox(t *testing.T) {
 		if got := ask(h, "ls"); got != nil {
 			t.Errorf("%s: ls: %v", h, got)
 		}
+	}
+	// An agent that set it itself can take it out, and nothing else runs meanwhile.
+	undo := regexp.MustCompile(`with exactly: (.*)`).FindStringSubmatch(fmt.Sprint(ask("claude-code", "git push")))
+	if len(undo) != 2 || ask("claude-code", undo[1]) != nil || ask("claude-code", undo[1]+" && git push") == nil {
+		t.Errorf("no way to undo it: %q", undo)
 	}
 	box.AcceptGit(dir)
 	if got := ask("claude-code", "git push"); got != nil {

@@ -443,6 +443,10 @@ person who has seen the configuration runs this. Each key is held under its own 
 | turns it on where yours is off, or has managers other than yours | `cache` |
 | loosens yours | `mode = "off"`, a lower `min_free_gb`, an `enforcement` of `hook` or `audit` when yours is stricter, `on_sandbox_unavailable = "passthrough"`, a container `backend`, `isolation = "repo"`, `integration = "inside"`, an `intercept` and `intercept_also` that together miss one of the programs yours intercept, a wider `network.mode`, a shorter `idle_timeout` or `reclaim_every`, a smaller `packs_keep_last`, `auto_reclaim = true` when yours is off, `hook_permission = "allow"` when yours is `ask`, and `network.enforce_sni = false` when yours is on |
 
+The same goes for `intercept`, `passthrough`, `network` (mode and `enforce_sni`) and `hook_permission` when the
+repository's files are less strict than they were in this worktree before: narrowed, deleted, or gone with
+another commit. boxer keeps the stricter value until you run this.
+
 That includes the first configuration in a fresh clone. Until then the sandbox still runs, with
 your own values for those keys (boxer's defaults, `~/.config/boxer/boxer.toml`, `BOXER_*`
 variables), which are never held back. A value outside those conditions, such as a longer

@@ -3,11 +3,13 @@ package box
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -91,6 +93,11 @@ func ExtendTrust(from, to string) error {
 	if err != nil {
 		return err
 	}
+	if f := readFloor(from); !reflect.DeepEqual(f, config.Floor{}) {
+		if err := writeFloor(to, f); err != nil {
+			return err
+		}
+	}
 	a, err := CheckTrust(from, g.RepoRoot())
 	if err != nil {
 		return err
@@ -156,8 +163,17 @@ func CheckTrust(worktree, repo string) (TrustState, error) {
 		return TrustState{}, err
 	}
 	_, held := cfg.SafeFallback(op)
-	st := TrustState{Config: cfg, Held: held, Proposed: map[string]string{},
-		Approved: os.Getenv(trustAllEnv) == "1" || trusted(worktree, cfg.HostDigest())}
+	all := os.Getenv(trustAllEnv) == "1"
+	st := TrustState{Config: cfg, Held: held, Proposed: map[string]string{}, Approved: all || trusted(worktree, cfg.HostDigest())}
+	if _, lost := readFloor(worktree).Hold(cfg); len(lost) > 0 {
+		st.Approved = all
+		for _, k := range lost {
+			if !slices.Contains(held, k) {
+				held = append(held, k)
+			}
+		}
+		st.Held = held
+	}
 	// A ${localEnv} the file resolved is the host's value, which is not printed; its reference is,
 	// where the value will go.
 	if shown != nil {
@@ -197,20 +213,86 @@ func (e *Env) HeldFix(key string, has func(config.Config) bool) string {
 // that decides from an unapproved configuration because scope resolution failed is the same hole.
 // It returns the configuration to use and, when keys were held back, a warning naming them.
 func LoadTrusted(worktree, repo string) (config.Config, string, error) {
-	warnTrustValue()
-	cfg, err := config.Load(worktree, repo)
+	cfg, files, warning, err := loadApproved(worktree, repo)
+	if worktree == "" || os.Getenv(trustAllEnv) == "1" || err != nil {
+		return cfg, warning, err
+	}
+	was := readFloor(worktree)
+	held, lost := was.Hold(cfg)
+	if now := was.Raise(files); !reflect.DeepEqual(now, was) {
+		// Without the record this is what it was before there was one, and there is nothing to refuse yet.
+		_ = writeFloor(worktree, now)
+	}
+	if len(lost) == 0 {
+		return cfg, warning, nil
+	}
+	held.Sources = maps.Clone(held.Sources)
+	for _, k := range lost {
+		top, _, _ := strings.Cut(k, ".")
+		held.Sources[top] = "kept from before; boxer trust"
+	}
+	if warning != "" {
+		warning += ". "
+	}
+	return held, warning + "this worktree's configuration is less strict than it was (" + strings.Join(lost, ", ") +
+		"): boxer.toml was changed or removed, or another commit was checked out. boxer keeps the stricter settings until the person " +
+		"running boxer approves the change with `boxer trust`", nil
+}
+
+// floorPath holds the strictest a worktree's own files have been (config.Floor), where the sandbox cannot
+// write it.
+func floorPath(worktree string) string {
+	return filepath.Join(stateRoot(), "floor", filepath.Base(trustPath(worktree)))
+}
+
+// readFloor is nothing for another worktree made later at the same path.
+func readFloor(worktree string) (f config.Floor) {
+	if worktree == "" {
+		return f
+	}
+	b, _ := os.ReadFile(floorPath(worktree))
+	had, dir, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
+	if had != "" && dir == dirID(worktree) {
+		_ = json.Unmarshal([]byte(had), &f)
+	}
+	return f
+}
+
+func writeFloor(worktree string, f config.Floor) error {
+	b, err := json.Marshal(f)
 	if err != nil {
-		return cfg, "", err
+		return err
+	}
+	p := floorPath(worktree)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	// No space in it: that is where the directory begins, for readFloor and for the sweep.
+	return writeAtomic(p, []byte(strings.ReplaceAll(string(b), " ", `\u0020`)+" "+dirID(worktree)), 0o644)
+}
+
+// AcceptFloor takes the configuration a person has just approved as what its next change is measured by.
+func AcceptFloor(worktree string, cfg config.Config) error {
+	return writeFloor(worktree, config.Floor{}.Raise(cfg))
+}
+
+// loadApproved is LoadTrusted by the operator's settings and the person's approvals alone. files is the
+// configuration as the files have it, before anything was held back.
+func loadApproved(worktree, repo string) (cfg, files config.Config, warning string, err error) {
+	warnTrustValue()
+	cfg, err = config.Load(worktree, repo)
+	if err != nil {
+		return cfg, cfg, "", err
 	}
 	op, err := config.LoadOperator()
 	if err != nil {
-		return cfg, "", err
+		return cfg, cfg, "", err
 	}
 	fb, held := cfg.SafeFallback(op)
 	// A configuration that only tightens the sandbox changes nothing here, so it is never held
 	// back: it cannot be used against the host.
 	if len(held) == 0 || os.Getenv(trustAllEnv) == "1" || trusted(worktree, cfg.HostDigest()) {
-		return cfg, "", nil
+		return cfg, cfg, "", nil
 	}
 	// A ${localEnv:NAME} was resolved when the file was read, into whatever string used it: env,
 	// setup, an image name. Read the files again as if the host had none of those variables, so
@@ -219,7 +301,7 @@ func LoadTrusted(worktree, repo string) (config.Config, string, error) {
 	if i := slices.Index(held, "localEnv"); i >= 0 {
 		bare, err := config.LoadWithoutHostEnv(worktree, repo)
 		if err != nil {
-			return bare, "", err
+			return bare, bare, "", err
 		}
 		fb, _ = bare.SafeFallback(op)
 		shown[i] = "devcontainer ${localEnv} of " + strings.Join(cfg.LocalEnv, ", ")
@@ -247,14 +329,14 @@ func LoadTrusted(worktree, repo string) (config.Config, string, error) {
 	// the fix names the person who can give it.
 	if fb.Backend != cfg.Backend {
 		if b, err := vm.Default(fb.Backend); err == nil && !vm.Installed(b) {
-			return fb, "", &Error{Cause: "UNTRUSTED_CONFIG", Scope: scope.Scope{Root: worktree},
+			return fb, cfg, "", &Error{Cause: "UNTRUSTED_CONFIG", Scope: scope.Scope{Root: worktree},
 				Fix: "ask the person running boxer to run: boxer trust, or boxer trust --repo for every worktree cut from merged code (an agent cannot approve the configuration)",
 				Reason: fmt.Sprintf("this worktree's configuration sets backend = %q, which is held back until the person running boxer "+
 					"approves it, and %s, the backend boxer uses meanwhile, is not installed", cfg.Backend, fb.Backend)}
 		}
 	}
-	warning := "this worktree's configuration sets keys that reach the host or loosen the sandbox (" + strings.Join(shown, "; ") +
+	warning = "this worktree's configuration sets keys that reach the host or loosen the sandbox (" + strings.Join(shown, "; ") +
 		"); they are held back until the person running boxer approves this configuration with `boxer trust` (`--repo` covers new worktrees too). " +
 		"The sandbox still runs, no weaker than the operator's own settings."
-	return fb, warning, nil
+	return fb, cfg, warning, nil
 }

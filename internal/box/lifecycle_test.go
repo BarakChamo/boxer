@@ -454,7 +454,7 @@ func TestARecreateStopsAnOlderSandboxWhoseLabelsCannotSay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	closeOnLog(t, log, "machine stop", l, 0)
+	closeOnLog(t, log, "machine stop", l, 700*time.Millisecond)
 	if _, err := e.Ensure(true, true); err != nil {
 		t.Fatalf("the recreate refused the sandbox's own port: %v", err)
 	}

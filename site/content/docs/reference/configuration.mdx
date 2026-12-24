@@ -284,8 +284,10 @@ intercept_also = ["bundle", "rake", "rails", "rspec"]
 `[]string`, default `["git", "gh", "ssh", "boxer", "smolvm"]`.
 
 Programs that never send a line to the sandbox by themselves. A line made only of passthrough
-and unlisted programs runs on the host. A line that also runs an intercepted program is wrapped
-whole, so `git pull && npm ci` runs both in the sandbox. `boxer` is always treated as passthrough.
+and unlisted programs runs on the host. A line that also runs an intercepted program is
+divided: in `git pull && npm ci`, `git` runs on the host and `npm` in the sandbox. A line boxer cannot take
+apart is refused, with its parts to run one at a time. With `intercept = ["*"]`, a line that would have `git` or
+the shell open a file outside the worktree (`git log > ~/x`, `git diff --no-index`) is refused. `boxer` is always treated as passthrough.
 Not settable from the environment.
 
 ```toml
@@ -456,7 +458,7 @@ Copilot, Kimi Code and DSH, which give boxer no way to set the command's environ
 `post-index-change` and `reference-transaction` hooks do not run for an agent's git.
 
 If something in the sandbox changes which programs git on the host would run, with a `core.sshCommand` in
-`.git/config` for one, the agent's next `git` or `gh` command is refused until you run `boxer trust`.
+`.git/config` for one, the agent's next `git` or `gh` command is refused until you run `boxer trust`, or until the agent takes the setting out with the command the refusal gives.
 
 It has no effect in a repository that keeps its refs in a reftable. boxer says so.
 
