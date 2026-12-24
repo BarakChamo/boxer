@@ -387,8 +387,15 @@ func printDoctor(r *doctorReport, w io.Writer) int {
 		fmt.Fprintf(w, "           fix: %s\n", r.deniedFix)
 	}
 	if st := r.Storage; st != nil {
-		fmt.Fprintf(w, "storage:   %d sandbox(es), %d pack(s) %s cached, %s free (boxer gc --all reclaims the packs)\n",
-			st.Machines, st.PackCount, box.HumanBytes(st.PackBytes), box.HumanBytes(st.FreeBytes))
+		more := ""
+		if st.SeedBytes > 0 {
+			more = fmt.Sprintf(" and %s of smolvm's disk seeds", box.HumanBytes(st.SeedBytes))
+		}
+		if st.SnapBytes > 0 {
+			more += ", snapshots " + box.HumanBytes(st.SnapBytes)
+		}
+		fmt.Fprintf(w, "storage:   %d sandbox(es), %d pack(s) %s cached%s, %s free (boxer gc --all reclaims the packs, each with its seed)\n",
+			st.Machines, st.PackCount, box.HumanBytes(st.PackBytes), more, box.HumanBytes(st.FreeBytes))
 	}
 	for _, wn := range r.Warnings {
 		fmt.Fprintln(w, "warning:  ", wn)

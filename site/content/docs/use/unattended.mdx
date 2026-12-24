@@ -22,8 +22,10 @@ An agent you watch and an agent you leave overnight need different settings. Thi
    checkout the sandbox can write `.git` itself, so `rm -rf .git` in it deletes your repository. In a linked
    worktree the repository is somewhere else.
 
-3. **Have it commit often, and push.** The worktree is mounted read-write, and boxer has no undo: a file the
-   agent deletes there is gone unless it was committed. A pushed branch survives everything on this page.
+3. **Have it commit often, and push.** The worktree is mounted read-write. boxer copies uncommitted work before
+   each command, and [`boxer restore`](/docs/use/troubleshooting#a-command-destroyed-uncommitted-work) brings it
+   back, but not files git ignores, nor what one command both made and destroyed. A pushed branch survives
+   everything on this page.
 
 4. **Close the agent's file tools.** boxer sandboxes commands. Claude Code's Read, Write and Edit, and the same
    in other agents, open files on your machine directly. Deny what matters in the agent's own settings, which

@@ -1896,10 +1896,27 @@ func removePack(pack string, wait bool) (bool, error) {
 		}
 		return false, err
 	}
+	digest := vm.PackDigest(pack)
 	err = os.Remove(pack)
 	unlock()
 	removeUnheldLock(packLock(pack))
+	if err == nil {
+		dropSeed(digest)
+	}
 	return err == nil, err
+}
+
+// seedsToDrop names the seeds whose pack boxer deleted, by digest. The pack is gone, so for a seed that
+// is in use this is the only record that it was boxer's.
+func seedsToDrop() string { return filepath.Join(stateRoot(), "seeds") }
+
+func dropSeed(digest string) {
+	if digest == "" || vm.RemoveSeed(digest) {
+		return
+	}
+	if os.MkdirAll(seedsToDrop(), 0o755) == nil {
+		_ = os.WriteFile(filepath.Join(seedsToDrop(), digest), nil, 0o644)
+	}
 }
 
 // PackEnv snapshots the scope's VM, setup already run, into the pack envPack looks for. Without
@@ -2724,6 +2741,7 @@ func (e *Env) setup() error {
 	if _, err := os.Stat(marker); err == nil {
 		return nil
 	}
+	e.Snapshot(e.Stderr)
 	keep := e.keepSetup()
 	for _, cmd := range e.Cfg.Setup {
 		fmt.Fprintf(e.Stderr, "boxer: setup: %s\n", firstLineOf(cmd))
@@ -3238,6 +3256,7 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	}
 	defer e.KeepAlive()()
 	defer e.ShareGit()()
+	state, looked := e.Snapshot(o.Stderr)
 	if stale := vm.CapsOf(e.VM).Stale; time.Since(last) < stale {
 		e.freshen(stale, stale-time.Since(last))
 	}
@@ -3249,8 +3268,10 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 	// the tree was when the command ran, not what the command left behind.
 	git := make(chan gitInfo, 1)
 	go func() {
-		head, dirty := gitState(e.Scope.Root)
-		git <- gitInfo{head, dirty}
+		if !looked {
+			state.head, state.dirty = gitState(e.Scope.Root)
+		}
+		git <- state
 	}()
 	// The tails are tee'd, not buffered: io.MultiWriter passes each chunk straight through, so the
 	// caller still sees output as the guest produces it.
@@ -3937,6 +3958,7 @@ func (e *Env) KeepAlive() (stop func()) {
 			select {
 			case <-t.C:
 				touchLastUsed(e.Scope.Key)
+				e.Snapshot(nil) // a harness in the sandbox works for hours in one command
 			case <-done:
 				return
 			}

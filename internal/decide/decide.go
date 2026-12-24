@@ -21,7 +21,7 @@ var containment = map[string]bool{
 	"BOXER_INSIDE": true, "BOXER_MODE": true, "BOXER_ENFORCEMENT": true, "BOXER_ON_SANDBOX_UNAVAILABLE": true,
 	"BOXER_INTEGRATION": true, "BOXER_NETWORK_MODE": true, "BOXER_SHIM": true, "BOXER_SMOLVM": true,
 	"BOXER_TRUST": true, "BOXER_BACKEND": true, "BOXER_ISOLATION": true, "BOXER_SMOLFILE": true, "BOXER_URLS": true,
-	"BOXER_PORTLESS": true, "BOXER_SANDBOX_GIT": true,
+	"BOXER_PORTLESS": true, "BOXER_SANDBOX_GIT": true, "BOXER_SNAPSHOTS": true,
 }
 
 // overridesBoxer reports a line that changes boxer's own configuration, which is the person's to

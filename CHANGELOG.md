@@ -9,6 +9,14 @@ All notable changes to this project are documented here. The format follows
 Run `boxer install <agent>` again in each repository and commit the result: the hooks themselves have
 changed. Codex then asks you to trust them once more, with `/hooks`.
 
+### Added
+- **`boxer restore` brings back uncommitted work that a command destroyed.** boxer now copies changed and untracked
+  files out of the worktree before each command, `rm -rf src` and an agent's `git checkout .` included, and keeps them
+  for a week, also when the worktree is deleted. Files git ignores, such as `.env`, are not copied. It adds about 7 ms
+  to a command in a small repository; `snapshots = false` turns it off. The copies are your source code, readable
+  only by you, in boxer's state directory.
+- `boxer doctor` counts snapshots and smolvm's disk seeds in its storage line.
+
 ### Changed
 - **A repository's hooks refuse commands where boxer is missing.** They used to fail, and Claude Code and
   Codex then ran the command on that person's machine. Now the agent is told how to install boxer, or to
@@ -28,6 +36,9 @@ changed. Codex then asks you to trust them once more, with `/hooks`.
 - A new page, [Leave an agent running](https://github.com/BarakChamo/boxer/blob/main/site/content/docs/use/unattended.mdx).
 
 ### Fixed
+- **Deleting a cached image frees all of its disk space.** smolvm keeps a ready-made disk for each one, which `boxer gc`
+  left behind. Those left by earlier versions stay; the
+  [`boxer gc` reference](site/content/docs/reference/cli.mdx) says how to remove them.
 - With `sandbox_git`, a Claude Code session that began before the setting was approved ran the repository's git
   hooks on the host. They now run in the sandbox.
 - After an agent sets a program in git's configuration, such as `core.editor`, the refusal gives the command

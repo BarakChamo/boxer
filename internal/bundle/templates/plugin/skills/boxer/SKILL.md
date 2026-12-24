@@ -53,6 +53,11 @@ boxer verify --with origin/main   # what merging it would give
 It runs the `verify` task, or else `test`, and exits 0 when it passes. If it fails where your own run
 passed, something the commit needs is missing from it.
 
+## When a command destroyed work
+
+boxer keeps a copy of uncommitted work before each command. `boxer restore` lists them, and `boxer restore <id>`
+puts one back and keeps what was there. Files git ignores, such as `.env`, are not in it.
+
 ## Reaching a dev server
 
 A server the sandbox runs has two addresses, and which one works depends on where you ask from:

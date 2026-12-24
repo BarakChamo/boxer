@@ -110,9 +110,13 @@ func (e *Env) SavePack(name string) (string, error) {
 	// smolvm packs only a stopped VM, so it is stopped and restarted around the snapshot.
 	// PackFromVM moves the pack over the old one only once whole: a save that fails partway (a
 	// full disk, Ctrl-C, a smolvm error) leaves the earlier snapshot of this name as it was.
+	replaced := vm.PackDigest(side)
 	err = e.stopVM()
 	if err == nil {
 		_, err = packer.PackFromVM(e.Scope.Key, stub)
+	}
+	if err == nil {
+		dropSeed(replaced)
 	}
 	serr := e.VM.Start(e.Scope.Key)
 	if serr != nil && err == nil {

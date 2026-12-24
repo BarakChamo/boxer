@@ -254,6 +254,20 @@ The receipt, also saved under `$XDG_STATE_HOME/boxer/receipts`.
 
 The receipt is not signed: it is the word of the machine that ran it.
 
+## `boxer restore --json`
+
+Without an id, an array of the snapshots, newest first:
+
+| Field | |
+| --- | --- |
+| `id`, `worktree`, `time` | Which one, of which worktree, made when (UTC) |
+| `commit` | What `HEAD` was. Omitted without a commit |
+| `files`, `bytes` | How many files it can put back, and their size |
+| `not_kept` | Files it names and does not hold, such as one over 64 MB. Omitted when there are none |
+
+With an id, `{ id, worktree, files, before, left }`: the files written, the snapshot of what was there (`""` when
+there was nothing to keep) and, omitted when empty, each file not put back with the reason.
+
 ## `boxer pack ls --json`
 
 An array of `{ name, path, bytes, saved_at }`, newest first.
@@ -280,7 +294,7 @@ An array of events in the [event shape](/docs/reference/events#shape), oldest fi
 | `shims` | `{ on_path, missing }` under `enforcement = "shim"` or `"both"` |
 | `signals` | Per harness, which signals boxer can receive and the isolation they allow |
 | `drift` | Installed files that differ from this binary's copy |
-| `storage` | `{ machines, pack_count, pack_bytes, free_bytes }` |
+| `storage` | `{ machines, pack_count, pack_bytes, seed_bytes, snapshot_bytes, free_bytes }`. `seed_bytes` is every [disk seed](/docs/reference/cli#boxer-gc) in smolvm's cache, not only boxer's |
 | `denied_hosts` | Hosts the egress allowlist refused, when the sandbox exists on smolvm under `allowlist` |
 | `warnings` | Configurations that look correct but do not work |
 | `error` | Why the configuration could not be resolved. Exit 1 when set |
@@ -366,6 +380,8 @@ failed [MCP tool call](/docs/reference/mcp#tools) and a `*boxer.Error` in
 | `NO_REPOSITORY` | Not inside a git repository, or in a bare repository, which has no working tree |
 | `WORKTREE_REQUIRED` | `require_worktree = "require"` in the main checkout |
 | `SCOPE_UNRESOLVED` | `on_missing_id = "fail"` and the harness supplied no session or agent id |
+| `NO_SUCH_SNAPSHOT` | `restore` was given an id that names no snapshot |
+| `SNAPSHOT_FAILED` | `restore` could not copy what is there now, so it restored nothing |
 | `NO_SANDBOX` | No sandbox exists and `create_on` does not allow creating one here, `pack save` has none to save, `restart` found none running, or the sandbox was stopped or removed (a `boxer down` elsewhere) as `run` sent it a command |
 | `NO_SUCH_SCOPE` | `--scope` named a sandbox that does not exist |
 | `NO_SUCH_TASK` | `--task` named a task `boxer.toml` does not declare |

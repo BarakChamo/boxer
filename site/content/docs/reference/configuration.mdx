@@ -462,6 +462,22 @@ If something in the sandbox changes which programs git on the host would run, wi
 
 It has no effect in a repository that keeps its refs in a reftable. boxer says so.
 
+### `snapshots`
+
+`bool`, default `true`. Env `BOXER_SNAPSHOTS`.
+
+Keeps a copy of the worktree's uncommitted work, outside the worktree, before a command runs: changed files and
+untracked ones that git does not ignore. [`boxer restore`](/docs/reference/cli#boxer-restore) lists the copies and puts
+one back. [Troubleshooting](/docs/use/troubleshooting#a-command-destroyed-uncommitted-work) says what they do not cover.
+
+A command waits for one `git status` first: about 7 ms more in a small repository, 20 ms with 20,000 files. A copy that cannot be made never stops
+the command: boxer warns once. Below [`min_free_gb`](#min_free_gb) none is made. A repository file that sets `false`
+when yours is on is held back until [`boxer trust`](/docs/reference/cli#boxer-trust).
+
+```toml
+snapshots = false
+```
+
 ### `mounts`
 
 `[]string`, default `[]`.
@@ -1210,6 +1226,7 @@ A variable set to the empty string is treated as unset, so `BOXER_BACKEND= boxer
 | `BOXER_SMOLFILE` | `smolfile` |
 | `BOXER_MOUNT_AT` | `mount_at` |
 | `BOXER_SANDBOX_GIT` | `sandbox_git` (a boolean) |
+| `BOXER_SNAPSHOTS` | `snapshots` (a boolean) |
 | `BOXER_CPUS` | `cpus` (an integer) |
 | `BOXER_MEMORY` | `memory` |
 | `BOXER_NETWORK_MODE` | `network.mode` |
@@ -1221,7 +1238,7 @@ A value that does not parse as its type is an error that names the variable, as 
 `boxer.toml` is. `BOXER_URLS` holding a port map, which boxer sets inside the guest, is not read as
 this setting. A command line an agent runs may not set the ones that change what a command may
 reach (`BOXER_BACKEND`, `BOXER_ISOLATION`, `BOXER_INTEGRATION`, `BOXER_MODE`, `BOXER_ENFORCEMENT`,
-`BOXER_ON_SANDBOX_UNAVAILABLE`, `BOXER_SMOLFILE`, `BOXER_NETWORK_MODE`, `BOXER_URLS`, `BOXER_SANDBOX_GIT`, and
+`BOXER_ON_SANDBOX_UNAVAILABLE`, `BOXER_SMOLFILE`, `BOXER_NETWORK_MODE`, `BOXER_URLS`, `BOXER_SANDBOX_GIT`, `BOXER_SNAPSHOTS`, and
 `BOXER_TRUST`): the hook refuses it. Set them in the harness's environment before it starts.
 Variables with no key are listed in the
 [CLI reference](/docs/reference/cli#environment-variables).

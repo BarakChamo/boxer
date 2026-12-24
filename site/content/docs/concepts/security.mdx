@@ -39,9 +39,13 @@ shims are installed or the runner is added to `intercept_also`. `nodemon`, `ts-n
 
 <Callout type="warn">
 The worktree is your real worktree, mounted read-write. `rm -rf` inside it deletes your files from
-the guest the same as from the host. The sandbox protects the rest of your machine. It does not
-protect the code the agent is working on. In a main checkout that includes `.git`, so `rm -rf .git` there
-deletes the repository; give an agent a linked worktree. See [Leave an agent running](/docs/use/unattended).
+the guest the same as from the host. The sandbox protects the rest of your machine. For the code the
+agent is working on, boxer keeps a copy of uncommitted work before each command, which
+[`boxer restore`](/docs/use/troubleshooting#a-command-destroyed-uncommitted-work) puts back. That is for
+accidents: code that wants to can hide its files from git, and so from the copy.
+In a main checkout the
+worktree includes `.git`, so `rm -rf .git` there deletes the repository; give an agent a linked worktree. See
+[Leave an agent running](/docs/use/unattended).
 </Callout>
 
 ## What the guest can reach
@@ -189,6 +193,7 @@ repository's files are not trusted to set the keys that reach the host or loosen
 - `telemetry.path`, `telemetry.endpoint` and `[urls]` while it is on (turning it on, or any change
   to its name, provider or port names), which say where boxer writes and sends, and start a proxy
   on the host whose names every repository shares
+- `snapshots = false` when yours is on, which stops the copies of uncommitted work
 - every `${localEnv:NAME}` in `devcontainer.json`, which copies a host variable into the guest:
   until approved, each resolves as if the host had no such variable, to the file's own default
 - a shorter `idle_timeout` or a smaller `packs_keep_last`, which decide when `boxer gc` deletes the
@@ -224,7 +229,7 @@ held at all unless the network is `allowlist`, the only mode they change. A loca
 held on any change from yours. `cache` is held when the file turns it on while yours is off, or has
 it on with managers other than yours, whether yours is on or off. The rest are held only when they loosen yours: a narrower
 `intercept`, a wider `network.mode`, a weaker `mode`, `enforcement`, `on_sandbox_unavailable`,
-`backend`, `isolation` or `integration`, a lower `min_free_gb`, and the reclaim settings above. The
+`backend`, `isolation` or `integration`, a lower `min_free_gb`, `snapshots = false`, and the reclaim settings above. The
 [`boxer trust`](/docs/reference/cli#boxer-trust) reference has the same conditions as a table.
 
 A repository's `boxer.toml` or `devcontainer.json` that is a link to a file outside the repository,
@@ -357,6 +362,12 @@ reports it.
 `record_commands` does not control this file. That setting guards the event sink (a file or an
 OTLP endpoint), and either sink can be shipped off the host. You can delete the runs directory at
 any time. boxer reads it only to report.
+
+Unless [`snapshots`](/docs/reference/configuration#snapshots) is off, boxer also keeps copies of the worktree's changed
+and untracked files in `$XDG_STATE_HOME/boxer/snapshots`, mode 0600 in directories only you can open, for a week.
+**They are your source code, and a secret in a file that git does not ignore is in them.** The sandbox cannot
+reach them. git lists the files from a git directory of boxer's own, so no filter, hook or fsmonitor that the
+worktree's configuration names runs on your machine, and a link is kept as a link.
 
 Nothing leaves the machine unless you set an `endpoint`. Only a binary built with `-tags otel` can
 use one. The default build contains no exporter.

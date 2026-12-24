@@ -1,13 +1,16 @@
 package vm
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -19,7 +22,8 @@ import (
 //     the directory of a boxer machine boxer is deleting, whether or not the directory is still
 //     there (smolvm's `machine delete` of a machine in state `created` left one running, holding its
 //     forwarded host ports);
-//   - a pack staging directory, empty or holding a half-pulled image, while no `pack create` runs.
+//   - a pack staging directory, empty or holding a half-pulled image, while no `pack create` runs;
+//   - the disk seed of a pack boxer has deleted (RemoveSeed).
 //
 // None of it is listed anywhere, so nothing but boxer will ever remove it, and boxer removes only
 // what is plainly abandoned and plainly its own: the machine name is a boxer scope key, and the
@@ -233,4 +237,70 @@ func removeStaging(dirs []string, dry bool) []string {
 		}
 	}
 	return out
+}
+
+// SeedsDir is where smolvm keeps the ready-made disk of every pack a machine was created from, so
+// that the next one clones it. `smolvm pack prune` leaves these alone (1.45).
+func SeedsDir() string {
+	base := smolvmMachinesDir()
+	if base == "" {
+		return ""
+	}
+	return filepath.Join(base, "_pack-storage-seeds")
+}
+
+// PackDigest is what smolvm names a pack's seed by: the SHA-256 of the pack file (1.45).
+func PackDigest(pack string) string {
+	f, err := os.Open(pack)
+	if err != nil {
+		return ""
+	}
+	defer f.Close() //nolint:errcheck // read only
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// RemoveSeed removes the seeds smolvm made from the pack with this digest, and reports whether none
+// is left. It takes the two locks a create takes, without waiting, and keeps a seed that a machine's
+// disk is layered on. smolvm makes a seed again when it needs one.
+func RemoveSeed(digest string) bool {
+	seeds, _ := filepath.Glob(filepath.Join(SeedsDir(), "v2-"+digest+"-*"))
+	gone := true
+	for _, dir := range seeds {
+		if strings.HasSuffix(dir, ".lock") {
+			continue // empty, and removing one that a create waits on would let two hold it
+		}
+		gone = removeSeedDir(dir) && gone
+	}
+	return gone
+}
+
+func removeSeedDir(dir string) bool {
+	for _, p := range []string{filepath.Join(filepath.Dir(dir), ".cache.lock"), dir + ".lock"} {
+		f, err := os.OpenFile(p, os.O_RDWR, 0)
+		if err != nil {
+			return false
+		}
+		defer f.Close() //nolint:errcheck // closing releases the flock
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+			return false
+		}
+	}
+	// A cloned disk stands on its own. A qcow2 one names the file it is layered on in its first cluster.
+	disks, _ := filepath.Glob(filepath.Join(filepath.Dir(filepath.Dir(dir)), "*", "*.qcow2"))
+	for _, d := range disks {
+		f, err := os.Open(d)
+		if err != nil {
+			return false
+		}
+		head, err := io.ReadAll(io.LimitReader(f, 64<<10))
+		_ = f.Close()
+		if err != nil || bytes.Contains(head, []byte(filepath.Base(dir))) {
+			return false
+		}
+	}
+	return os.RemoveAll(dir) == nil
 }

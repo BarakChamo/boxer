@@ -24,3 +24,6 @@ func cloneAt(a, b *os.File, base string) error {
 func born(_ string, st *syscall.Stat_t) string {
 	return fmt.Sprintf("%d.%d", st.Birthtimespec.Sec, st.Birthtimespec.Nsec)
 }
+
+// changedAt is when the file st describes last changed in any way, which no program can set.
+func changedAt(st *syscall.Stat_t) int64 { return st.Ctimespec.Nano() }

@@ -270,7 +270,15 @@ create ended partway leaves, with any boot process still running from it, and sm
 the same way itself when it is interrupted while caching an image or creating a sandbox, and `down`
 removes such a directory for its own sandbox and ends a boot process still running from it, whether
 or not smolvm still lists the machine. Only smolvm's own processes are ended. It removes kept results of
-[`setup`](/docs/reference/configuration#setup_inputs) and images of `image_setup` that nothing uses. It removes a per-worktree build tag (`boxer-<hash>-<key>`) whose sandbox and worktree are both gone, which an interrupted build or a failed create leaves. With nothing to take, it prints `nothing to reclaim`.
+[`setup`](/docs/reference/configuration#setup_inputs) and images of `image_setup` that nothing uses. It removes a per-worktree build tag (`boxer-<hash>-<key>`) whose sandbox and worktree are both gone, which an interrupted build or a failed create leaves.
+
+smolvm keeps a ready-made disk, a seed, for every pack a sandbox was created from, and a deleted pack takes
+its seed with it. A seed that is in use goes in a later sweep. Seeds of packs deleted by boxer 1.6 or earlier stay,
+because nothing says whose they were. `boxer doctor` counts them all. When `smolvm machine ls` lists no
+machine, you can delete `smolvm/vms/_pack-storage-seeds` in your cache directory (`~/Library/Caches` on macOS,
+`~/.cache` on Linux) by hand: smolvm makes a seed again when it needs one.
+
+It removes [snapshots](/docs/reference/configuration#snapshots) past their week, count or size. With nothing to take, it prints `nothing to reclaim`.
 
 | Flag | Default | |
 | --- | --- | --- |
@@ -401,6 +409,23 @@ A run that ends in `error` does not replace an earlier receipt that has a result
 | `--json` | `false` | Print the [receipt](/docs/reference/json#boxer-verify---json). The tasks' output goes to stderr |
 | `--markdown` | `false` | Print the receipt for a pull request. The tasks' output goes to stderr |
 
+## `boxer restore`
+
+```sh
+boxer restore [--all] [--json]
+boxer restore <id> [--json]
+```
+
+Without an id, lists the copies boxer kept of this worktree's uncommitted work, newest first. With one, puts
+its files back, and the committed files that were unchanged then. It copies what is there first and prints
+that copy's id. It changes no index, stash, branch or `HEAD`. It exits 1 when a file could not be put back,
+and names it. See [A command destroyed uncommitted work](/docs/use/troubleshooting#a-command-destroyed-uncommitted-work).
+
+| Flag | Default | |
+| --- | --- | --- |
+| `--all` | `false` | List every worktree's, deleted ones included. Outside a repository this is the default |
+| `--json` | `false` | The [list, or what was restored](/docs/reference/json#boxer-restore---json) |
+
 ## `boxer fork`
 
 ```sh
@@ -441,7 +466,7 @@ person who has seen the configuration runs this. Each key is held under its own 
 | adds an entry yours does not have | `mounts`, `secrets`, `env_passthrough`, `network.ports`, `passthrough`, `network.allow_hosts` and `network.allow_presets` (only when the network is `allowlist`; with it `on` or `off` they do nothing), and each `devcontainer.json` `${localEnv:NAME}` |
 | is a local path that differs from yours | `image` (starting `./`, `../`, `/` or `~/`, or ending in `.tar`, `.tar.gz` or `.tgz`: smolvm boots a host directory or archive) |
 | turns it on where yours is off, or has managers other than yours | `cache` |
-| loosens yours | `mode = "off"`, a lower `min_free_gb`, an `enforcement` of `hook` or `audit` when yours is stricter, `on_sandbox_unavailable = "passthrough"`, a container `backend`, `isolation = "repo"`, `integration = "inside"`, an `intercept` and `intercept_also` that together miss one of the programs yours intercept, a wider `network.mode`, a shorter `idle_timeout` or `reclaim_every`, a smaller `packs_keep_last`, `auto_reclaim = true` when yours is off, `hook_permission = "allow"` when yours is `ask`, and `network.enforce_sni = false` when yours is on |
+| loosens yours | `mode = "off"`, a lower `min_free_gb`, an `enforcement` of `hook` or `audit` when yours is stricter, `on_sandbox_unavailable = "passthrough"`, a container `backend`, `isolation = "repo"`, `integration = "inside"`, an `intercept` and `intercept_also` that together miss one of the programs yours intercept, a wider `network.mode`, a shorter `idle_timeout` or `reclaim_every`, a smaller `packs_keep_last`, `auto_reclaim = true` when yours is off, `hook_permission = "allow"` when yours is `ask`, `network.enforce_sni = false` when yours is on, and `snapshots = false` when yours is on |
 
 The same goes for `intercept`, `passthrough`, `network` (mode and `enforce_sni`) and `hook_permission` when the
 repository's files are less strict than they were in this worktree before: narrowed, deleted, or gone with

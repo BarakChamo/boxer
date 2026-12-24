@@ -29,9 +29,9 @@ import (
 // guest cannot write. Each key is held under its own condition (SafeFallback): an enforcement key
 // only when it loosens the operator's, a list of host paths or names only when it adds to theirs,
 // and a few, such as prep and build, on any change at all; an image only when it is a local path,
-// and min_free_gb only when it lowers the operator's margin. Everything else (a registry image,
-// cpus and memory, which only size the sandbox, tasks,
-// ready) takes effect without a prompt.
+// min_free_gb only when it lowers the operator's margin, and snapshots only when it turns them off.
+// Everything else (a registry image, cpus and memory, which only size the sandbox, tasks, ready) takes
+// effect without a prompt.
 
 // LoadOperator is the configuration the person running boxer set outside any repository: boxer's
 // defaults, the user's own boxer.toml and BOXER_* variables. Nothing in a sandbox can write these,
@@ -117,6 +117,9 @@ func (c Config) HostDigest() string {
 	}
 	if c.SandboxGit {
 		add("sandbox_git", "true")
+	}
+	if !c.Snapshots {
+		add("snapshots", "false")
 	}
 	for _, name := range c.harnessNamesSorted() {
 		h := c.Harness[name]
@@ -246,6 +249,7 @@ func (c Config) SafeFallback(base Config) (Config, []string) {
 	hold("on_sandbox_unavailable", c.OnSandboxUnavailable == "passthrough" && base.OnSandboxUnavailable != "passthrough",
 		func() { out.OnSandboxUnavailable = base.OnSandboxUnavailable })
 	hold("hook_permission", c.HookPermission == "allow" && base.HookPermission == "ask", func() { out.HookPermission = base.HookPermission })
+	hold("snapshots", !c.Snapshots && base.Snapshots, func() { out.Snapshots = true })
 	hold("network.enforce_sni", !c.Network.EnforceSNI && base.Network.EnforceSNI, func() { out.Network.EnforceSNI = true })
 	// smolvm gives each sandbox its own kernel; a container shares the host's.
 	hold("backend", c.Backend != base.Backend && c.Backend != "smolvm", func() { out.Backend = base.Backend })
@@ -323,6 +327,7 @@ func (c Config) Proposed(key string) string {
 		"integration": c.Integration, "network.dns": c.Network.DNS, "harness": harness,
 		"image": c.Image, "min_free_gb": c.MinFreeGB, "hook_permission": c.HookPermission,
 		"network.enforce_sni": c.Network.EnforceSNI, "sandbox_git": c.SandboxGit,
+		"snapshots": c.Snapshots,
 	}[key]
 	if !ok {
 		return ""
