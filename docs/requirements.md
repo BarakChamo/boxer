@@ -379,6 +379,7 @@ auto_reclaim       = true                  # an ordinary command sweeps in the b
 reclaim_every      = "6h"
 min_free_gb        = 5                     # below this, pull the image rather than caching it
 packs_keep_last    = 5                     # unreferenced packs kept, newest first
+snapshots          = true                  # keep a copy of uncommitted work before each command
 
 # Enforcement
 mode               = "rewrite"    # rewrite | tool | off  (per-harness override: [harness.<name>].mode)

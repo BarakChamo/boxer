@@ -241,6 +241,7 @@ func (r *receipt) verify(wt, names string, sigs chan os.Signal, stdout, stderr i
 		return fail(err)
 	}
 	e.Stderr = stderr
+	e.Cfg.Snapshots = false // not through the environment, which would change what the person approved
 	if r.HeldBack = e.HeldBack; r.HeldBack != "" {
 		fmt.Fprintf(stderr, "boxer: warning: %s\nboxer: fix: %s\n", r.HeldBack, r.trustFix(wt, dir, names))
 	}

@@ -40,8 +40,9 @@ Probably, if either of these is true:
   sandbox instead of on your machine. With the `boxer.toml` that `boxer init` writes, so does everything
   else it runs, apart from `git`, `gh` and `ssh`.
 
-boxer does not protect the code in your project. The sandbox works on your real files, so an agent
-that deletes them deletes them. See [Security](/docs/concepts/security).
+The sandbox works on your real files, so an agent that deletes them deletes them. boxer keeps a copy of
+uncommitted work before each command, and [`boxer restore`](/docs/use/troubleshooting#a-command-destroyed-uncommitted-work)
+puts it back. It is a safety net, and does not replace committing. See [Security](/docs/concepts/security).
 
 **The terms, in one line each.** A *sandbox* is a separate place for commands to run. A *microVM*
 is a small virtual computer with its own operating system, which is what boxer uses by default. A

@@ -19,6 +19,8 @@ type Footprint struct {
 	Machines  int   `json:"machines"`   // sandboxes smolvm holds for boxer
 	PackCount int   `json:"pack_count"` // cached images and harness installs
 	PackBytes int64 `json:"pack_bytes"`
+	SeedBytes int64 `json:"seed_bytes"` // disks smolvm keeps ready, one per pack it booted, not only boxer's
+	SnapBytes int64 `json:"snapshot_bytes"`
 	FreeBytes int64 `json:"free_bytes"` // on the filesystem holding the packs
 }
 
@@ -33,6 +35,10 @@ func Usage(machines int) Footprint {
 			f.PackBytes += st.Size()
 		}
 	}
+	if dir := vm.SeedsDir(); dir != "" {
+		f.SeedBytes, _ = dirSize(dir)
+	}
+	f.SnapBytes, _ = dirSize(snapshotsDir())
 	f.FreeBytes = FreeBytes(PackDir())
 	return f
 }

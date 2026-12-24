@@ -259,6 +259,7 @@ func Run(e *box.Env, name string, args []string, acp bool, o Options) (int, erro
 	}
 	defer e.KeepAlive()()
 	defer e.ShareGit()()
+	e.Snapshot(e.Stderr)
 	return e.VM.Exec(vm.ExecOpts{Name: e.Scope.Key, Workdir: e.GuestWorkdir(), Env: env, SecretEnv: secrets, TTY: o.TTY,
 		User: e.Cfg.User, Stdin: o.Stdin, Stdout: o.Stdout, Stderr: o.Stderr}, argv...)
 }

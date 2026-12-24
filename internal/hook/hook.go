@@ -377,6 +377,9 @@ func intercept(d Dialect, e *box.Env, in Input, stdout, stderr io.Writer) int {
 				"ask the person running boxer to check it, and to run `boxer trust` if it is theirs")
 		}
 	}
+	if (dec.Action == decide.Allow || dec.Host) && e.Cfg.Mode != "off" {
+		e.Snapshot(nil) // `git checkout .` runs on this machine, where no boxer run comes before it
+	}
 	hooks := ""
 	if dec.Hooks && d.Rewrite && !d.ApprovesRewrite && !d.SessionEnv && e.HasGitHooks() {
 		env, err := e.GitHookEnv()

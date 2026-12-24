@@ -74,6 +74,7 @@ func TestSafeFallbackHoldsBackWhatReachesTheHost(t *testing.T) {
 		// min_free_gb = 0 switches off the host's disk margin.
 		"image":       func(c *Config) { c.Image = "~/" },
 		"min_free_gb": func(c *Config) { c.MinFreeGB = 0 },
+		"snapshots":   func(c *Config) { c.Snapshots = false },
 	} {
 		c := Defaults()
 		set(&c)

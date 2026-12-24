@@ -85,6 +85,7 @@ Run and configure
   boxer run --task <name>          run one of them in the sandbox
   boxer verify [--with <branch>] [commit]   run the verify (or test) task on the commit alone, in a new
                                    worktree and sandbox, and keep a receipt; --json, --markdown
+  boxer restore [--all] | restore <id>  list the copies boxer kept of uncommitted work, or put one back
   boxer run --junit a.xml[,b.xml]  summarise the JUnit reports the command wrote
   boxer fork [--prepare] [--count N]  branch this sandbox into copy-on-write children that
                                    share this worktree, warm, without booting
@@ -122,7 +123,7 @@ Identity flags accepted by up/run/down/status/restart/doctor/brief/tasks/fork/pa
   boxer completion bash|zsh|fish      shell completion
 
 --json prints one JSON document on ls, status, down, gc, doctor, brief, tasks, logs, backends,
-integrations, stop, rm, pack ls, fork and capsule inspect; watch --json prints one per line.
+integrations, stop, rm, restore, pack ls, fork and capsule inspect; watch --json prints one per line.
 Output adapts to who is reading: colour and prompts at a terminal, plain text for an agent or a pipe.
 BOXER_OUTPUT=json|text|human overrides it; NO_COLOR turns colour off; BOXER_AGENT=1 marks an agent.
 Install targets: claude-code codex copilot gemini-cli grok kimi dsh opencode pi
@@ -219,6 +220,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return trustCmd(rest, stdout, stderr)
 	case "verify":
 		return verifyCmd(rest, stdout, stderr)
+	case "restore":
+		return restoreCmd(rest, stdout, stderr)
 	case "pack":
 		return packCmd(rest, stdout, stderr)
 	case "capsule":

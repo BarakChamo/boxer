@@ -28,6 +28,37 @@ Check these causes in order:
 | The integration is not on the branch. An orchestrator cut the worktree from a branch without the `boxer install` files. | Commit them on the branch the orchestrator starts from. |
 | The harness or orchestrator cannot find `boxer`. A GUI app may not see your shell's `PATH`. Project hooks written by an earlier release let commands through then; the current ones [refuse them](/docs/setup#when-a-teammate-clones-the-repository). | Run `boxer install <harness>` again and commit it, and run `boxer doctor` in the task's worktree. See [Orchestrators](/docs/orchestrators#put-boxer-on-the-orchestrators-path). |
 
+## A command destroyed uncommitted work
+
+An `rm -rf src`, a bad codemod or a `git checkout .` took changes that were never committed. boxer copied
+them before the command ran. In the worktree:
+
+```sh
+boxer restore                # the copies of this worktree, newest first
+boxer restore 7fd25bb7       # put one back
+```
+
+Pick the newest one from before the damage. Its files come back as they were, and so do committed files that
+were unchanged then and have been changed or deleted since. Files made since stay. What was there is copied
+first, and `boxer restore` prints the command that goes back to it. It writes files only: your index, stash,
+branches and `HEAD` stay as they are.
+
+If the whole worktree is gone, `boxer restore --all` lists every worktree's copies. Make the worktree again at the
+same path first (`git worktree add`, `git clone`), then restore. Without that you get only the uncommitted files.
+
+**What is not in a copy:**
+
+- Files git ignores, such as `.env`, and files over 64 MB. `boxer restore` names the large ones.
+- Commits, the stash, submodules, and repositories inside the worktree.
+- Work written just before the command. After looking, boxer does not look again for ten times as long as that
+  took: about a tenth of a second in a small repository, and half a second with 20,000 files.
+- What one command makes and then destroys. boxer looks again every two minutes while a command, or an agent
+  [inside the sandbox](/docs/use/inside), is running.
+- Anything a program does that neither `boxer run` nor your agent's hook starts, such as your own shell.
+
+Copies are kept in `~/.local/state/boxer/snapshots`, readable only by you, for a week after the worktree last looked like
+that: at most 100 and 1 GB for each worktree. [`snapshots = false`](/docs/reference/configuration#snapshots) turns them off.
+
 ## The sandbox will not start
 
 ### `read checkpoint footer: I/O error`

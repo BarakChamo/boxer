@@ -276,6 +276,8 @@ type Config struct {
 	// MountAt is where the worktree appears in the guest: a path, or "host" for the path it has on
 	// this machine, so a line that names one means the same on both sides.
 	MountAt string `toml:"mount_at"`
+	// Snapshots keeps a copy of the worktree's uncommitted work before a command can destroy it.
+	Snapshots bool `toml:"snapshots"`
 	// SandboxGit makes git work in the sandbox of a linked worktree, whose repository is outside the
 	// mount, and runs the repository's git hooks in the sandbox. See internal/box/gitdir.go.
 	SandboxGit bool `toml:"sandbox_git"`
@@ -351,6 +353,7 @@ func Defaults() Config {
 		DestroyOn:            []string{},
 		IdleTimeout:          "2h",
 		AutoReclaim:          true,
+		Snapshots:            true,
 		ReclaimEvery:         "6h",
 		MinFreeGB:            5,
 		PacksKeepLast:        5,
@@ -846,6 +849,13 @@ var envKeys = map[string]func(c *Config, v string) error{
 		b, err := strconv.ParseBool(v)
 		if err == nil {
 			c.SandboxGit = b
+		}
+		return err
+	},
+	"BOXER_SNAPSHOTS": func(c *Config, v string) error {
+		b, err := strconv.ParseBool(v)
+		if err == nil {
+			c.Snapshots = b
 		}
 		return err
 	},

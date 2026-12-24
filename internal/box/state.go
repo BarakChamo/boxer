@@ -1,13 +1,15 @@
 package box
 
 import (
-	"github.com/BarakChamo/boxer/internal/scope"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/BarakChamo/boxer/internal/scope"
+	"github.com/BarakChamo/boxer/internal/vm"
 )
 
 // boxer's host state is a handful of small files per scope. Each one is safe to lose, which is
@@ -101,6 +103,7 @@ func SweepState(live map[string]bool, now time.Time) int {
 		}
 	}
 	removed += sweepWorktreeRecords()
+	removed += sweepSnapshots(now)
 	stale := func(key string, info os.FileInfo) bool {
 		if live[key] {
 			return false
@@ -142,6 +145,12 @@ func SweepState(live map[string]bool, now time.Time) int {
 	for _, d := range stands {
 		if info, err := os.Stat(recordPath(gitDirOf(d.Name()))); err == nil && stale(d.Name(), info) {
 			RemoveGit(d.Name())
+			removed++
+		}
+	}
+	seeds, _ := os.ReadDir(seedsToDrop())
+	for _, d := range seeds {
+		if vm.RemoveSeed(d.Name()) && os.Remove(filepath.Join(seedsToDrop(), d.Name())) == nil {
 			removed++
 		}
 	}

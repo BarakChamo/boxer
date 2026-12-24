@@ -695,3 +695,29 @@ func TestGitOnTheHostRunsTheRepositorysHooksInTheSandbox(t *testing.T) {
 		t.Errorf("after boxer trust: %v", got)
 	}
 }
+
+// `git checkout .` runs on the host, where no boxer run comes before it: the hook takes the copy.
+func TestALineLeftOnTheHostIsSnapshottedFirst(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	if err := os.WriteFile(filepath.Join(dir, "draft.txt"), []byte("draft"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ask := func() {
+		out, _, _ := call(t, "claude-code", map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": map[string]any{"command": "git checkout ."}, "cwd": dir})
+		if out != nil {
+			t.Fatalf("the line was changed: %v", out)
+		}
+	}
+	t.Setenv("BOXER_SNAPSHOTS", "false")
+	ask()
+	if got := box.Snapshots(""); len(got) != 0 {
+		t.Fatalf("snapshots = false kept %v", got)
+	}
+	t.Setenv("BOXER_SNAPSHOTS", "")
+	ask()
+	got := box.Snapshots("")
+	if len(got) != 1 || !slices.ContainsFunc(got[0].Files, func(f box.SnapshotFile) bool { return f.Path == "draft.txt" }) {
+		t.Fatalf("the draft was not kept: %+v", got)
+	}
+}

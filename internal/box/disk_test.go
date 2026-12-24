@@ -1,10 +1,13 @@
 package box
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -217,5 +220,77 @@ func TestMachineResourcesDegradeHonestly(t *testing.T) {
 	live := MachineResources(vm.Machine{State: "running", PID: os.Getpid()}, t.TempDir())
 	if live.RSSMiB <= 0 || !live.MeasuredAll {
 		t.Fatalf("this test's own process is measurable: %+v", live)
+	}
+}
+
+// smolvm names a pack's ready-made disk by the pack's SHA-256, so boxer can remove the seed of a pack
+// it deletes, and no other. One that is in use, by a create or under a machine's disk, waits.
+func TestADeletedPackTakesItsSeedWithIt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "Library", "Caches"))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("BOXER_PACKS", t.TempDir())
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(vm.SeedsDir(), ".cache.lock"), "")
+	seed := func(content string) string {
+		sum := sha256.Sum256([]byte(content))
+		dir := filepath.Join(vm.SeedsDir(), "v2-"+hex.EncodeToString(sum[:])+"-auto")
+		write(filepath.Join(dir, "storage.raw"), "a disk")
+		write(dir+".lock", "")
+		return dir
+	}
+	gone := func(dir string) bool { _, err := os.Stat(dir); return os.IsNotExist(err) }
+	drop := func(content string) {
+		t.Helper()
+		pack := filepath.Join(PackDir(), "p.smolmachine")
+		write(pack, content)
+		if ok, err := RemovePack(pack); !ok || err != nil {
+			t.Fatalf("the pack was not removed: %v", err)
+		}
+	}
+
+	theirs, free := seed("their pack"), seed("free")
+	if u := Usage(0); u.SeedBytes <= 0 {
+		t.Fatalf("the seeds are not counted: %+v", u)
+	}
+	drop("free")
+	if !gone(free) {
+		t.Fatal("the seed of a deleted pack is still there")
+	}
+
+	creating := seed("creating")
+	f, err := os.OpenFile(creating+".lock", os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	drop("creating")
+	layered := seed("layered")
+	disk := filepath.Join(filepath.Dir(vm.SeedsDir()), "0123456789abcdef", "storage.qcow2")
+	write(disk, "QFI\xfb "+filepath.Join(layered, "storage.raw"))
+	drop("layered")
+	SweepState(nil, time.Now())
+	if gone(creating) || gone(layered) {
+		t.Fatal("a seed in use was removed")
+	}
+	_ = f.Close()
+	_ = os.Remove(disk)
+	SweepState(nil, time.Now())
+	if !gone(creating) || !gone(layered) {
+		t.Fatal("the sweep did not take a seed that is no longer in use")
+	}
+	if gone(theirs) {
+		t.Fatal("a seed of a pack boxer did not delete was removed")
 	}
 }

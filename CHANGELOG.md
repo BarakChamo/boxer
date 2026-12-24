@@ -9,6 +9,14 @@ All notable changes to this project are documented here. The format follows
 Run `boxer install <agent>` again in each repository and commit the result: the hooks themselves have
 changed. Codex then asks you to trust them once more, with `/hooks`.
 
+### Added
+- **`boxer restore` brings back uncommitted work that a command destroyed.** boxer now copies changed and untracked
+  files out of the worktree before each command, `rm -rf src` and an agent's `git checkout .` included, and keeps them
+  for a week, also when the worktree is deleted. Files git ignores, such as `.env`, are not copied. It adds about 7 ms
+  to a command in a small repository; `snapshots = false` turns it off. The copies are your source code, readable
+  only by you, in boxer's state directory.
+- `boxer doctor` counts snapshots and smolvm's disk seeds in its storage line.
+
 ### Changed
 - **A repository's hooks refuse commands where boxer is missing.** They used to fail, and Claude Code and
   Codex then ran the command on that person's machine. Now the agent is told how to install boxer, or to
@@ -20,6 +28,9 @@ changed. Codex then asks you to trust them once more, with `/hooks`.
   is for a browser and the host. A command that fails on the host's address is told the right one.
 
 ### Fixed
+- **Deleting a cached image frees all of its disk space.** smolvm keeps a ready-made disk for each one, which `boxer gc`
+  left behind, 19 GB on one machine. Those left by earlier versions stay; the
+  [`boxer gc` reference](site/content/docs/reference/cli.mdx) says how to remove them.
 - A `boxer verify` that ends in an error keeps the earlier result for that commit, `--markdown` says which
   settings were held back, and a refused one names a worktree that exists and the commands that approve it.
 - The receipt's `image_id` is the image that ran, with `image_setup` done.

@@ -40,3 +40,6 @@ func born(path string, _ *syscall.Stat_t) string {
 	}
 	return fmt.Sprintf("%d.%d", binary.NativeEndian.Uint64(buf[btimeAt:]), binary.NativeEndian.Uint32(buf[btimeAt+8:]))
 }
+
+// changedAt is when the file st describes last changed in any way, which no program can set.
+func changedAt(st *syscall.Stat_t) int64 { return st.Ctim.Nano() }
