@@ -47,6 +47,9 @@ with `[urls]` on wait for the proxy and the route.
   in a warm container. The cost comes from virtiofs.
 - boxer adds about 11 ms to a no-op over raw `smolvm machine exec`.
 - The rewrite hook that every intercepted command passes through takes 4 ms.
+- The samples are 0.1 s apart. A command that starts right behind another waits first, so that it sees what
+  your editor or agent wrote in between: up to 70 ms on smolvm and on docker for Mac, and up to
+  [1.1 s on Apple `container`](/docs/backends#start-up-time).
 
 ## Starting a development stack
 

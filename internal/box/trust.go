@@ -53,13 +53,15 @@ func trusted(worktree, digest string) bool {
 	return Trust(worktree, digest+" "+dirID(worktree)) == nil
 }
 
-// dirID names the directory now at a path, and not one made there later.
+// dirID names the directory now at a path, and not one made there later. The inode alone would not do:
+// ext4 gives a new directory the number of one just deleted.
 func dirID(path string) string {
 	st, err := os.Stat(path)
 	if err != nil {
 		return ""
 	}
-	return fmt.Sprintf("%d %s", st.Sys().(*syscall.Stat_t).Ino, path)
+	sys := st.Sys().(*syscall.Stat_t)
+	return fmt.Sprintf("%d %s %s", sys.Ino, born(path, sys), path)
 }
 
 func repoTrustPath(commonDir string) string {

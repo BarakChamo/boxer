@@ -1,4 +1,21 @@
-# Status: 1.5.0 (2026-10-08)
+# Status: unreleased, after 1.5.0 (2026-12-24)
+
+What [CHANGELOG.md](../CHANGELOG.md) lists under Unreleased, on an Apple M6 Mac with macOS 27.2.
+
+| Gate | Result |
+| --- | --- |
+| smoke | smolvm 1.45.0 with portless: 105 passed; without portless, so without the ten URL cells, docker 29.8.2 (OrbStack): 82, Apple `container`: 85, unkernel: 89. No failures; the rest are skipped by capability |
+| Unit tests, lint, `govulncheck`, Linux vet | race detector clean, every package at its coverage floor, no findings |
+| T1, newest releases | **41 pass, 0 fail**: claude 2.1.357, codex 0.180.0, copilot 1.0.129, gemini 0.74.1, kimi 2.11.0, opencode 1.19.6, pi 1.11.0, on smolvm |
+| Live | Claude Code 2.1.357 and Codex 0.174.0 on docker, one run each: tests and git hooks in the sandbox, the push from the host, then `boxer verify`, all approved by one `boxer trust --repo` |
+| New user's path | `init`, `trust --repo`, `install`, a worktree, a commit that lacks a file, `verify`: npm, Python and Go, on docker and smolvm |
+| Parallel first starts, smolvm | 40 of 40; 13 of 16 before the retry |
+| Linux | unit tests of the new parts in a container, arm64 and amd64 |
+
+Not run: podman (not installed on this Mac; CI runs it on Linux), the nightly workflow on GitHub, `install
+paradev` and `install codex-app` in those apps, Grok, DSH and the orchestrator cells since 1.5.0, T2 and adherence.
+
+## 1.5.0 (2026-10-08)
 
 Five rounds of pre-launch testing of 1.4.2 found and fixed what [CHANGELOG.md](../CHANGELOG.md)
 lists under 1.5.0. Each finding was reproduced on this machine and is covered by a test that fails

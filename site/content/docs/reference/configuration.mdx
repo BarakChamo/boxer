@@ -629,7 +629,8 @@ that script reads too, or use `["*"]`. A list that leaves one out gives a worktr
 
 What is kept is everything git does not track that `setup` added, and what it wrote to empty
 [`volumes`](#volumes). Stop a database at the end of `setup`, so its files are complete. The key also has
-`setup` itself, the image, `image_setup`, `env`, `mounts`, `user` and the backend.
+`setup` itself, the image, `image_setup`, `env`, `mounts`, `user` and the backend. With [`build`](#build), the text of
+the Dockerfile counts, and not the files it copies: name those too.
 
 A result is kept only when nobody else can have changed it: the first time `setup` runs in a worktree, with
 no file changed or added, at a commit that is in the default branch (`origin/HEAD`, or what the main checkout is on

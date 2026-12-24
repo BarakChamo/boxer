@@ -40,6 +40,19 @@ the list. Read the descriptions before choosing: picking the right task is the d
 getting right, and a task may also declare where its test report lands, so
 `boxer run --task test` summarises which tests failed without being told where to look.
 
+## Before you say it is done
+
+Your worktree holds files you may not have added and packages you installed by hand. Commit, then
+run the tests on the commit alone, in a clean worktree and sandbox:
+
+```sh
+boxer verify                      # HEAD
+boxer verify --with origin/main   # what merging it would give
+```
+
+It runs the `verify` task, or else `test`, and exits 0 when it passes. If it fails where your own run
+passed, something the commit needs is missing from it.
+
 ## Reaching a dev server
 
 A server the sandbox runs is forwarded to the host, but not to the port it listens on: every

@@ -60,6 +60,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 - **Several worktrees starting at once on smolvm could fail with `CREATE_FAILED`**, about one in five when each was
   the first to use a cached environment. boxer now waits and tries again.
+- **A worktree deleted and made again at the same path kept a dead sandbox.** Every command in it failed, and
+  `boxer up` said it was running. It now gets a new one.
 - **Alpine 3.25 images could install nothing on smolvm.** They fetch from `cdn.alpinelinux.org`, which the
   `alpine` preset left out.
 - `boxer install all git` and `boxer install conductor claude-code` left out all but the first name.

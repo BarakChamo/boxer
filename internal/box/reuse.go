@@ -39,7 +39,8 @@ const (
 	keptFor    = 14 * 24 * time.Hour
 )
 
-// setupKey names the result of setup in this worktree, or "" and why it has no name.
+// setupKey names the result of setup in this worktree, or "" and why it has no name. It goes by the
+// configuration alone: it is worked out while the sandbox is being made, and again once it runs.
 func (e *Env) setupKey() (key, why string) {
 	specs := e.Cfg.SetupInputs
 	if len(specs) == 0 || len(e.Cfg.Setup) == 0 || e.Git.CommonDir == "" || !vm.CapsOf(e.VM).HostMounts {
@@ -63,11 +64,16 @@ func (e *Env) setupKey() (key, why string) {
 	if err != nil || len(tree) == 0 {
 		return "", "setup_inputs matches no file git tracks"
 	}
-	at := e.MountAt()
-	if at == e.Scope.Root {
+	at := e.Cfg.MountAt
+	if e.Inside() || at == e.Scope.Root {
 		at = "host"
 	}
-	image, _ := e.Image()
+	var image string
+	if e.Cfg.Build != "" {
+		image = e.buildTag() // the image built from it has a name of this worktree's own
+	} else {
+		image, _ = e.Image()
+	}
 	h := sha256.New()
 	for _, s := range append([]string{e.VM.Name(), runtime.GOARCH, EnvKey(image, e.Cfg), e.Cfg.User, at, setupHash(e.Cfg), string(tree)},
 		append(slices.Clone(specs), e.Cfg.Volumes...)...) {
@@ -181,7 +187,8 @@ func fingerprint(root *os.Root, paths []string) (string, bool) {
 // not kept it says why: the next worktree runs setup again, and a person would wonder.
 func (e *Env) keepSetup() (after func()) {
 	not := func(why string) {
-		if why != "" {
+		// boxer verify's own worktree is gone in a moment, and its commit is seldom a merged one.
+		if why != "" && !strings.HasPrefix(e.Scope.Root, filepath.Join(stateRoot(), "verify")) {
 			fmt.Fprintf(e.Stderr, "boxer: the next worktree runs setup again: %s\n", why)
 		}
 	}

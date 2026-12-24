@@ -199,6 +199,9 @@ three samples each, 2 vCPU and 4 GB per sandbox, on a 10-core Apple Silicon Mac 
   figures.
 - A command in a running sandbox takes 18 ms on smolvm and 36 ms on docker
   ([measured](/docs/evals/benchmarks#one-command-in-a-running-sandbox) 2026-12-24).
+- A sandbox can go on seeing a file as it was before the host changed it, for up to 60 ms on smolvm and docker for
+  Mac and up to 1 s on Apple `container`. A command that starts that soon after another waits it out. An agent rarely
+  does that, but a script that calls `boxer run` in a loop does: put the loop inside one `boxer run -c` instead.
 - Memory is not compared. See [Benchmarks](/docs/evals/benchmarks#memory).
 
 The [benchmarks](/docs/evals/benchmarks) have the method and caveats.

@@ -241,3 +241,31 @@ func TestACloneFollowsNoLink(t *testing.T) {
 		t.Error("the link was followed")
 	}
 }
+
+// An image built from a Dockerfile is tagged for its worktree, and with that tag in the name no worktree
+// found what another had kept.
+func TestABuiltImageNamesTheSameSetupInEveryWorktree(t *testing.T) {
+	main, _ := reuseRepo(t, "build = \"Dockerfile\"\nsetup = [\"true\"]\nsetup_inputs = [\"package.json\"]\n")
+	put(t, filepath.Join(main, "Dockerfile"), "FROM alpine")
+	key := func(built string) string {
+		t.Helper()
+		e, err := Resolve(main, "", scope.Identity{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.built = built
+		k, why := e.setupKey()
+		if k == "" {
+			t.Fatal(why)
+		}
+		return k
+	}
+	before := key("")
+	if key("boxer-1-one") != before || key("boxer-1-two") != before {
+		t.Error("the worktree's own tag is in the name")
+	}
+	put(t, filepath.Join(main, "Dockerfile"), "FROM alpine:3.20")
+	if key("") == before {
+		t.Error("another Dockerfile, and the same name")
+	}
+}

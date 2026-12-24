@@ -1,6 +1,7 @@
 package box
 
 import (
+	"fmt"
 	"os"
 	"syscall"
 	"unsafe"
@@ -17,4 +18,9 @@ func cloneAt(a, b *os.File, base string) error {
 		return &os.PathError{Op: "clone", Path: base, Err: errno}
 	}
 	return nil
+}
+
+// born is when the file st describes was made.
+func born(_ string, st *syscall.Stat_t) string {
+	return fmt.Sprintf("%d.%d", st.Birthtimespec.Sec, st.Birthtimespec.Nsec)
 }

@@ -81,6 +81,9 @@ func TestLinesThatCannotBeDivided(t *testing.T) {
 		"sh -c \"npm test && git push\"":                  Block, // what is in double quotes may not be what runs
 		"bash -c 'if npm test; then git push; fi'":        Block,
 		"eval 'npm test; git push'":                       Block,
+		"npm run dev & git push; wait $!":                 Block, // a job of one side is not the other's to wait for
+		"V=$(git rev-parse HEAD); npm run x $V; git push": Block,
+		"npm test) && git push":                           Block,
 	} {
 		d := Decide(listed(line))
 		if d.Action != want {
@@ -181,5 +184,31 @@ func TestHooksNamesTheLinesWhoseGitCanRunThem(t *testing.T) {
 	in.Command = "boxer githook pre-commit"
 	if d := Decide(in); d.Action != Block {
 		t.Errorf("an agent may not call it itself: %+v", d)
+	}
+}
+
+// boxer asks this of a repository's config, which a sandbox can write.
+func TestGitRunsNamesSettingsThatStartAProgram(t *testing.T) {
+	for key, val := range map[string]string{
+		"core.sshcommand": "sh -c x", "core.pager": "less", "alias.x": "!rm -r y", "filter.lfs.smudge": "git-lfs smudge", "credential.helper": "!f",
+	} {
+		if !GitRuns(key, val) {
+			t.Errorf("%s=%s runs a program", key, val)
+		}
+	}
+	for key, val := range map[string]string{"user.name": "T", "remote.origin.url": "https://example.com/x.git", "alias.st": "status -s"} {
+		if GitRuns(key, val) {
+			t.Errorf("%s=%s runs nothing", key, val)
+		}
+	}
+}
+
+func TestNeedsHostNamesWhatWantsALogin(t *testing.T) {
+	for line, want := range map[string]string{
+		"npm test && git push": "git push", "gh pr create; npm ci": "gh", "git status && npm test": "", "npm test": "",
+	} {
+		if got := strings.Join(NeedsHost(line, []string{"git", "gh", "ssh", "boxer", "smolvm"}), ","); got != want {
+			t.Errorf("%s: %q, want %q", line, got, want)
+		}
 	}
 }

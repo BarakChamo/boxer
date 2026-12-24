@@ -17,6 +17,12 @@ argv = sys.argv[sys.argv.index("--") + 1:]
 
 samples, failures = [], 0
 for i in range(warmups + reps):
+    # An agent does not start a command the moment the last one ends. boxer makes one that does wait up
+    # to 70 ms, for the guest to see what the host has written since. Spent busy: after a sleep every
+    # contender pays about 10 ms for the CPU to wake.
+    gap = time.monotonic() + 0.1
+    while time.monotonic() < gap:
+        pass
     t = time.monotonic()
     rc = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
     d = (time.monotonic() - t) * 1000

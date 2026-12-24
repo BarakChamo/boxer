@@ -1084,3 +1084,63 @@ func TestAnInterruptedStartEndsBeforeTheSandboxIsDeleted(t *testing.T) {
 		t.Fatal("the sandbox the interrupted call began is still there")
 	}
 }
+
+// A sandbox keeps the directory it mounted. Deleting a worktree and making another at its path left every
+// command there failing, while `boxer up` said the sandbox was running.
+func TestAWorktreeMadeAgainGetsANewSandbox(t *testing.T) {
+	c, _ := vmtest.Install(t)
+	main := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	wt, other := filepath.Join(t.TempDir(), "wt"), filepath.Join(t.TempDir(), "other")
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := scope.GitCommand(main, args...).CombinedOutput(); err != nil {
+			t.Fatal(args, err, string(out))
+		}
+	}
+	ensure := func(dir string, create bool) (*Env, bool, string, error) {
+		t.Helper()
+		e, err := Resolve(dir, "", scope.Identity{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var said strings.Builder
+		e.Stderr = &said
+		created, err := e.Ensure(create, false)
+		return e, created, said.String(), err
+	}
+	git("worktree", "add", "-q", "--detach", wt)
+	git("worktree", "add", "-q", "--detach", other)
+	e, _, _, err := ensure(wt, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, created, _, err := ensure(wt, true); created || err != nil {
+		t.Fatalf("the same worktree: created %v, %v", created, err)
+	}
+	born := dirID(e.Scope.Root)
+	git("worktree", "remove", "--force", wt)
+	git("worktree", "add", "-q", "--detach", wt)
+	if dirID(e.Scope.Root) == born {
+		t.Fatal("the new directory has the old one's identity")
+	}
+	if m, ok, err := c.Status(e.Scope.Key); err != nil || !ok || !e.replaced(m) {
+		t.Fatalf("not noticed: %v %v %+v", ok, err, m.Labels)
+	}
+	// Seen from another worktree, with --scope, it is not that one's to replace.
+	o, err := Resolve(other, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, _, _ := c.Status(e.Scope.Key); o.replaced(m) {
+		t.Error("a sandbox named with --scope would be deleted")
+	}
+	if _, _, _, err := ensure(wt, false); err == nil || !strings.Contains(err.Error(), "NO_SANDBOX") {
+		t.Errorf("without leave to create: %v", err)
+	}
+	if _, created, said, err := ensure(wt, true); !created || err != nil || !strings.Contains(said, "made again") {
+		t.Errorf("created %v, %v\n%s", created, err, said)
+	}
+	if _, created, _, err := ensure(wt, true); created || err != nil {
+		t.Errorf("made again twice: %v %v", created, err)
+	}
+}

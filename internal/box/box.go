@@ -768,6 +768,13 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	if err != nil {
 		return false, e.backendError(err)
 	}
+	if ok && !recreate && e.replaced(m) {
+		if !allowCreate {
+			return false, e.fail(&Error{Reason: "this scope's sandbox was made for a worktree that has since been deleted", Cause: "NO_SANDBOX", Scope: e.Scope, Fix: "boxer up"})
+		}
+		fmt.Fprintln(e.Stderr, "boxer: this worktree was deleted and made again since its sandbox was created; making a new sandbox")
+		recreate = true
+	}
 	if ok && recreate {
 		// The working sandbox is only given up for one the configuration can actually make.
 		if err := e.refusal(); err != nil {
@@ -1150,6 +1157,17 @@ func (e *Env) writtenNetwork() []any {
 	return network
 }
 
+// dirLabel holds the identity of the directory a sandbox was made for.
+const dirLabel = vm.LabelPrefix + "dir"
+
+// replaced reports whether the directory m mounts has been deleted and another made at its path. m still
+// holds the deleted one: every command in it fails, and nothing but a new sandbox helps. With --scope, m
+// can be another worktree's, about which this one's directory says nothing.
+func (e *Env) replaced(m vm.Machine) bool {
+	made := m.Labels[dirLabel]
+	return made != "" && m.Labels[vm.LabelPrefix+"root"] == e.Scope.Root && made != dirID(e.Scope.Root)
+}
+
 // warnDrift says so when the sandbox m no longer matches boxer.toml. It does not recreate: that
 // throws away whatever is installed in the sandbox, which is the person's call to make.
 func (e *Env) warnDrift(m vm.Machine) {
@@ -1399,6 +1417,7 @@ func (e *Env) create() (err error) {
 		vm.LabelPrefix + "scope":       e.Scope.Key,
 		vm.LabelPrefix + "isolation":   e.Scope.Isolation,
 		vm.LabelPrefix + "root":        e.Scope.Root,
+		dirLabel:                       dirID(e.Scope.Root),
 		vm.LabelPrefix + "integration": e.Cfg.Integration,
 		mountAtLabel:                   e.MountAt(),
 	}
@@ -3275,7 +3294,9 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 // shortcut: what a server in the sandbox read within stale of a run is not covered; add it if one is
 // found that rereads a file it has just been told is new.
 func (e *Env) freshen(stale, left time.Duration) {
-	if stale <= 100*time.Millisecond {
+	// Apple's containers may not remount, and the capability that lets them would let the guest write to a
+	// read-only mount.
+	if stale <= 100*time.Millisecond || e.VM.Name() == "container" {
 		time.Sleep(left)
 		return
 	}
