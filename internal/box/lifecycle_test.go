@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1142,5 +1144,45 @@ func TestAWorktreeMadeAgainGetsANewSandbox(t *testing.T) {
 	}
 	if _, created, _, err := ensure(wt, true); created || err != nil {
 		t.Errorf("made again twice: %v %v", created, err)
+	}
+}
+
+// oneAtATime is slow, and notices a second write that arrives during the first.
+type oneAtATime struct {
+	bytes.Buffer
+	busy    sync.Mutex
+	overlap atomic.Bool
+}
+
+func (w *oneAtATime) Write(p []byte) (int, error) {
+	if !w.busy.TryLock() {
+		w.overlap.Store(true)
+		return len(p), nil
+	}
+	defer w.busy.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	return w.Buffer.Write(p)
+}
+
+// prep runs while the sandbox is created and both report what they do. A caller that keeps the messages
+// in a buffer, as the MCP server does, had two goroutines writing to it at once.
+func TestPrepAndCreateTakeTurnsWithTheMessages(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "1")
+	prep := strings.Repeat(`"true",`, 40)
+	e, err := Resolve(vmtest.Repo(t, "min_free_gb = 1000000000\n[prep]\ncommands = ["+prep+"]\n"), "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := &oneAtATime{}
+	e.Stderr = said
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err, said.String())
+	}
+	if said.overlap.Load() || !strings.Contains(said.String(), "not caching") {
+		t.Errorf("two writes at once: %v\n%s", said.overlap.Load(), said.String())
+	}
+	if e.Stderr != said {
+		t.Error("the caller's writer was not given back")
 	}
 }

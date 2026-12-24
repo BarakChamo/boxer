@@ -415,6 +415,18 @@ func noContext(ctx string) bool {
 // runtimeContext names the docker contexts a runtime creates for itself.
 var runtimeContext = map[string]bool{"default": true, "orbstack": true, "desktop-linux": true, "colima": true, "rancher-desktop": true}
 
+// turns is a writer that several goroutines may use.
+type turns struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (t *turns) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.w.Write(p)
+}
+
 // event records one event for this Env; the scope and harness are always the same two fields.
 func (e *Env) event(name, outcome string, d time.Duration, payload map[string]any) {
 	if !obs.On() {
@@ -736,6 +748,14 @@ func (e *Env) Ensure(allowCreate, recreate bool) (created bool, err error) {
 	// worktree, and provisioning touches only the backend, so the two have nothing to contend
 	// over — and a pack boot is ~1.6s of otherwise dead time to install into. Joined before
 	// `setup`, which is the first step that could observe what prep wrote.
+	// Both sides say what they do, and a caller's buffer takes one writer at a time. A file does already,
+	// and stays the terminal it may be.
+	if w := e.Stderr; w != nil {
+		if _, file := w.(*os.File); !file {
+			e.Stderr = &turns{w: w}
+			defer func() { e.Stderr = w }() // after prep has joined, below
+		}
+	}
 	prep := make(chan error, 1)
 	var cloned time.Time // when an earlier setup's result was put in the worktree
 	go func() {
