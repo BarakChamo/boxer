@@ -21,7 +21,7 @@ var containment = map[string]bool{
 	"BOXER_INSIDE": true, "BOXER_MODE": true, "BOXER_ENFORCEMENT": true, "BOXER_ON_SANDBOX_UNAVAILABLE": true,
 	"BOXER_INTEGRATION": true, "BOXER_NETWORK_MODE": true, "BOXER_SHIM": true, "BOXER_SMOLVM": true,
 	"BOXER_TRUST": true, "BOXER_BACKEND": true, "BOXER_ISOLATION": true, "BOXER_SMOLFILE": true, "BOXER_URLS": true,
-	"BOXER_PORTLESS": true,
+	"BOXER_PORTLESS": true, "BOXER_SANDBOX_GIT": true,
 }
 
 // overridesBoxer reports a line that changes boxer's own configuration, which is the person's to
@@ -61,6 +61,9 @@ func approves(args []string) bool {
 	}
 	if strings.ContainsAny(args[0], "$*?[{") {
 		return true
+	}
+	if args[0] == "githook" {
+		return true // git calls it, and it runs what this environment calls a hook
 	}
 	if args[0] != "trust" {
 		return false
@@ -223,6 +226,11 @@ type Input struct {
 	// Opaque marks a command in a language the reader does not speak (PowerShell). It is
 	// sandboxed whole, as an unreadable line is.
 	Opaque bool
+	// Run is the command that puts a line in the sandbox, identity flags included; "" is "boxer run".
+	Run string
+	// Checkout reports whether a directory, as `cd` would be given it, is inside a git checkout on
+	// this machine. nil is no: then no `cd` is taken out of the sandboxed part of a line.
+	Checkout func(dir string) bool
 }
 
 // Decision is the outcome. Command is set only for Rewrite.
@@ -231,6 +239,12 @@ type Decision struct {
 	Command string
 	Reason  string
 	Fix     string
+	// Host is set when Command still runs a passthrough program on the host, beside what it sandboxes.
+	// That part is not boxer's to approve.
+	Host bool
+	// Hooks is set when the line, or what Command leaves of it on the host, runs git in a way that can
+	// run the repository's hooks.
+	Hooks bool
 }
 
 // Decide applies the decision tree from requirements §3.4.
@@ -252,18 +266,39 @@ func Decide(in Input) Decision {
 		}
 	}
 	if in.Opaque && len(in.Intercept) == 0 || !in.Opaque && !needsSandbox(cmd, in.Intercept, in.Passthrough) {
-		return Decision{Action: Allow}
+		return Decision{Action: Allow, Hooks: !in.Opaque && runsHooks(cmd, 0)}
 	}
-	wrapped := "boxer run -c " + sh.Quote(cmd)
+	if in.Run == "" {
+		in.Run = "boxer run"
+	}
+	wrapped, host := in.Run+" -c "+sh.Quote(cmd), false
+	if !in.Opaque {
+		out, how := divide(in, cmd)
+		switch {
+		case how == whole:
+		case how == stuck:
+			return Decision{
+				Action: Block,
+				Reason: "this line mixes commands that run in the sandbox with ones that need this machine (" + strings.Join(needsHost(in, cmd), ", ") +
+					"), in a way boxer cannot take apart",
+				Fix: "run them as separate commands: " + strings.Join(needsHost(in, cmd), ", ") + " on a line of their own, and the rest on another",
+			}
+		case out == cmd:
+			return Decision{Action: Allow, Hooks: runsHooks(cmd, 0)} // nothing in it was left for the sandbox
+		default:
+			wrapped, host = out, how == mixed
+		}
+	}
 	switch in.Mode {
 	case "tool":
 		return Decision{
 			Action: Block,
 			Reason: "this repository runs commands in a sandbox; use the boxer_run tool or `boxer run`",
 			Fix:    wrapped,
+			Host:   host,
 		}
 	default:
-		return Decision{Action: Rewrite, Command: wrapped}
+		return Decision{Action: Rewrite, Command: wrapped, Host: host, Hooks: host && runsHooks(wrapped, 0)}
 	}
 }
 
@@ -281,7 +316,7 @@ func needsSandbox(cmd string, intercept, passthrough []string) bool {
 	for _, raw := range progs {
 		// Lower case: macOS's filesystem is case-insensitive, and `NPM i` runs npm there.
 		prog := strings.ToLower(path.Base(raw))
-		if prog == "" || prog == "." || prog == "boxer" || containsFold(passthrough, prog) {
+		if prog == "" || prog == "." && !all || prog == "boxer" || containsFold(passthrough, prog) || all && shellOnly[prog] {
 			continue
 		}
 		if all || intercepted(intercept, raw) {
@@ -290,6 +325,12 @@ func needsSandbox(cmd string, intercept, passthrough []string) bool {
 	}
 	return false
 }
+
+// shellOnly are builtins that change only the shell they run in. With intercept = ["*"] a line of
+// nothing else stays on the host: the harness's shell keeps its directory between commands, and
+// `cd app` in the sandbox moved a shell that ended with the line.
+var shellOnly = map[string]bool{"cd": true, "pushd": true, "popd": true, "pwd": true, "export": true, "unset": true,
+	"set": true, "umask": true, "exit": true, "true": true, "false": true, ":": true}
 
 func containsFold(list []string, s string) bool {
 	return slices.ContainsFunc(list, func(x string) bool { return strings.EqualFold(x, s) })

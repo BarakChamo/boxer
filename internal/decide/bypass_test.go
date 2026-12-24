@@ -651,9 +651,15 @@ var stays = []string{
 	"toybox ls",
 }
 
+// contained reports a decision that leaves nothing for the sandbox on the host: a refusal, the whole
+// line wrapped, or a divided line in which boxer itself finds nothing more to wrap.
+func contained(line string, d Decision) bool {
+	return d.Action != Rewrite || d.Command == "boxer run -c "+quoteSingle(strings.TrimSpace(line)) || Decide(with(d.Command, nil)).Action == Allow
+}
+
 func TestEscapesAreSandboxed(t *testing.T) {
 	for _, c := range append(append([]string{}, escapes...), readEscapes...) {
-		if d := Decide(with(c, nil)); d.Action != Rewrite {
+		if d := Decide(with(c, nil)); d.Action == Allow || !contained(c, d) {
 			t.Errorf("%q runs npm on the host: %+v", c, d)
 		}
 	}
@@ -754,7 +760,8 @@ func FuzzDecide(f *testing.F) {
 	f.Add("$(((((")
 	f.Fuzz(func(t *testing.T, s string) {
 		d := Decide(with(s, nil))
-		if d.Action == Rewrite && !strings.HasPrefix(d.Command, "boxer run -c ") {
+		// What a rewrite leaves outside `boxer run` has nothing in it for the sandbox.
+		if !contained(s, d) {
 			t.Fatalf("rewrote %q to %q", s, d.Command)
 		}
 	})

@@ -19,7 +19,18 @@ All notable changes to this project are documented here. The format follows
   of the project's tools still run on the host.
 - `install.sh` checks the release's signature when `cosign` is on `PATH`.
 
+- **Lines that mix both sides are taken apart.** `npm test && git commit -m x && git push` used to go
+  to the sandbox whole and fail at the first `git`. Now `npm test` runs in the sandbox and git on the host,
+  as typed, so the harness's own rules still apply to it. A line that cannot be divided safely is refused
+  with its parts named, or stays whole when it needs nothing from the host.
+- `sandbox_git`: git works in a linked worktree's sandbox, what it commits comes back, and the
+  repository's git hooks run in the sandbox instead of on the host.
+- `mount_at = "host"` mounts the worktree at the path it has on this machine.
+- A command that fails for want of a program or file that is only on this machine says so, with a fix.
+
 ### Changed
+- `boxer init` writes `intercept = ["*"]`, `mount_at = "host"` and `sandbox_git = true`: everything but
+  `git`, `gh` and `ssh` runs in the sandbox. Existing configurations are not changed.
 - **Inside mode mounts only the harness it launches.** A sandbox made for one harness refuses another
   with cause `HARNESS_NOT_MOUNTED` and `fix: boxer up --recreate`, where it used to hold every
   installed harness's credentials.
@@ -31,6 +42,9 @@ All notable changes to this project are documented here. The format follows
 - Built with Go 1.26.12, which clears three standard-library vulnerabilities that `govulncheck` reports.
 
 ### Fixed
+- **A run right after another could read old files.** For up to 60 ms on smolvm and on docker for Mac, and
+  up to a second on unkernel and Apple `container`, the sandbox still saw a file as it was before the host
+  changed it. A run that follows another within that time now waits it out, or drops the cache.
 - **OpenCode 2 ran every command on the host.** It does not load plugins written for OpenCode 1, and
   says so only in its log. The plugin now works in both. Run `boxer install opencode` again;
   `doctor` warns about the old file.

@@ -164,7 +164,8 @@ func TestAMissingProgramIsOneLine(t *testing.T) {
 	e, _ := lifecycleEnv(t, "")
 	var out, errb bytes.Buffer
 	code, err := e.Run([]string{"ghostprog"}, RunOpts{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb})
-	if err != nil || code != 127 || errb.String() != "boxer: ghostprog: command not found in the sandbox\n" {
+	if err != nil || code != 127 || !strings.HasPrefix(errb.String(), "boxer: ghostprog: command not found in the sandbox\nboxer: ghostprog is installed on this machine") ||
+		strings.Contains(errb.String(), "executable file") {
 		t.Fatalf("%d %v %q", code, err, errb.String())
 	}
 	errb.Reset()

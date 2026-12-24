@@ -71,8 +71,11 @@ boxer init [--print]
 ```
 
 Writes a `boxer.toml` at the worktree's root, from the project's lockfile: the image, the setup
-commands, the network presets, and the tools its language needs that are not on
-[`intercept`](/docs/reference/configuration#intercept). It picks a [backend](/docs/backends) that is
+commands and the network presets. It sends every command to the sandbox
+([`intercept = ["*"]`](/docs/reference/configuration#intercept)), at the path it has on the host
+([`mount_at = "host"`](/docs/reference/configuration#mount_at)), with git working there
+([`sandbox_git`](/docs/reference/configuration#sandbox_git)). `passthrough` gets `docker` where there is
+a Dockerfile or compose file, and Xcode's tools where there is an Xcode or Swift project. It picks a [backend](/docs/backends) that is
 installed, and prints what to do next. It never overwrites a `boxer.toml` (cause `CONFIG_EXISTS`).
 
 | Flag | Default | |
@@ -709,6 +712,16 @@ is cut short, and a command, tool name, event name or `cwd` of the wrong type. A
 field the decision does not use, such as a numeric session id, is read as text. A payload with no
 event name that calls the shell tool is handled as a tool call. `BOXER_MODE=off` turns the refusal
 off. Inside a guest the hook does nothing.
+
+## `boxer githook`
+
+```sh
+boxer githook NAME [ARGS]
+```
+
+What the agent's `git` runs in place of the repository's hooks under
+[`sandbox_git`](/docs/reference/configuration#sandbox_git). It finds the repository's own hook, runs it in the
+sandbox and exits with its status. git calls it; a line an agent types that calls it is refused.
 
 ## `boxer mcp`
 

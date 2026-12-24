@@ -37,9 +37,17 @@ func TestInitWritesAConfigThatLoads(t *testing.T) {
 	}
 	os.Remove(path)
 	os.WriteFile(filepath.Join(dir, "pom.xml"), nil, 0o644)
-	if code, out := call(t, nil, "init", "--print"); code != 0 || !strings.Contains(out, `intercept_also = ["mvn", "mvnw", "java"]`) {
+	if code, out := call(t, nil, "init", "--print"); code != 0 || !strings.Contains(out, `intercept = ["*"]`) || !strings.Contains(out, "sandbox_git = true") ||
+		strings.Contains(out, "docker") || strings.Contains(out, "xcodebuild") {
 		t.Fatalf("--print: %d %s", code, out)
 	}
+	// What only this machine can run stays here.
+	os.WriteFile(filepath.Join(dir, "compose.yaml"), nil, 0o644)
+	os.WriteFile(filepath.Join(dir, "Package.swift"), nil, 0o644)
+	if _, out := call(t, nil, "init", "--print"); !strings.Contains(out, `"docker", "docker-compose", "xcodebuild"`) {
+		t.Errorf("compose and swift: %s", out)
+	}
+	os.Remove(filepath.Join(dir, "compose.yaml"))
 	if _, err := os.Stat(path); err == nil {
 		t.Error("--print wrote the file")
 	}

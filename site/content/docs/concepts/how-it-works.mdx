@@ -80,8 +80,8 @@ All but the last run the harness on the host. boxer calls this **outside**. See
 | `off` | Leaves boxer installed and does nothing. |
 
 Hooks act on commands whose program is on `intercept`, matched by name after skipping `VAR=value`
-prefixes and any path, in any part of a `&&`, `||`, `;` or `|` chain. If one part matches, the whole
-line runs in the sandbox. Shims act only on the programs they are named after. The default list is
+prefixes and any path, in any part of a `&&`, `||`, `;` or `|` chain. The parts that match run in the
+sandbox, and `git`, `gh` and `ssh` between them stay on the host. Shims act only on the programs they are named after. The default list is
 `npm`, `npx`, `pnpm`, `yarn`, `bun`, `node`, `python`, `pip`, `uv`, `pytest`, `cargo`, `go`, `make`
 and a few more. See [Integration levels](/docs/setup/integration-levels) for each level.
 
@@ -90,5 +90,9 @@ and a few more. See [Integration levels](/docs/setup/integration-levels) for eac
 `git`, `gh`, `ssh`, `boxer` and `smolvm` stay on the host. They need your credentials and the real
 repository. That list is `passthrough`.
 
-A command on neither `intercept` nor `passthrough` also runs on the host. Use
+The repository's git hooks run with `git`, on the host, unless
+[`sandbox_git`](/docs/reference/configuration#sandbox_git) sends them to the sandbox. `boxer init` turns it on.
+
+A command on neither `intercept` nor `passthrough` also runs on the host, unless `intercept` is `["*"]`,
+which `boxer init` writes too. Use
 [tasks](/docs/configure/tasks) to run other commands in the sandbox.

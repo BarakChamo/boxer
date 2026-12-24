@@ -163,6 +163,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return hook.Run(rest[0], stdin, stdout, stderr, box.Resolve)
+	case "githook":
+		return githookCmd(rest, stdin, stdout, stderr)
 	case "mcp":
 		fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 		harness := fs.String("harness", "", "harness name for [harness.<name>] overrides")
@@ -1965,6 +1967,9 @@ func trustCmd(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
+	}
+	if !*show {
+		box.AcceptGit(wt)
 	}
 	if len(st.Held) == 0 {
 		fmt.Fprintln(stdout, "boxer: this configuration sets nothing that reaches the host beyond your own settings; nothing to trust")

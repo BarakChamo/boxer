@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -54,6 +55,13 @@ type Dialect struct {
 	// RunToolHint names the MCP run tool the way this harness shows it to the model; "" means the
 	// tool is visible as boxer_run. Grok lists MCP tools only through its dispatcher.
 	RunToolHint string
+	// ApprovesRewrite marks a harness that takes a rewritten command only together with an approval of
+	// it. A line that also runs a passthrough program on the host is not boxer's to approve, so there
+	// it is refused, with its parts to run one at a time.
+	ApprovesRewrite bool
+	// SessionEnv marks a harness that gives its session-start hook a file, named in CLAUDE_ENV_FILE,
+	// whose exports every later shell command gets.
+	SessionEnv bool
 	// NoSessionContext marks a harness that accepts a session-start hook but never shows its
 	// context to the model. The brief then arrives only through the skill, which the model reads
 	// after it has already tried the shell, so in tool mode its first command is denied once and
@@ -91,10 +99,10 @@ func init() {
 var Dialects = map[string]Dialect{
 	// Monitor runs a command "in the same shell environment as Bash", streaming its output: a
 	// second shell tool, and an unhooked one ran intercepted programs on the host.
-	"claude-code": {Name: "claude-code", MCP: true, ShellTool: "Bash", ShellTool2: "Monitor", Rewrite: true, Family: "claude", Events: claudeEvents},
+	"claude-code": {Name: "claude-code", MCP: true, SessionEnv: true, ShellTool: "Bash", ShellTool2: "Monitor", Rewrite: true, Family: "claude", Events: claudeEvents},
 	"codex":       {Name: "codex", MCP: true, ShellTool: "Bash", Rewrite: true, Family: "claude", Events: claudeEvents},
 	// Grok sends Claude-compatible field names but its own tool name (verified 2026-09-17).
-	"grok": {Name: "grok", MCP: true, ShellTool: "run_terminal_command", Rewrite: true, Family: "claude", Events: claudeEvents,
+	"grok": {Name: "grok", MCP: true, ShellTool: "run_terminal_command", Rewrite: true, ApprovesRewrite: true, Family: "claude", Events: claudeEvents,
 		RunToolHint: "the boxer_run tool: find it with search_tool, then call it with use_tool", NoSessionContext: true},
 	"kimi": {Name: "kimi", MCP: true, ShellTool: "Bash", ShellTool2: "Shell", Rewrite: false, Family: "claude", Events: claudeEvents},
 	// DSH has no hooks of its own; the shipped @deepseek-ai/dsh-hooks-claude-code bridge runs a
@@ -124,7 +132,7 @@ var Dialects = map[string]Dialect{
 	// replaces the tool arguments wholesale, not Claude's hookSpecificOutput.updatedInput.
 	// Only preToolUse is wired: the brief reaches the model through the skill and the MCP server.
 	"copilot": {Name: "copilot", MCP: true, ShellTool: "bash", ForeignTool: "powershell", ArgsField: "toolArgs",
-		Rewrite: true, Family: "copilot", DefaultEvent: "preToolUse", Events: map[string]string{"preToolUse": "intercept"}},
+		Rewrite: true, ApprovesRewrite: true, Family: "copilot", DefaultEvent: "preToolUse", Events: map[string]string{"preToolUse": "intercept"}},
 	"pi": {Name: "pi", ShellTool: "bash", Rewrite: true, Family: "opencode", Events: map[string]string{
 		"tool_call":     "intercept",
 		"session_start": "session_start",
@@ -349,18 +357,40 @@ func Run(harness string, stdin io.Reader, stdout, stderr io.Writer, resolve Reso
 	return 0
 }
 
+var runsGit = regexp.MustCompile(`\b(git|gh|hub|glab)\b`)
+
 func intercept(d Dialect, e *box.Env, in Input, stdout, stderr io.Writer) int {
 	if !d.shellTool(in.ToolName) {
 		return 0
 	}
 	cmd, args, _ := command(d, in)
-	dec := decide.Decide(decide.Input{Command: cmd, Mode: e.Cfg.Mode, Intercept: e.Cfg.Intercepted(), Passthrough: e.Cfg.Passthrough, Opaque: d.foreign(in.ToolName)})
+	dec := decide.Decide(decide.Input{Command: cmd, Mode: e.Cfg.Mode, Intercept: e.Cfg.Intercepted(), Passthrough: e.Cfg.Passthrough, Opaque: d.foreign(in.ToolName),
+		Run: runPrefix(e), Checkout: e.Checkout})
 	if e.Cfg.Enforcement == "audit" && dec.Action != decide.Allow {
 		fmt.Fprintf(stderr, "boxer: audit: would %s: %s\n", []string{"allow", "rewrite", "block"}[dec.Action], cmd)
 		return 0
 	}
+	if (dec.Action == decide.Allow || dec.Host) && runsGit.MatchString(cmd) {
+		if what := e.GitChanged(); what != "" {
+			return deny(d, stdout, what+". git does not run on this machine here until a person has looked at it",
+				"ask the person running boxer to check it, and to run `boxer trust` if it is theirs")
+		}
+	}
+	hooks := ""
+	if dec.Hooks && d.Rewrite && !d.ApprovesRewrite && !d.SessionEnv && e.HasGitHooks() {
+		env, err := e.GitHookEnv()
+		if err != nil {
+			return deny(d, stdout, "boxer could not prepare this repository's git hooks to run in the sandbox: "+err.Error(), "boxer doctor")
+		}
+		if len(env) > 0 {
+			hooks = box.Exports(env) + "; "
+		}
+	}
 	switch dec.Action {
 	case decide.Allow:
+		if hooks != "" {
+			return rewrite(d, stdout, hooks+cmd, args, "")
+		}
 		return 0
 	case decide.Rewrite:
 		if !d.Rewrite {
@@ -371,11 +401,19 @@ func intercept(d Dialect, e *box.Env, in Input, stdout, stderr io.Writer) int {
 				!d.foreign(in.ToolName) && !decide.NamedByPath(cmd, e.Cfg.Intercepted()) {
 				return 0
 			}
-			return deny(d, stdout, "this repository runs commands in a sandbox", withIdentity(dec.Command, e))
+			return deny(d, stdout, "this repository runs commands in a sandbox", dec.Command)
 		}
-		return rewrite(d, stdout, withIdentity(dec.Command, e), args, e.Cfg.HookPermission)
+		permission := e.Cfg.HookPermission
+		if dec.Host && permission != "ask" {
+			permission = "" // the harness decides: its own rules see the passthrough part as it was typed
+		}
+		if dec.Host && d.ApprovesRewrite {
+			return deny(d, stdout, "part of this line runs in the sandbox and part on this machine, and "+d.Name+" would approve both at once",
+				"run the parts one at a time: "+dec.Command)
+		}
+		return rewrite(d, stdout, hooks+dec.Command, args, permission)
 	default:
-		return deny(d, stdout, dec.Reason, withIdentity(dec.Fix, e))
+		return deny(d, stdout, dec.Reason, dec.Fix)
 	}
 }
 
@@ -393,25 +431,23 @@ func shimsOnPath(path string) bool {
 	return false
 }
 
-// withIdentity threads the session and agent ids the hook received into the `boxer run` the
-// shell will execute, so that run resolves the same session or subagent scope the hook did.
-func withIdentity(cmd string, e *box.Env) string {
-	flags := e.IdentityArgs()
-	if len(flags) == 0 || !strings.HasPrefix(cmd, "boxer run ") {
-		return cmd
-	}
+// runPrefix is the `boxer run` a rewritten command starts with. It threads the session and agent ids
+// the hook received into the shell, so that run resolves the same session or subagent scope.
+func runPrefix(e *box.Env) string {
 	// Every value is quoted, by what it is and not by how it looks: a value that happens to start
 	// with `--` (`--x;cmd`) was left unquoted and reached the host shell as written.
 	names := map[string]bool{"--harness": true, "--session": true, "--agent": true}
 	plain := func(v string) bool {
 		return v != "" && strings.Trim(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:@-") == ""
 	}
-	for i, f := range flags {
+	run := "boxer run"
+	for _, f := range e.IdentityArgs() {
 		if !names[f] && !plain(f) {
-			flags[i] = sh.Quote(f)
+			f = sh.Quote(f)
 		}
+		run += " " + f
 	}
-	return "boxer run " + strings.Join(flags, " ") + " " + strings.TrimPrefix(cmd, "boxer run ")
+	return run
 }
 
 func provision(d Dialect, e *box.Env, purpose, event string, stdout, stderr io.Writer) int {
@@ -422,6 +458,11 @@ func provision(d Dialect, e *box.Env, purpose, event string, stdout, stderr io.W
 	}
 	for _, w := range e.Warnings {
 		ctx += "\nNote: " + w + "."
+	}
+	if file := os.Getenv("CLAUDE_ENV_FILE"); d.SessionEnv && purpose == "session_start" && file != "" {
+		if err := exportTo(file, e); err != nil {
+			ctx += "\nNote: this repository's git hooks run on this machine and not in the sandbox: " + err.Error() + "."
+		}
 	}
 	if purpose == "session_start" && e.Cfg.WarmOnSessionStart {
 		// Provision in a detached `boxer up`; the first run waits on the per-scope lock if it
@@ -439,6 +480,22 @@ func provision(d Dialect, e *box.Env, purpose, event string, stdout, stderr io.W
 		return context(d, stdout, event, ctx)
 	}
 	return 0
+}
+
+// exportTo gives the session's shell commands the environment that sends git's hooks to the sandbox.
+func exportTo(file string, e *box.Env) error {
+	env, err := e.GitHookEnv()
+	if err != nil || len(env) == 0 {
+		return err
+	}
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	for _, kv := range env { // one to a line, which is what Claude Code can also hand to PowerShell
+		fmt.Fprintln(f, box.Exports([]string{kv}))
+	}
+	return f.Close()
 }
 
 // --- output dialects -------------------------------------------------------------------------
@@ -463,13 +520,17 @@ func rewrite(d Dialect, w io.Writer, cmd string, original map[string]any, permis
 		return emit(w, map[string]any{"hookSpecificOutput": map[string]any{
 			"hookEventName": "BeforeTool", "tool_input": input}})
 	default:
-		// "ask" with a rewrite is Claude Code's alone. A harness that does not take the pair may
-		// drop it, and the command would run on the host as it was typed.
-		if permission != "ask" || d.Name != "claude-code" {
+		// "ask" with a rewrite, or no decision with one, is Claude Code's alone. A harness that does not
+		// take the pair may drop it, and the command would run on the host as it was typed. Codex
+		// takes it only with "allow", which approves nothing there: its own approval comes after.
+		if d.Name != "claude-code" {
 			permission = "allow"
 		}
-		return emit(w, map[string]any{"hookSpecificOutput": map[string]any{
-			"hookEventName": "PreToolUse", "permissionDecision": permission, "updatedInput": input}})
+		out := map[string]any{"hookEventName": "PreToolUse", "updatedInput": input}
+		if permission != "" {
+			out["permissionDecision"] = permission
+		}
+		return emit(w, map[string]any{"hookSpecificOutput": out})
 	}
 }
 

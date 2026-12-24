@@ -164,7 +164,7 @@ This repository runs commands inside a boxer sandbox: a microVM per worktree wit
 mounted at /workspace. Files you edit on the host are the same files the sandbox sees.
 Shell commands that start with npm, npx, pnpm, yarn, bun, bunx, node, deno, python, python3, pip,
 uv, pytest, cargo, rustc, go, make, cmake are transparently executed in the sandbox; write them
-normally. git, gh, ssh, boxer, smolvm run on the host on their own; a line that also runs one of the programs above runs whole in the sandbox.
+normally. git, gh, ssh, boxer, smolvm run on the host, with the person's logins, also in the middle of a line.
 ```
 
 On docker or podman, the first line says "a container" instead of "a microVM".

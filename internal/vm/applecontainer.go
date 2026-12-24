@@ -49,8 +49,9 @@ func (a Apple) Declare() Caps {
 		Boundary:        "kernel",
 		HostMounts:      true,
 		Allowlist:       false,
-		SecretEnv:       true, // --env-file keeps values out of argv
-		ProvesOwnership: true, // -l/--label, read back by inspect
+		SecretEnv:       true,                    // --env-file keeps values out of argv
+		ProvesOwnership: true,                    // -l/--label, read back by inspect
+		Stale:           1100 * time.Millisecond, // up to 1 s, in which a file the host replaced cannot be read at all
 	}
 }
 

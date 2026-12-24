@@ -59,7 +59,7 @@ func (u Unkernel) Name() string { return "unkernel" }
 
 func (u Unkernel) Declare() Caps {
 	return Caps{Boundary: "kernel", HostMounts: true, Allowlist: true, SecretEnv: true,
-		ProvesOwnership: true, ExecRefuses: true}
+		ProvesOwnership: true, ExecRefuses: true, Stale: 1100 * time.Millisecond} // its mounts say metatimeout=1000
 }
 
 // sdk is the installed package's entry point, found through the program npm links to it.

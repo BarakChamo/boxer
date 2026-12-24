@@ -132,6 +132,9 @@ type Caps struct {
 	// ErrNotFound or ErrNotRunning, has run nothing and has read none of stdin. A warm run then
 	// goes straight to the exec instead of asking about the machine first.
 	ExecRefuses bool `json:"-"`
+	// Stale is how long a guest goes on seeing a file of the worktree as it last read it, after the
+	// host has changed it. 0 where both sides share a cache.
+	Stale time.Duration `json:"-"`
 }
 
 // Declarer supplies the facts CapsOf cannot derive. Optional: a backend shaped like smolvm needs
@@ -142,7 +145,10 @@ type Declarer interface{ Declare() Caps }
 func CapsOf(b Backend) Caps {
 	c := Caps{Backend: b.Name(), Boundary: "kernel", HostMounts: true, Allowlist: true,
 		SecretEnv: true, ProvesOwnership: true}
-	_, c.ExecRefuses = b.(Client) // checked on smolvm 1.16.1 and 1.45.0
+	if _, ok := b.(Client); ok {
+		c.ExecRefuses = true            // checked on smolvm 1.16.1 and 1.45.0
+		c.Stale = 70 * time.Millisecond // virtiofs: 42 to 61 ms measured on 1.45.0
+	}
 	if d, ok := b.(Declarer); ok {
 		got := d.Declare()
 		got.Backend = c.Backend

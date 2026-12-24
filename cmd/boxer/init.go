@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/BarakChamo/boxer/internal/box"
+	"github.com/BarakChamo/boxer/internal/config"
 	"github.com/BarakChamo/boxer/internal/scope"
 	"github.com/BarakChamo/boxer/internal/vm"
 )
@@ -126,8 +128,8 @@ func starterConfig(e *box.Env, backend string) string {
 	var b strings.Builder
 	b.WriteString("# How boxer runs this project's commands in a sandbox per worktree.\n" +
 		"# Every key: https://barakchamo.github.io/boxer/docs/reference/configuration\n\n")
-	// unkernel's is written even when the environment chose it: the image and setup below are for it.
-	if backend != "smolvm" && e.Cfg.Sources["backend"] == "" || backend == "unkernel" {
+	// Written even when the environment chose it: the network mode and setup below are for it.
+	if backend != "smolvm" {
 		fmt.Fprintf(&b, "backend = %q\n", backend)
 	}
 	// A devcontainer.json already says what the sandbox is made of.
@@ -150,7 +152,32 @@ func starterConfig(e *box.Env, backend string) string {
 			fmt.Fprintf(&b, "%s = [%s]\n", key, quoteJoin(vals))
 		}
 	}
+	files := func(patterns ...string) bool {
+		for _, p := range patterns {
+			if m, _ := filepath.Glob(filepath.Join(e.Scope.Root, p)); len(m) > 0 {
+				return true
+			}
+		}
+		return false
+	}
 	if !inDevcontainer {
+		// What an agent types all day, and git for the hooks and the tools that ask it something. The
+		// maven and gradle images have git already, and are Ubuntu's.
+		tools := []string{"git", "curl", "ripgrep", "jq"}
+		if files(".pre-commit-config.yaml") {
+			tools = append(tools, "pre-commit")
+			st.presets = append(slices.Clone(st.presets), "github", "pypi")
+		}
+		switch {
+		case backend == "unkernel":
+			st.imageSetup = append(st.imageSetup, "apk add --no-cache "+strings.Join(tools, " "))
+		case strings.Contains(image, "alpine") || strings.HasPrefix(image, "composer:"):
+			st.imageSetup = append([]string{"apk add --no-cache " + strings.Join(tools, " ")}, st.imageSetup...)
+			st.presets = append(slices.Clone(st.presets), "alpine")
+		case !strings.HasPrefix(image, "maven:") && !strings.HasPrefix(image, "gradle:"):
+			st.imageSetup = append([]string{"apt-get update && apt-get install -y --no-install-recommends ca-certificates procps " + strings.Join(tools, " ")}, st.imageSetup...)
+			st.presets = append(slices.Clone(st.presets), "debian")
+		}
 		if !strings.Contains(image, "/") && backend != "unkernel" {
 			image = "mirror.gcr.io/library/" + image // Docker Hub's official images, without its pull quota
 		}
@@ -167,9 +194,20 @@ func starterConfig(e *box.Env, backend string) string {
 		list("image_setup", st.imageSetup)
 		list("setup", st.setup)
 	}
-	if tools := box.HostTools(e.Scope.Root, e.Cfg.Intercepted()); len(tools) > 0 {
-		list("intercept_also", tools)
+	b.WriteString("\n# Every command runs in the sandbox, at the path it has here, and git works there. The programs in\n" +
+		"# passthrough run on this machine, with your logins; the hooks git runs go to the sandbox.\nintercept = [\"*\"]\n")
+	if config.Mountable(e.Scope.Root) {
+		b.WriteString("mount_at = \"host\"\n")
 	}
+	b.WriteString("sandbox_git = true\n")
+	here := config.Defaults().Passthrough
+	if files("Dockerfile*", "compose.y*ml", "docker-compose*.y*ml") {
+		here = append(here, "docker", "docker-compose")
+	}
+	if files("*.xcodeproj", "*.xcworkspace", "Package.swift", "ios") {
+		here = append(here, "xcodebuild", "xcrun", "swift", "pod") // these need a Mac
+	}
+	list("passthrough", here)
 	b.WriteString("\n# A dev server in every worktree. It must listen on 0.0.0.0, and needs `ports` below.\n" +
 		"# start = [\"npm run dev -- --host 0.0.0.0 --port 3000\"]\n\n[network]\n")
 	if d, err := vm.Default(backend); err == nil && !vm.CapsOf(d).Allowlist {

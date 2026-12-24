@@ -115,6 +115,9 @@ func (c Config) HostDigest() string {
 	if c.Network.EnforceSNI {
 		add("enforce_sni", "true")
 	}
+	if c.SandboxGit {
+		add("sandbox_git", "true")
+	}
 	for _, name := range c.harnessNamesSorted() {
 		h := c.Harness[name]
 		add("harness."+name, h.Mode, h.Enforcement, h.Isolation)
@@ -201,6 +204,8 @@ func (c Config) SafeFallback(base Config) (Config, []string) {
 	// the sandbox host paths, publish its ports or say where boxer writes on the host.
 	hold("prep", !slices.Equal(c.Prep.Commands, base.Prep.Commands) || c.Prep.Target != base.Prep.Target, func() { out.Prep = base.Prep })
 	hold("mounts", !within(c.Mounts, base.Mounts), func() { out.Mounts = base.Mounts })
+	// It shows the guest the repository's history, and brings the commits made there back into it.
+	hold("sandbox_git", c.SandboxGit && !base.SandboxGit, func() { out.SandboxGit = false })
 	hold("build", c.Build != base.Build || c.BuildContext != base.BuildContext, func() {
 		out.Build, out.BuildContext = base.Build, base.BuildContext
 	})
@@ -317,7 +322,7 @@ func (c Config) Proposed(key string) string {
 		"network":     m{"mode": c.Network.Mode, "allow_hosts": c.Network.AllowHosts, "allow_presets": c.Network.AllowPresets},
 		"integration": c.Integration, "network.dns": c.Network.DNS, "harness": harness,
 		"image": c.Image, "min_free_gb": c.MinFreeGB, "hook_permission": c.HookPermission,
-		"network.enforce_sni": c.Network.EnforceSNI,
+		"network.enforce_sni": c.Network.EnforceSNI, "sandbox_git": c.SandboxGit,
 	}[key]
 	if !ok {
 		return ""

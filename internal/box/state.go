@@ -37,6 +37,7 @@ func ForgetScope(key, backend string) {
 	_ = os.Remove(filepath.Join(root, "provisioned", key))
 	_ = os.Remove(filepath.Join(root, "gone", key))
 	_ = os.Remove(warmPath(key))
+	RemoveGit(key)
 	forgetCreatedOn(key, backend)
 	_ = os.Remove(RunRecordPath(key))
 	_ = os.Remove(branchableMarker(key))
@@ -118,6 +119,13 @@ func SweepState(live map[string]bool, now time.Time) int {
 			if os.Remove(p) == nil {
 				removed++
 			}
+		}
+	}
+	stands, _ := os.ReadDir(filepath.Join(root, "git"))
+	for _, d := range stands {
+		if info, err := os.Stat(recordPath(gitDirOf(d.Name()))); err == nil && stale(d.Name(), info) {
+			RemoveGit(d.Name())
+			removed++
 		}
 	}
 	// A pack being written lives in a hidden directory until it is whole; one whose writer was

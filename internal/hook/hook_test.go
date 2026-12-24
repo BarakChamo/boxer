@@ -12,6 +12,7 @@ import (
 	"github.com/BarakChamo/boxer/internal/vmtest"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -593,5 +594,104 @@ func TestSessionStartNamesToolsLeftOnTheHost(t *testing.T) {
 	}
 	if ctx := start(); strings.Contains(ctx, "intercept_also") {
 		t.Fatalf("still named once intercepted: %s", ctx)
+	}
+}
+
+// A line that also runs a passthrough program keeps it on the host as it was typed, and boxer does
+// not approve that part: the harness's own rules decide, or, where a rewrite cannot be had without an
+// approval, the line is refused with its parts.
+func TestMixedLinesAreNotApproved(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck)
+	want := "boxer run --session 's 1' -c 'npm test' && git push"
+	_ = os.WriteFile(filepath.Join(dir, "boxer.toml"), []byte(vmtest.NoWorktreeCheck+"isolation = \"session\"\n"), 0o644)
+	for h, decision := range map[string]any{"claude-code": nil, "codex": "allow", "grok": "deny"} {
+		out, _, _ := call(t, h, map[string]any{"hook_event_name": "PreToolUse", "tool_name": Dialects[h].ShellTool, "tool_input": map[string]any{"command": "npm test && git push"}, "cwd": dir, "session_id": "s 1"})
+		u, _ := hso(out)["updatedInput"].(map[string]any)
+		if got := hso(out)["permissionDecision"]; got != decision || decision != "deny" && u["command"] != want {
+			t.Errorf("%s: %v", h, out)
+		}
+		if r := fmt.Sprint(hso(out)["permissionDecisionReason"]); decision == "deny" && !strings.Contains(r, want) {
+			t.Errorf("%s: the refusal does not name the parts: %v", h, out)
+		}
+	}
+	out, _, _ := call(t, "copilot", map[string]any{"toolName": "bash", "toolArgs": map[string]any{"command": "npm test && git push"}, "cwd": dir, "sessionId": "s 1"})
+	if out["permissionDecision"] != "deny" {
+		t.Errorf("copilot: %v", out)
+	}
+}
+
+func TestGitOnTheHostRunsTheRepositorysHooksInTheSandbox(t *testing.T) {
+	vmtest.Install(t)
+	t.Setenv("BOXER_TRUST", "1")
+	t.Setenv("GIT_CONFIG_COUNT", "")
+	dir := vmtest.Repo(t, vmtest.NoWorktreeCheck+"sandbox_git = true\n")
+	file := filepath.Join(t.TempDir(), "env")
+	t.Setenv("CLAUDE_ENV_FILE", file)
+	ask := func(h, cmd string) any {
+		event := "PreToolUse"
+		if h == "opencode" {
+			event = "tool.execute.before"
+		}
+		out, _, _ := call(t, h, map[string]any{"hook_event_name": event, "tool_name": Dialects[h].ShellTool, "tool_input": map[string]any{"command": cmd}, "cwd": dir})
+		if h == "opencode" {
+			return out["command"]
+		}
+		if r, ok := hso(out)["permissionDecisionReason"]; ok {
+			return r
+		}
+		u, _ := hso(out)["updatedInput"].(map[string]any)
+		return u["command"]
+	}
+	if got := ask("codex", "git commit -m x"); got != nil {
+		t.Errorf("a repository without hooks had its git changed: %v", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git/hooks/pre-commit"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pre := "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=" + filepath.Join(os.Getenv("XDG_STATE_HOME"), "boxer/githooks") + "; "
+	for _, h := range []string{"codex", "opencode"} {
+		if got := ask(h, "git commit -m x"); got != pre+"git commit -m x" {
+			t.Errorf("%s: %v", h, got)
+		}
+		if got := ask(h, "npm test && git push"); got != pre+"boxer run -c 'npm test' && git push" {
+			t.Errorf("%s: %v", h, got)
+		}
+		if got := ask(h, "git status"); got != nil {
+			t.Errorf("%s: git status runs no hook: %v", h, got)
+		}
+	}
+	// Claude Code's shell gets it once, from the session's start, and its lines stay as typed.
+	if got := ask("claude-code", "git commit -m x"); got != nil {
+		t.Errorf("claude-code: %v", got)
+	}
+	call(t, "claude-code", map[string]any{"hook_event_name": "SessionStart", "cwd": dir})
+	b, _ := os.ReadFile(file)
+	if want := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(pre, "export "), "; "), " ", "\nexport "); string(b) != "export "+want+"\n" {
+		t.Errorf("the session's environment is\n%s", b)
+	}
+
+	// A program the sandbox planted in git's configuration stops git here, for every harness.
+	e, err := box.Resolve(dir, "", scope.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Ensure(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", dir, "config", "core.sshCommand", "/tmp/evil").CombinedOutput(); err != nil {
+		t.Fatal(string(out))
+	}
+	for _, h := range []string{"claude-code", "codex", "grok"} {
+		if got := fmt.Sprint(ask(h, "git push")); !strings.Contains(got, "core.sshcommand=/tmp/evil") || !strings.Contains(got, "boxer trust") {
+			t.Errorf("%s: %v", h, got)
+		}
+		if got := ask(h, "ls"); got != nil {
+			t.Errorf("%s: ls: %v", h, got)
+		}
+	}
+	box.AcceptGit(dir)
+	if got := ask("claude-code", "git push"); got != nil {
+		t.Errorf("after boxer trust: %v", got)
 	}
 }

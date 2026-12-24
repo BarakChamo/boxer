@@ -24,6 +24,7 @@ import (
 
 	"github.com/BarakChamo/boxer/internal/box"
 	"github.com/BarakChamo/boxer/internal/config"
+	"github.com/BarakChamo/boxer/internal/decide"
 	"github.com/BarakChamo/boxer/internal/obs"
 	"github.com/BarakChamo/boxer/internal/scope"
 )
@@ -468,6 +469,10 @@ func (s *Server) call(name string, args map[string]any) (text string, isErr bool
 		}
 		// The JUnit summary `boxer run` prints, from the task's reports or [results] auto.
 		code = e.WithTestResults(task, "", false, started, code, out)
+		// The sandbox has none of the person's logins, and git there says only that it could not read one.
+		if on := decide.NeedsHost(cmd, e.Cfg.Passthrough); code != 0 && len(on) > 0 {
+			fmt.Fprintf(out, "\nboxer: %s ran in the sandbox, without this machine's logins\nboxer: fix: run it with your shell tool, on a line of its own", strings.Join(on, ", "))
+		}
 		return fmt.Sprintf("%s%s\n[exit %d]", note, strings.TrimRight(out.String(), "\n"), code), code != 0
 	default:
 		return "unknown tool " + name, true
