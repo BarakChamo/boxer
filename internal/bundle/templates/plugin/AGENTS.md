@@ -24,7 +24,8 @@ run time, not written here. Ask the binary:
   worktree, so read it rather than assuming `localhost:<port>`.
   Inside the sandbox (`BOXER_INSIDE` is set) there is no `boxer`: a server is at
   `127.0.0.1:<port>` from there, and `$BOXER_URLS` or `$BOXER_PORTS` is where the host reaches it.
-- `boxer url [port]` — the address of this worktree's server, ready to use.
+- `boxer url [port]` — the address of this worktree's server for a browser or program on the host.
+  A command in the sandbox (your `curl`, a test) uses `http://127.0.0.1:<the server's port>` instead.
 - `boxer ls` / `boxer rm <name>` — every sandbox on this machine and its worktree's state; remove one.
 - `boxer doctor` — the resolved configuration, the sandbox state, and why an image was chosen.
 - `boxer up` / `boxer down` — create or remove the sandbox for this worktree explicitly.

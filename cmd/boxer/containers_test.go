@@ -46,5 +46,7 @@ func TestDoctorNamesNoPackOnABackendWithout(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent") // never a real daemon
 	if _, out := call(t, nil, "doctor"); strings.Contains(out, "environment:") || strings.Contains(out, "smolmachine") {
 		t.Fatalf("a pack line on docker:\n%s", out)
+	} else if !strings.Contains(out, "environment cache  yes") { // an image, which boxer commits
+		t.Fatalf("image_setup is kept on docker:\n%s", out)
 	}
 }

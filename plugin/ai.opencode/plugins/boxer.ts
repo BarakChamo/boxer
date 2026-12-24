@@ -6,18 +6,29 @@ import { resolve } from "node:path";
 
 type Answer = { command?: string; deny?: string };
 
+const noBoxer =
+  "boxer: this repository runs commands in the boxer sandbox, and boxer is not on PATH here: " +
+  "ask the person to install it (https://github.com/BarakChamo/boxer#install), or to start this agent with BOXER_MODE=off to run without it";
+
 async function ask(payload: Record<string, unknown>): Promise<Answer> {
-  const proc = Bun.spawn(["boxer", "hook", "opencode"], {
-    stdin: new Blob([JSON.stringify(payload)]),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  let proc;
+  try {
+    proc = Bun.spawn(["boxer", "hook", "opencode"], {
+      stdin: new Blob([JSON.stringify(payload)]),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  } catch {
+    // In the sandbox (BOXER_INSIDE) there is no boxer to find.
+    const off = process.env.BOXER_MODE === "off" || process.env.BOXER_INSIDE === "1";
+    return off ? {} : { deny: noBoxer };
+  }
   const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   const code = await proc.exited;
   if (err.trim()) console.error(err.trim());
   const line = out.trim();
   // Fail closed: a boxer that crashed or answered with nothing it can read must not let the
-  // command through. A missing binary already throws from Bun.spawn, which aborts the tool.
+  // command through.
   if (!line) {
     return code === 0 ? {} : { deny: `boxer hook opencode exited ${code} without an answer; the command was not run` };
   }
@@ -41,7 +52,10 @@ async function intercept(command: unknown, workdir: string | undefined, director
   return answer.command;
 }
 
-const sessionStart = (cwd: string, session_id: unknown) => ask({ hook_event_name: "session.created", cwd, session_id });
+async function sessionStart(cwd: string, session_id: unknown) {
+  const answer = await ask({ hook_event_name: "session.created", cwd, session_id });
+  if (answer.deny) console.error(answer.deny);
+}
 
 // One export for both APIs: OpenCode 2 reads id and setup, OpenCode 1 calls server.
 export default {

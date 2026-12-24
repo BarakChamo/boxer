@@ -9,6 +9,10 @@ import { Type } from "@sinclair/typebox";
 
 type Answer = { command?: string; deny?: string; context?: string };
 
+const noBoxer =
+  "boxer: this repository runs commands in the boxer sandbox, and boxer is not on PATH here: " +
+  "ask the person to install it (https://github.com/BarakChamo/boxer#install), or to start this agent with BOXER_MODE=off to run without it";
+
 function ask(payload: Record<string, unknown>): Promise<Answer> {
   return new Promise((resolve) => {
     const proc = spawn("boxer", ["hook", "pi"], { stdio: ["pipe", "pipe", "inherit"] });
@@ -29,7 +33,12 @@ function ask(payload: Record<string, unknown>): Promise<Answer> {
         resolve({ deny: "boxer hook pi gave an unreadable answer; the command was not run" });
       }
     });
-    proc.on("error", (err) => resolve({ deny: `could not run boxer (${err.message}); the command was not run` }));
+    proc.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code !== "ENOENT") return resolve({ deny: `could not run boxer (${err.message}); the command was not run` });
+      // In the sandbox (BOXER_INSIDE) there is no boxer to find.
+      const off = process.env.BOXER_MODE === "off" || process.env.BOXER_INSIDE === "1";
+      resolve(off ? {} : { deny: noBoxer });
+    });
     proc.stdin.end(JSON.stringify(payload));
   });
 }
@@ -50,7 +59,8 @@ function run(args: string[], cwd: string): Promise<{ code: number; out: string }
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     const a = await ask({ hook_event_name: "session_start", cwd: ctx.cwd, session_id: ctx.sessionManager?.getSessionId?.() });
-    if (a.context) pi.sendMessage({ customType: "boxer", content: a.context, display: false }, { triggerTurn: false });
+    const content = a.context ?? a.deny;
+    if (content) pi.sendMessage({ customType: "boxer", content, display: !!a.deny }, { triggerTurn: false });
   });
 
   pi.on("tool_call", async (event, ctx) => {

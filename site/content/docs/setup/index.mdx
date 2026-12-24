@@ -50,6 +50,24 @@ update without saying so. If yours stops calling boxer, [`boxer status` and `box
 `boxer init` writes a `boxer.toml` that sends every command to the sandbox except `git`, `gh` and `ssh`. Without
 one, only the usual build tools go there (`npm`, `node`, `python`, `go`, `make`, `cargo` and more). See [what gets sandboxed](/docs/reference/configuration#what-gets-sandboxed).
 
+## When a teammate clones the repository
+
+The hooks and `boxer.toml` come with the clone. Each person still does this once:
+
+1. **Install boxer and a runtime.** See [Quickstart](/docs/quickstart).
+2. **Approve the configuration.** Run `boxer trust --repo`. Until then the sandbox runs with boxer's defaults, so
+   an install that needs a host from `allow_hosts` fails. If a sandbox was made before the approval, also run
+   `boxer up --recreate`.
+3. **Trust the project in the agent**, if it asks. Codex skips project hooks until you run `/hooks`, and Grok until
+   you start it once with `--trust`.
+
+Without boxer, or when the agent's app does not have it on its `PATH`, the agent's shell commands are refused, `git`
+included, with a line that says how to install it. To work without the sandbox, start the agent with `BOXER_MODE=off`.
+
+This holds for Claude Code, Codex, Gemini CLI, Grok, OpenCode, pi and DSH, with hooks written by a boxer that has
+this check: run `boxer install` again and commit the result to update older ones. Kimi Code and Copilot CLI have no
+project hook, so nothing in the repository stops their commands.
+
 ## Skill or plugin only
 
 `npx skills add BarakChamo/boxer --skill boxer` or `npx plugins add BarakChamo/boxer` teach an

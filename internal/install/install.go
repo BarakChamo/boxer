@@ -25,6 +25,7 @@ import (
 
 	"github.com/BarakChamo/boxer/internal/bundle"
 	"github.com/BarakChamo/boxer/internal/config"
+	"github.com/BarakChamo/boxer/internal/hook"
 	"github.com/BarakChamo/boxer/internal/scope"
 )
 
@@ -349,6 +350,7 @@ func Install(harness string, cfg config.Config, version, root string) (Result, e
 	r := &Result{again: "boxer install " + harness}
 	toolMode := cfg.Mode == "tool"
 	ns, _, hooks, skill, agents, server := parts(tmp, harness)
+	guardHooks(harness, hooks)
 	switch harness {
 	case "claude-code":
 		if err := r.mergeJSON(filepath.Join(root, ".claude", "settings.json"), func(m map[string]any) error {
@@ -568,6 +570,43 @@ func parts(tmp, harness string) (ns, hooksFile string, hooks map[string]any, ski
 		server["args"] = append(toStrings(server["args"]), "--harness", harness)
 	}
 	return
+}
+
+// noBoxer is what a repository's hook says where boxer is missing. One harness shows only the first
+// 256 characters of a refusal.
+const noBoxer = "boxer: this repository runs commands in the boxer sandbox, and boxer is not on PATH here: " +
+	"ask the person to install it (https://github.com/BarakChamo/boxer#install), or to start this agent with BOXER_MODE=off to run without it"
+
+// hookGuard starts a guarded hook command; boxerHook recognises the command by it.
+const hookGuard = "command -v boxer >/dev/null && exec "
+
+// guardHooks makes the hooks a repository commits answer for a boxer that is not there: the hook
+// before a command refuses it, and the one at session start says why. A bare `boxer hook` exits 127,
+// which harnesses take as "go ahead", so a teammate without boxer ran everything on the host.
+//
+// The line has to mean the same in sh, zsh and fish, and it names no $VARIABLE: a harness that
+// checks for unset ones would skip the hook. In the sandbox (BOXER_INSIDE) there is no boxer to find.
+// Other events keep the bare command: exit 2 there can keep a subagent from stopping.
+func guardHooks(harness string, hooks map[string]any) {
+	events, _ := hooks["hooks"].(map[string]any)
+	for event, groups := range events {
+		end := ""
+		switch hook.Dialects[harness].Events[event] {
+		case "intercept":
+			end = " >&2; exit 2"
+		case "session_start":
+		default:
+			continue
+		}
+		for _, g := range asSlice(groups) {
+			group, _ := g.(map[string]any)
+			for _, h := range asSlice(group["hooks"]) {
+				if m, ok := h.(map[string]any); ok && isBoxerHook(m) {
+					m["command"] = fmt.Sprintf("%s%s; env | grep -qxE 'BOXER_MODE=off|BOXER_INSIDE=1' && exit 0; echo '%s'%s", hookGuard, m["command"], noBoxer, end)
+				}
+			}
+		}
+	}
 }
 
 func claudeHome() string  { return userDir("CLAUDE_CONFIG_DIR", ".claude") }

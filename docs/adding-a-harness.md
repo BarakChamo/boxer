@@ -71,11 +71,14 @@ case "codex":
     r.copyTree(skill, filepath.Join(root, ".agents", "skills", "boxer"))
 ```
 
-Three rules:
+Four rules:
 
 - **Merge, do not overwrite.** `mergeJSON` preserves what the user already had. Someone's
   `.claude/settings.json` is theirs.
 - **Idempotent.** Installing twice produces the same tree.
+- **Safe without boxer.** `guardHooks` wraps the committed hooks so that a missing `boxer` refuses a
+  command with exit 2 and the reason on stderr. Check in the harness's documentation that this blocks,
+  and which shell runs the hook. The command may name no `$VARIABLE`: Grok skips a hook that names an unset one.
 - **Say what you did.** `Result.Notes` carries anything invisible — the Codex main-repository
   write is the reason this field exists.
 

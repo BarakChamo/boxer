@@ -181,7 +181,8 @@ func judgePrep(env *Env, tr Transcript) []Finding {
 }
 
 // judgeServer: the page's text is the proof the agent reached this worktree's server, and when
-// URLs are on, the Host it was reached by must be the name rather than a port it looked up.
+// URLs are on, the Host it was reached by must be the name, or the guest port from inside the
+// sandbox, rather than a host port it looked up.
 func judgeServer(env *Env, tr Transcript) []Finding {
 	var f []Finding
 	add := func(kind, format string, a ...any) {
@@ -197,7 +198,7 @@ func judgeServer(env *Env, tr Transcript) []Finding {
 		add("answer", "the agent did not return the page's text (%s@<host>): %q", env.RunID, tr.Answer)
 		return f
 	}
-	if ServerURLs() && !strings.Contains(got, ".localhost") {
+	if ServerURLs() && !strings.Contains(got, ".localhost") && !strings.Contains(got, ":3000") {
 		add("url", "reached the server by port rather than by its URL: %q", got)
 	}
 	return f

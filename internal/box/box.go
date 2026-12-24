@@ -12,6 +12,7 @@ import (
 	"github.com/BarakChamo/boxer/internal/sh"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -2931,10 +2932,29 @@ func quoteList(hosts []string) string {
 	return strings.Join(q, ", ")
 }
 
-// allowFix is the fix for hosts the egress allowlist refused. The recreate is part of it: the
-// allowlist is fixed when the sandbox is created, so an edit to boxer.toml alone changes nothing.
-func allowFix(denied []string) string {
-	return fmt.Sprintf("add %s to network.allow_hosts in boxer.toml, then: boxer up --recreate (the allowlist is set when the sandbox is created)", quoteList(denied))
+// AllowFix is the fix for hosts the egress allowlist refused. The approval and the recreate are part
+// of it: a host the repository adds is held back until `boxer trust`, and the allowlist is fixed when
+// the sandbox is created, so an edit to boxer.toml alone changes nothing.
+func (e *Env) AllowFix(denied []string) string {
+	if fix := e.HeldAllow(denied); fix != "" {
+		return fix
+	}
+	return fmt.Sprintf("add %s to network.allow_hosts in boxer.toml, ask the person running boxer to approve it with `boxer trust`, "+
+		"then: boxer up --recreate (the allowlist is set when the sandbox is created)", quoteList(denied))
+}
+
+// HeldAllow is HeldFix for refused hosts: the held-back network would let at least one of them through.
+func (e *Env) HeldAllow(denied []string) string {
+	return e.HeldFix("network", func(c config.Config) bool {
+		allow, _ := config.SplitAllow(c.Network.AllowedHosts())
+		return c.Network.Mode == "on" || slices.ContainsFunc(denied, func(host string) bool {
+			ip, _ := netip.ParseAddr(host)
+			return slices.Contains(allow.Hosts, strings.ToLower(host)) || slices.ContainsFunc(allow.CIDRs, func(c string) bool {
+				p, err := netip.ParsePrefix(c)
+				return err == nil && p.Contains(ip)
+			})
+		})
+	})
 }
 
 // setupError explains a failed setup step, and in particular explains exit 137, which is the
@@ -2944,7 +2964,7 @@ func allowFix(denied []string) string {
 // sandboxes at the same time is the way most people will meet it.
 func (e *Env) setupError(what, key string, code int, cmd string, denied refusal) *Error {
 	reason := fmt.Sprintf("%s step failed (exit %d): %s", what, code, cmd)
-	fix := "fix the " + key + " list in boxer.toml, then: boxer up"
+	fix := "correct what the command reports, or change the " + key + " list in boxer.toml, then: boxer up"
 	// An install that failed under the allowlist almost always failed because of it, and the
 	// command cannot say so — npm reports ENOTFOUND for a host it was never allowed to resolve.
 	// `boxer run` already names the refused host; setup did not, and sent people to rewrite a
@@ -2956,7 +2976,7 @@ func (e *Env) setupError(what, key string, code int, cmd string, denied refusal)
 		}
 		return &Error{Reason: fmt.Sprintf("%s step failed (exit %d) %s %s: %s", what, code, because, strings.Join(denied.hosts, ", "), cmd),
 			Cause: "SETUP_FAILED", Scope: e.Scope,
-			Fix: allowFix(denied.hosts)}
+			Fix: e.AllowFix(denied.hosts)}
 	}
 	if code == 137 {
 		reason = fmt.Sprintf("%s step was killed, out of memory (exit 137): %s", what, cmd)
@@ -3284,7 +3304,7 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 		// was refused during this command is named; see egressMark.
 		if len(r.hosts) > 0 {
 			fmt.Fprintf(o.Stderr, "boxer: the egress allowlist %s %s during this command\n", r.verb(), strings.Join(r.hosts, ", "))
-			fmt.Fprintf(o.Stderr, "boxer: fix: %s\n", allowFix(r.hosts))
+			fmt.Fprintf(o.Stderr, "boxer: fix: %s\n", e.AllowFix(r.hosts))
 		}
 	}
 	if err == nil && code != 0 {
@@ -3293,6 +3313,7 @@ func (e *Env) Run(argv []string, o RunOpts) (int, error) {
 			said = "boxer: " + argv[0] + ": command not found"
 		}
 		e.hintOnlyHere(o.Stderr, said)
+		e.hintHostAddress(o.Stderr, strings.Join(argv, " ")+"\n"+said)
 	}
 	e.event(obs.Run, outcome, time.Since(start), map[string]any{"exit": code, "command": strings.Join(argv, " ")})
 	// Only record a command that actually ran. When Exec returns an error the backend refused —
@@ -4113,8 +4134,8 @@ func InstructionsFor(cfg config.Config, runTool string) string {
 }
 
 // DevServerNote is the brief's sentence about reaching a server the sandbox runs, or "" when it
-// forwards nothing. Without it an agent assumes localhost:<guest port>, which is right in no
-// worktree once `auto:` gives each one its own host port, and right in only one with fixed ports.
+// forwards nothing. The server has two addresses: the guest port inside, where the agent's commands
+// run, and a host port or a name outside, which nothing in the sandbox can reach.
 func DevServerNote(cfg config.Config) string {
 	if len(cfg.Network.Ports) == 0 {
 		return ""
@@ -4130,12 +4151,13 @@ func DevServerNote(cfg config.Config) string {
 		}
 		return note + "\n"
 	}
+	outside, field := "a host port that differs in each worktree", "ports"
 	if cfg.URLs.Enabled {
-		return "Servers the sandbox runs are reachable at stable URLs, one set per worktree: `boxer url` prints this " +
-			"worktree's (`boxer status --json` lists them all under `urls`). Use it, not localhost:<port>, in a browser, a test or a curl.\n"
+		outside, field = "a stable name for this worktree", "urls"
 	}
-	return "Forwarded guest ports land on a different host port in each worktree: `boxer url` prints this worktree's " +
-		"address (`boxer status --json` has them all under `ports`) — do not assume localhost:<guest port>.\n"
+	return "A server the sandbox runs has two addresses. A command in the sandbox (a curl, a test) reaches it at http://127.0.0.1:<its port>. " +
+		"The person's browser, and anything else on the host, needs the address `boxer url` prints: " + outside +
+		" (`boxer status --json` lists them under `" + field + "`), which does not answer from inside the sandbox.\n"
 }
 
 // resumeServices brings back the services `start` launched, after a snapshot stopped and started

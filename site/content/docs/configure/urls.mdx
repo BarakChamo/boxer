@@ -78,8 +78,9 @@ boxer url 8080     # a specific guest port
 boxer open         # open it in a browser
 ```
 
-- The brief, the skill and `AGENTS.md` tell the agent to run `boxer url` instead of assuming
-  `localhost:<port>`.
+- These addresses are for a browser or a program on your machine. A command in the sandbox, such as
+  the agent's own `curl`, reaches the server at `http://127.0.0.1:<guest port>`; the name and the host port
+  do not answer there. The brief, the skill and `AGENTS.md` tell the agent both.
 - The `boxer_status` MCP tool returns each port's URL.
 - `boxer status --json` and `boxer ls --json` list them under `urls`.
 

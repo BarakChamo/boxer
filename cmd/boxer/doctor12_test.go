@@ -255,3 +255,23 @@ func TestInstallTakesHarnessesAndOrchestratorsTogether(t *testing.T) {
 		t.Error("git has no user layer, wherever it is named")
 	}
 }
+
+// A settings.json that lost boxer's hooks while the rest of the install stayed ran every command on
+// the host, and only `boxer integrations` said so.
+func TestDoctorNamesAPartialInstall(t *testing.T) {
+	vmtest.Install(t)
+	dir := vmtest.RepoIn(t, vmtest.NoWorktreeCheck)
+	const warning = "fix: boxer install claude-code"
+	if code, out := call(t, nil, "install", "claude-code"); code != 0 {
+		t.Fatal(out)
+	}
+	if code, out := call(t, nil, "doctor"); code != 0 || strings.Contains(out, warning) {
+		t.Fatalf("a whole install: %d %s", code, out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".claude", "settings.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := call(t, nil, "doctor"); code != 0 || !strings.Contains(out, warning) {
+		t.Fatalf("a partial install: %d %s", code, out)
+	}
+}

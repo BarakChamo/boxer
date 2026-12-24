@@ -42,6 +42,16 @@ Codex reads project configuration from the main checkout, not from a linked work
 linked worktree, `boxer install codex` writes its hooks to both.
 </Callout>
 
+## Approvals
+
+boxer's hook answers `permissionDecision: "allow"` with each rewritten command, because Codex accepts a
+rewrite only with it. Codex documents approval as a separate step with its own hook,
+`PermissionRequest`, and boxer installs none. [`hook_permission = "ask"`](/docs/reference/configuration#hook_permission)
+changes nothing for Codex: it applies to Claude Code only.
+
+After an update to boxer, `boxer install codex` can change the hooks. Codex skips a changed hook until you
+trust it, so run `/hooks` again.
+
 ## The Codex app
 
 The app runs a local environment's scripts when it creates a worktree and when it cleans one up. This

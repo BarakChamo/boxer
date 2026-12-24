@@ -246,7 +246,9 @@ The receipt, also saved under `$XDG_STATE_HOME/boxer/receipts`.
 | `conflicts` | The files that conflict. Omitted when none do |
 | `error` | Why the tasks could not run |
 | `held_back` | A warning naming the commit's settings that did not take effect, because they are not [approved](/docs/reference/cli#boxer-trust) |
-| `backend`, `image`, `image_id` | What it ran in. `image_id` is on docker and podman only |
+| `compared_with` | `{ ref, commit }` of what the commit's settings were compared with: `--with`, or else the default branch. Omitted when they were not compared |
+| `changed_settings` | An array of `{ name, here, there }`: the settings that decide what runs, such as `tasks.test` and `setup`, that are not the same in `compared_with`. `here` or `there` is omitted where the setting is not set, and both are for `env`, whose values are not shown. Omitted when nothing differs |
+| `backend`, `image`, `image_id` | What it ran in. `image_id` is on docker and podman only, and is the id of `image` with `image_setup` done |
 | `platform` | The machine's, such as `darwin/arm64` |
 | `boxer`, `started`, `seconds` | boxer's version, when it started (UTC) and how long it took |
 

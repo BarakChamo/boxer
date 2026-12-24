@@ -141,6 +141,8 @@ type Caps struct {
 	// ErrNotFound or ErrNotRunning, has run nothing and has read none of stdin. A warm run then
 	// goes straight to the exec instead of asking about the machine first.
 	ExecRefuses bool `json:"-"`
+	// Commits is a backend that keeps what image_setup made as an image, where another makes a pack.
+	Commits bool `json:"-"`
 	// Stale is how long a guest goes on seeing a file of the worktree as it last read it, after the
 	// host has changed it. 0 where both sides share a cache.
 	Stale time.Duration `json:"-"`
@@ -164,6 +166,7 @@ func CapsOf(b Backend) Caps {
 		c = got
 	}
 	_, c.Packs = b.(Packer)
+	_, c.Commits = b.(Committer)
 	_, c.Branch = b.(Brancher)
 	_, c.Egress = b.(EgressReporter)
 	_, c.DiskUsage = b.(DiskReporter)

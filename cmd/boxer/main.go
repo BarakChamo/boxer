@@ -2029,6 +2029,7 @@ func trustCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	if !*all {
 		fmt.Fprintln(stdout, "boxer: trusted; these keys now take effect for this worktree (`boxer trust --repo` covers new ones too)")
+		sandboxLacks(stdout)
 		return 0
 	}
 	g, err := scope.Detect(wt)
@@ -2040,5 +2041,19 @@ func trustCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintln(stdout, "boxer: trusted; these keys now take effect here, and in every worktree of this repository with the same ones that starts from its default branch")
+	sandboxLacks(stdout)
 	return 0
+}
+
+// sandboxLacks says so when this worktree's sandbox was made before the keys just approved.
+func sandboxLacks(w io.Writer) {
+	e, err := box.Resolve("", "", scope.Identity{})
+	if err != nil {
+		return
+	}
+	if m, ok, err := e.Exists(); err == nil && ok {
+		if d := e.Drift(m); len(d) > 0 {
+			fmt.Fprintln(w, box.DriftWarning(d))
+		}
+	}
 }

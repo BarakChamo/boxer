@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+Run `boxer install <agent>` again in each repository and commit the result: the hooks themselves have
+changed. Codex then asks you to trust them once more, with `/hooks`.
+
+### Changed
+- **A repository's hooks refuse commands where boxer is missing.** They used to fail, and Claude Code and
+  Codex then ran the command on that person's machine. Now the agent is told how to install boxer, or to
+  start with `BOXER_MODE=off` to go without. Hooks from `--user` and from the plugins are as they were.
+- **`boxer verify` warns when a commit changes its own check**: its task, `setup`, image or environment is
+  not the one in the branch it is verified against. The receipt has it as `changed_settings`. The result
+  and the exit code are as before.
+- Agents are told to reach a server from a command at `http://127.0.0.1:<its port>`, and that `boxer url`
+  is for a browser and the host. A command that fails on the host's address is told the right one.
+
+### Fixed
+- A `boxer verify` that ends in an error keeps the earlier result for that commit, `--markdown` says which
+  settings were held back, and a refused one names a worktree that exists and the commands that approve it.
+- The receipt's `image_id` is the image that ran, with `image_setup` done.
+- Hints say `boxer trust --repo` when the repository already has the setting and boxer holds it back.
+- `boxer trust` says when the sandbox needs `boxer up --recreate`.
+- `boxer doctor` warns about an agent that is only partly installed, and no longer says that docker and
+  podman repeat `image_setup` for every worktree.
+
 ## [1.6.1] - 2026-12-24
 
 If you use Copilot CLI, run `boxer install copilot --user` again after upgrading. If you use DSH or

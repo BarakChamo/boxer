@@ -147,11 +147,36 @@ func merged(root string) bool {
 	if in("refs/remotes/origin/HEAD") {
 		return true
 	}
+	_, head := mainCheckout(root)
+	return head != "" && in(head)
+}
+
+// mainCheckout is the branch the main checkout is on, "" when on none, and its commit.
+func mainCheckout(root string) (branch, head string) {
 	out, err := scope.GitCommand(root, "worktree", "list", "--porcelain").Output()
 	main, _, more := strings.Cut(string(out), "\n\n")
 	_, rest, found := strings.Cut(main, "\nHEAD ")
-	head, _, _ := strings.Cut(rest, "\n")
-	return err == nil && more && found && in(head)
+	if err != nil || !more || !found {
+		return "", ""
+	}
+	head, rest, _ = strings.Cut(rest, "\n")
+	branch, _ = strings.CutPrefix(rest, "branch refs/heads/")
+	if branch == rest {
+		branch = ""
+	}
+	return branch, head
+}
+
+// DefaultBranch is the repository's default branch and its commit: the remote's, or else what the main
+// checkout has.
+func DefaultBranch(root string) (name, commit string) {
+	const remote = "refs/remotes/origin/HEAD"
+	if out, err := scope.GitCommand(root, "rev-parse", "--verify", "--quiet", remote+"^{commit}").Output(); err == nil {
+		name, _ := scope.GitCommand(root, "rev-parse", "--abbrev-ref", remote).Output()
+		return strings.TrimSpace(string(name)), strings.TrimSpace(string(out))
+	}
+	branch, head := mainCheckout(root)
+	return firstNonEmpty(branch, head), head
 }
 
 // fingerprint is a record of what setup finds in place, so that a change to it can be told afterwards.

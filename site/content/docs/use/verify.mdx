@@ -49,8 +49,33 @@ boxer verify --with origin/main --markdown | gh pr comment -F -
 The comment says which commit, which commands, how many tests, and in which sandbox. It is not signed:
 it says what your machine found. It does not replace CI for people who do not trust your machine.
 
+## Before each push
+
+To verify every branch you push, keep a `pre-push` hook outside the repository:
+
+```sh
+mkdir -p ~/git-hooks
+cat > ~/git-hooks/pre-push <<'EOF'
+#!/bin/sh
+while read -r _ commit _ _; do
+  case $commit in
+    *[!0]*) boxer verify --with origin/main "$commit" </dev/null || exit 1 ;;
+  esac
+done
+EOF
+chmod +x ~/git-hooks/pre-push
+git config core.hooksPath ~/git-hooks    # in the repository
+```
+
+git then runs no hook from the repository's `.git/hooks`. A `pre-push` hook left there works when you push, but not when an
+agent does: with [`sandbox_git`](/docs/reference/configuration#sandbox_git), it runs in the sandbox, which has no boxer.
+
 ## What it does not check
 
+- Whether the check is a good one. The commit brings its own `boxer.toml`, so a branch that sets `test = "true"` passes.
+  boxer warns, in the receipt too, when the task, `setup`, the image or the environment is not the one in the branch you name
+  with `--with`, or else in the default branch. Read the change before you count the result. What a task calls, such as a
+  script in `package.json`, is not compared.
 - Submodules are not checked out.
 - Filters and merge drivers from the repository's own `.git/config` do not run, because a sandbox may
   have written that file. boxer names the ones it left out. Those in your global git configuration, such as Git LFS, do run.

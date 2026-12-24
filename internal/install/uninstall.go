@@ -204,8 +204,8 @@ func exists(p string) bool {
 	return err == nil
 }
 
-// boxerHook matches the one command boxer has ever written into a hooks file: `boxer hook` and a
-// dialect name from the hook table. A search for the text "boxer hook" anywhere in an entry also
+// boxerHook matches the two forms boxer has written into a hooks file: `boxer hook` and a dialect
+// name from the hook table, and the same command with its guard (guardHooks). A search for the text "boxer hook" anywhere in an entry also
 // matched a user's `./tools/unboxer hook-audit`, and any lower-case word after it matched a user's
 // own `boxer hook audit` wrapper; install deleted both.
 var boxerHook = func() *regexp.Regexp {
@@ -214,7 +214,8 @@ var boxerHook = func() *regexp.Regexp {
 		names = append(names, regexp.QuoteMeta(n))
 	}
 	slices.Sort(names)
-	return regexp.MustCompile(`^boxer hook (` + strings.Join(names, "|") + `)$`)
+	bare := `boxer hook (?:` + strings.Join(names, "|") + `)`
+	return regexp.MustCompile(`^(?:` + bare + `|` + regexp.QuoteMeta(hookGuard) + bare + `; .*)$`)
 }()
 
 // isBoxerHook reports whether one hook entry is boxer's own: a command hook, as boxer writes, so an
